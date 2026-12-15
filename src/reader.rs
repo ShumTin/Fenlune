@@ -258,7 +258,6 @@ fn prose<'a>(
 }
 
 impl Block {
-    #[cfg(test)]
     pub(crate) fn editable(&self) -> bool {
         matches!(self.body, Body::Prose(..))
     }

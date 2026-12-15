@@ -214,14 +214,274 @@ fn reading_reveals_the_caret_paragraph_and_preserves_the_source_selection() {
     h.key(Key::Up);
     h.key(Key::End);
     h.shortcut(Shortcut::new(Key::Left).shift());
-    let before = h.key(Key::Copy).clipboard;
+    h.scroll_at((300.0, 260.0), 0.0, -16.0);
+    h.settle();
+    let copied = h.key(Key::Copy);
+    let original_y = copied.ime_area.expect("源码光标可见").y;
+    let before = copied.clipboard;
     assert_eq!(before.as_deref(), Some("光"));
     h.shortcut(Shortcut::command('e'));
     h.settle();
     let row = h.get(Role::Label, "行 119 月光").rect();
     assert!(row.y > 40.0 && row.y + row.h < 580.0, "{row:?}");
-    h.scroll_at((300.0, 260.0), 0.0, 360.0);
+    h.scroll_at((300.0, 260.0), 0.0, -360.0);
     h.shortcut(Shortcut::command('e'));
-    assert_eq!(h.key(Key::Copy).clipboard, before);
+    h.settle();
+    let restored = h.key(Key::Copy);
+    assert_eq!(restored.clipboard, before);
+    let restored_y = restored.ime_area.expect("源码光标应恢复").y;
+    assert!(
+        (restored_y - original_y).abs() < 1.,
+        "{original_y} -> {restored_y}"
+    );
     assert_eq!(h.app.document.source, source);
+}
+
+#[test]
+fn live_heading_keeps_ime_preedit_out_of_saved_markdown() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("即时.md");
+    fs::write(&path, "# 草稿\r\n\r\n**正文**").unwrap();
+    let mut h = Harness::new(Fenlune::start(Some(path.clone())));
+    h.key(Key::End);
+    h.click(Role::RadioButton, "即时");
+    h.get(Role::Label, "正文");
+    h.get(Role::MultilineTextInput, "当前段落");
+    let frame = h.compose("yueguang");
+    assert!(frame.ime && frame.ime_area.is_some());
+    h.shortcut(Shortcut::command('e'));
+    assert_eq!(h.app.editor.view, View::Live);
+    assert!(!h.app.document.dirty());
+    h.type_text("月光🌙");
+    assert_eq!(h.app.document.source, "# 草稿月光🌙\n\n**正文**");
+    h.shortcut(Shortcut::command('s'));
+    assert_eq!(
+        fs::read_to_string(path).unwrap(),
+        "# 草稿月光🌙\r\n\r\n**正文**"
+    );
+    h.shortcut(Shortcut::command('e'));
+    h.get(Role::Label, "草稿月光🌙");
+    h.shortcut(Shortcut::command('e'));
+    h.key(Key::Undo);
+    assert_eq!(h.app.document.source, "# 草稿\n\n**正文**");
+    h.key(Key::Redo);
+    assert!(!h.app.document.dirty());
+}
+
+#[test]
+fn live_nested_list_and_previous_paragraph_share_one_undo_stack() {
+    let mut h = Harness::new(Fenlune::default());
+    let original = "# 标题\n\n- 父项\n  - **子项**\n\n末尾";
+    h.type_text(original);
+    h.click(Role::RadioButton, "即时");
+    h.type_text("。");
+    h.click(Role::Label, "子项");
+    h.key(Key::End);
+    h.type_text("🌙");
+    assert_eq!(
+        h.app.document.source,
+        "# 标题\n\n- 父项\n  - **子项**🌙\n\n末尾。"
+    );
+    h.key(Key::Undo);
+    assert_eq!(h.app.document.source, format!("{original}。"));
+    h.key(Key::Undo);
+    assert_eq!(h.app.document.source, original);
+    h.key(Key::Redo);
+    h.key(Key::Redo);
+    assert_eq!(
+        h.app.document.source,
+        "# 标题\n\n- 父项\n  - **子项**🌙\n\n末尾。"
+    );
+    h.click(Role::RadioButton, "源码");
+    h.key(Key::Undo);
+    assert_eq!(h.app.document.source, format!("{original}。"));
+}
+
+#[test]
+fn live_cross_block_selection_falls_back_without_losing_bytes() {
+    let mut h = Harness::new(Fenlune::default());
+    let source = "中文🌙\n\n## 标题";
+    h.type_text(source);
+    h.key(Key::SelectAll);
+    h.click(Role::RadioButton, "即时");
+    assert_eq!(h.app.editor.view, View::Source);
+    assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some(source));
+    h.key(Key::Right);
+    h.click(Role::RadioButton, "即时");
+    h.hold_shift(true);
+    h.click(Role::Label, "中文🌙");
+    h.hold_shift(false);
+    assert_eq!(h.app.editor.view, View::Source);
+    assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some(source));
+    assert_eq!(h.app.document.source, source);
+}
+
+#[test]
+fn live_unsupported_fence_opens_source_without_roundtripping_rendered_text() {
+    let mut h = Harness::new(Fenlune::default());
+    let source = "正文\n\n~~~html\n<a href='x'>";
+    h.type_text(source);
+    h.click(Role::RadioButton, "即时");
+    assert_eq!(h.app.editor.view, View::Source);
+    h.type_text("继续写");
+    assert_eq!(h.app.document.source, format!("{source}继续写"));
+}
+
+#[test]
+fn live_blank_lines_and_character_edits_do_not_split_unicode() {
+    let mut h = Harness::new(Fenlune::default());
+    h.click(Role::RadioButton, "即时");
+    h.type_text("月亮🌙");
+    h.key(Key::Backspace);
+    h.type_text("🌜");
+    h.key(Key::Enter);
+    h.key(Key::Enter);
+    h.type_text("第二段");
+    h.get(Role::Label, "月亮🌜");
+    assert_eq!(h.app.editor.view, View::Live);
+    h.shortcut(Shortcut::new(Key::Left).shift());
+    h.type_text("行");
+    assert_eq!(h.app.document.source, "月亮🌜\n\n第二行");
+    h.key(Key::Undo);
+    assert_eq!(h.app.document.source, "月亮🌜\n\n第二段");
+}
+
+#[test]
+fn drag_to_another_block_selects_source_up_to_the_destination() {
+    let mut h = Harness::new(Fenlune::default());
+    let source = "前文\n\n第二段";
+    h.type_text(source);
+    h.click(Role::RadioButton, "即时");
+    let active = h.get(Role::MultilineTextInput, "当前段落").rect();
+    let target = h.get(Role::Label, "前文").rect();
+    h.drag_at(
+        (active.x + active.w - 20., active.y + active.h / 2.),
+        (target.x + 5., target.y + 5.),
+    );
+    assert_eq!(h.app.editor.view, View::Source);
+    assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some(source));
+    h.click_at((300.0, 20.0));
+    assert!(!h.output().ime);
+    h.key(Key::Delete);
+    assert_eq!(h.app.document.source, source);
+}
+
+#[test]
+fn save_as_keeps_the_original_path_until_the_copy_is_written() {
+    let dir = tempdir().unwrap();
+    let original = dir.path().join("书稿.md");
+    let copy = dir.path().join("新 稿.md");
+    fs::write(&original, "初稿").unwrap();
+    let mut h = Harness::new(Fenlune::start(Some(original.clone())));
+    h.key(Key::End);
+    h.type_text("修订");
+    let save_as = Shortcut::command('s').shift();
+    h.shortcut(save_as);
+    choose_path(&mut h, vec![]);
+    assert_eq!(h.app.document.path.as_ref(), Some(&original));
+    h.shortcut(save_as);
+    choose_path(&mut h, vec![dir.path().join("不存在").join("新稿.md")]);
+    assert!(matches!(h.app.flow, Flow::Notice(_)));
+    assert_eq!(h.app.document.path.as_ref(), Some(&original));
+    assert!(h.app.document.dirty());
+    h.settle();
+    h.click(Role::Button, "知道了");
+    h.settle();
+    h.shortcut(save_as);
+    choose_path(&mut h, vec![copy.clone()]);
+    assert_eq!(h.app.document.path.as_ref(), Some(&copy));
+    assert!(!h.app.document.dirty());
+    assert_eq!(fs::read_to_string(copy).unwrap(), "初稿修订");
+    assert_eq!(fs::read_to_string(original).unwrap(), "初稿");
+}
+
+#[test]
+fn live_edit_far_from_the_original_caret_returns_to_the_new_line() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("散文.md");
+    let source = (0..120)
+        .map(|i| format!("行 {i} 月光"))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    fs::write(&path, &source).unwrap();
+    let mut h = Harness::new(Fenlune::start(Some(path)));
+    h.click(Role::RadioButton, "即时");
+    h.scroll_at((300.0, 260.0), 0.0, 12000.0);
+    h.settle();
+    h.click(Role::Label, "行 119 月光");
+    h.key(Key::End);
+    h.type_text("。");
+    assert_eq!(h.app.document.source, format!("{source}。"));
+    h.shortcut(Shortcut::command('e'));
+    h.settle();
+    h.shortcut(Shortcut::command('e'));
+    h.settle();
+    let caret = h.output().ime_area.expect("光标应在刚编辑的末段");
+    assert!(caret.y > 40.0 && caret.y + caret.h < 580.0, "{caret:?}");
+    h.type_text("🌙");
+    assert_eq!(h.app.document.source, format!("{source}。🌙"));
+}
+
+#[test]
+fn unfocused_live_field_does_not_receive_destructive_keys() {
+    let mut h = Harness::new(Fenlune::default());
+    h.type_text("保留原稿");
+    h.click(Role::RadioButton, "即时");
+    h.click_at((300.0, 300.0));
+    assert!(!h.output().ime);
+    h.key(Key::Backspace);
+    assert_eq!(h.app.document.source, "保留原稿");
+}
+
+#[test]
+fn inserting_many_paragraphs_keeps_the_last_one_editable() {
+    let mut h = Harness::new(Fenlune::default());
+    h.click(Role::RadioButton, "即时");
+    h.type_text("新稿");
+    let pages = "\n\n一段中文文字".repeat(80);
+    h.type_text(&pages);
+    h.settle();
+    h.type_text("🌙");
+    assert_eq!(h.app.document.source, format!("新稿{pages}🌙"));
+}
+
+#[test]
+fn confirmation_protects_the_current_paragraph_from_editor_shortcuts() {
+    let mut h = Harness::new(Fenlune::default());
+    h.type_text("书稿");
+    h.click(Role::RadioButton, "即时");
+    h.shortcut(Shortcut::command('n'));
+    h.settle();
+    h.key(Key::Backspace);
+    h.key(Key::Undo);
+    assert_eq!(h.app.document.source, "书稿");
+    h.click(Role::Button, "取消");
+    h.settle();
+    assert_eq!(h.app.document.source, "书稿");
+    assert_eq!(h.app.editor.view, View::Live);
+}
+
+#[test]
+fn dragging_from_a_heading_into_the_next_paragraph_leaves_later_blocks_untouched() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("标题.md");
+    let source = "# 月光笔记\n\n第一段 **重点**\n\n> 引文";
+    fs::write(&path, source).unwrap();
+    let mut h = Harness::new(Fenlune::start(Some(path)));
+    h.key(Key::End);
+    h.click(Role::RadioButton, "即时");
+    let heading = h.get(Role::MultilineTextInput, "当前段落").rect();
+    let target = h.get(Role::Label, "第一段 重点").rect();
+    h.drag_at(
+        (heading.x + 26., heading.y + heading.h / 2.),
+        (target.x + 65., target.y + target.h / 2.),
+    );
+    assert_eq!(h.app.editor.view, View::Source);
+    let selected = h.key(Key::Copy).clipboard.unwrap();
+    assert!(
+        selected.ends_with("月光笔记\n\n第一段 **重点**"),
+        "{selected}"
+    );
+    assert_eq!(h.app.document.source, source);
+    assert!(!h.app.document.dirty());
 }

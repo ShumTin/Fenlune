@@ -43,7 +43,7 @@ impl Fenlune {
         let blocked = !matches!(self.flow, Flow::Idle) || !ui.input().preedit.is_empty();
         if !blocked && ui.shortcut_pressed(Shortcut::command('e')) {
             self.editor.view = match self.editor.view {
-                View::Source => View::Read,
+                View::Source | View::Live => View::Read,
                 View::Read => View::Source,
             };
         }
@@ -84,6 +84,7 @@ impl Fenlune {
                     .aria_label("视图")
                     .children(|group| {
                         group.item(View::Source, "源码").icon(IconName::Edit);
+                        group.item(View::Live, "即时").icon(IconName::Zap);
                         group.item(View::Read, "阅读").icon(IconName::Eye);
                     });
                 action.filter(|_| !blocked)
@@ -98,7 +99,11 @@ impl Fenlune {
             .gap(14)
             .items_center()
             .children(|ui| {
-                ui.text("Ctrl+E 切换视图").text_sm().muted();
+                let hint = match self.editor.view {
+                    View::Live => "点击段落编辑 · Shift+点击跨段选择",
+                    _ => "Ctrl+E 切换源码与阅读",
+                };
+                ui.text(hint).text_sm().muted();
                 ui.spacer();
                 ui.text(self.document.encoding()).text_sm().muted();
                 ui.text(self.document.line_ending()).text_sm().muted();
