@@ -55,6 +55,7 @@ pub(crate) struct Editor {
     search: search::Search,
     input: Option<Response>,
     reader: Option<Reader>,
+    live_rows: Vec<live::Row>,
     scroll: Option<f32>,
     page_scroll: Option<(usize, f32)>,
     active: Option<live::ActiveParagraph>,
@@ -260,6 +261,7 @@ impl Editor {
             let changed = input.changed() || replayed;
             if changed {
                 self.reader = None;
+                self.live_rows.clear();
             }
             if self.view.shows_source() {
                 if focus {
@@ -281,6 +283,7 @@ impl Editor {
             if opening && self.view == View::Live {
                 return changed;
             }
+            let positioning = self.active.is_some_and(|p| p.positioning);
             let Some((list, index)) = self.preview(ui, source, &input) else {
                 return changed;
             };
@@ -292,8 +295,13 @@ impl Editor {
                 ui.scroll_to_end(&list);
             } else if previous != self.view || jump.is_some() {
                 ui.set_top_row(&list, index, 0);
+            } else if positioning
+                && let Some(p) = self.active
+                && p.input.rect().h > list.rect().h
+            {
+                // 选区在下一轮布局生效。只滚动到光标，避免长段落总是回到段首。
+                reveal_caret(ui, &list, &p.input);
             } else if forward || changed || moved || composing {
-                // 高于视口的段落由输入框自行跟随光标，滚动整段会强制回到段首。
                 if self
                     .active
                     .is_none_or(|p| p.input.rect().h <= list.rect().h)
@@ -316,13 +324,7 @@ impl Editor {
             return;
         }
         // 分栏或缩放会改变折行位置，CPUI 仅在移动光标或输入时自动追踪。
-        if let Some(selection) = ui.text_selection(input) {
-            let caret = selection.caret_rect;
-            let delta = (caret.y - area.y).min(0.) + (caret.bottom() - area.bottom()).max(0.);
-            if delta != 0. {
-                ui.set_scroll_offset(input, ui.scroll_offset(input) + delta);
-            }
-        }
+        reveal_caret(ui, input, input);
     }
 
     fn preview(
@@ -333,14 +335,16 @@ impl Editor {
     ) -> Option<(Response, usize)> {
         let selection = ui.text_selection(input)?;
         let reader = self.reader.get_or_insert_with(|| Reader::parse(source));
-        let index = reader.block_at(selection.caret);
         if matches!(self.view, View::Read | View::Split) {
+            let index = reader.block_at(selection.caret);
             let list = page(ui, reader, |ui, row| reader.blocks[row].show(ui));
             return Some((list, index));
         }
-        if let Some(paragraph) = Paragraph::from_selection(source, &reader.blocks[index], selection)
+        if let Some(paragraph) =
+            Paragraph::from_selection(source, reader, &mut self.live_rows, selection)
         {
-            let result = paragraph.show(ui, reader, index, input, self.active.map(|p| p.start));
+            let index = paragraph.index;
+            let result = paragraph.show(ui, input, self.active.map(|p| p.start));
             if let Some(range) = result.selection {
                 ui.select_text(input, range);
             } else {
@@ -387,6 +391,17 @@ impl Editor {
                 }
             })
         })
+    }
+}
+
+fn reveal_caret(ui: &mut Ui<'_>, area: &Response, input: &Response) {
+    if let Some(selection) = ui.text_selection(input) {
+        let rect = area.rect();
+        let caret = selection.caret_rect;
+        let delta = (caret.y - rect.y).min(0.) + (caret.bottom() - rect.bottom()).max(0.);
+        if delta != 0. {
+            ui.set_scroll_offset(area, ui.scroll_offset(area) + delta);
+        }
     }
 }
 

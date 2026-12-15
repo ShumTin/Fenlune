@@ -213,7 +213,7 @@ fn live_document_keys_work_after_scrolling_the_focused_paragraph_out_of_view() {
     h.scroll_at(point, 0., 3800.);
     h.settle();
     let row = h.app.tabs.current().editor.page_scroll.unwrap().0;
-    assert!(row > 30 && row < 210, "{row}");
+    assert!(row > 30 && row + 30 < text.lines().count(), "{row}");
     h.shortcut(Shortcut::command(Key::End));
     h.settle();
     assert!(h.output().ime_area.is_some(), "滚离首段后应可跳到文末");
@@ -222,7 +222,7 @@ fn live_document_keys_work_after_scrolling_the_focused_paragraph_out_of_view() {
     h.scroll_at(point, 0., -3800.);
     h.settle();
     let row = h.app.tabs.current().editor.page_scroll.unwrap().0;
-    assert!(row > 30 && row < 210, "{row}");
+    assert!(row > 30 && row + 30 < text.lines().count(), "{row}");
     h.shortcut(Shortcut::command(Key::Home));
     h.settle();
     h.type_text("开头");
@@ -258,7 +258,7 @@ fn scrolling_an_unfocused_live_paragraph_away_does_not_capture_document_keys() {
     h.scroll_at((480., 320.), 0., 3800.);
     h.settle();
     let row = h.app.tabs.current().editor.page_scroll.unwrap().0;
-    assert!(row > 30 && row < 210, "{row}");
+    assert!(row > 30 && row + 30 < text.lines().count(), "{row}");
     h.shortcut(Shortcut::command(Key::End));
     h.settle();
     assert!(!h.output().ime);

@@ -1,7 +1,7 @@
 use std::iter::Peekable;
 use std::ops::Range;
 
-use cpui::Ui;
+use cpui::{Element, RichText, Ui};
 use pulldown_cmark::{
     CodeBlockKind, Event, HeadingLevel, OffsetIter, Options, Parser, Tag, TagEnd,
 };
@@ -296,12 +296,49 @@ fn prose<'a>(
     Some(Body::Prose(heading, runs))
 }
 
+const QUOTE_PADDING: f32 = 6.;
+
 impl Block {
     pub(crate) fn editable(&self) -> bool {
         matches!(self.body, Body::Prose(..))
     }
 
     pub(crate) fn show(&self, ui: &mut Ui<'_>) {
+        self.layout(ui, show_prose);
+    }
+
+    pub(crate) fn live_size(&self, base: f32) -> f32 {
+        match self.body {
+            Body::Prose(Some(level), _) => heading_size(base, level),
+            _ => base,
+        }
+    }
+
+    pub(crate) fn source_top(&self) -> f32 {
+        self.heading_margin() + if self.quotes > 0 { QUOTE_PADDING } else { 0. }
+    }
+
+    fn heading_margin(&self) -> f32 {
+        if matches!(self.body, Body::Prose(Some(_), _)) && self.range.start != 0 {
+            10.
+        } else {
+            0.
+        }
+    }
+
+    pub(crate) fn show_live(&self, ui: &mut Ui<'_>) {
+        self.layout(ui, |ui, heading, runs| {
+            prose_text(ui, heading, runs).w_fill();
+        });
+    }
+
+    pub(crate) fn measure_live(&self, ui: &mut Ui<'_>) {
+        self.layout(ui, |ui, heading, runs| {
+            prose_text(ui, heading, runs).w_fill().aria_value("");
+        });
+    }
+
+    fn layout(&self, ui: &mut Ui<'_>, render: fn(&mut Ui<'_>, Option<HeadingLevel>, &[Run])) {
         let level = self.depth.saturating_sub(1) + self.quotes.saturating_sub(1);
         let theme = ui.theme();
         let size = theme.font_size / theme.text_scale;
@@ -311,18 +348,21 @@ impl Block {
             .items_start()
             .pl(level.min(6) * 20)
             .gap(10);
-        if matches!(self.body, Body::Prose(Some(_), _)) && self.range.start != 0 {
-            row = row.mt(10);
-        }
+        row = row.mt(self.heading_margin());
         if self.quotes > 0 {
-            row = row.bg(theme.muted).py(6).pr(12).gap(14).rounded_r(4);
+            row = row
+                .bg(theme.muted)
+                .py(QUOTE_PADDING)
+                .pr(12)
+                .gap(14)
+                .rounded_r(4);
         }
         row.children(|ui| {
             if self.quotes > 0 {
                 ui.column()
                     .w(3)
                     .self_stretch()
-                    .my(-6)
+                    .my(-QUOTE_PADDING)
                     .bg(theme.accent)
                     .children(|_| {});
             }
@@ -336,7 +376,7 @@ impl Block {
                 ui.column().w(8).children(|_| {});
             }
             match &self.body {
-                Body::Prose(heading, runs) => show_prose(ui, *heading, runs),
+                Body::Prose(heading, runs) => render(ui, *heading, runs),
                 Body::Code { language, text } => {
                     ui.column()
                         .w_fill()
@@ -366,18 +406,33 @@ impl Block {
     }
 }
 
+fn heading_size(base: f32, level: HeadingLevel) -> f32 {
+    let ratio = [2., 1.375, 1.25, 1.15, 1.075, 1.][level as usize - 1];
+    (base * ratio).round()
+}
+
 fn show_prose(ui: &mut Ui<'_>, heading: Option<HeadingLevel>, runs: &[Run]) {
     let theme = ui.theme();
     let base = theme.font_size / theme.text_scale;
     let (size, height) = match heading {
         Some(level) => {
-            let ratio = [2., 1.375, 1.25, 1.15, 1.075, 1.][level as usize - 1];
-            let size = (base * ratio).round();
+            let size = heading_size(base, level);
             (size, size + 12.)
         }
         None => (base, (base * 1.9).round()),
     };
-    let accent = theme.accent;
+    prose_text(ui, heading, runs)
+        .text_size(size)
+        .line_height(height)
+        .w_fill();
+}
+
+fn prose_text<'u, 'a>(
+    ui: &'u mut Ui<'a>,
+    heading: Option<HeadingLevel>,
+    runs: &[Run],
+) -> Element<'u, 'a, RichText<()>> {
+    let accent = ui.theme().accent;
     ui.rich_text::<()>(|line| {
         for run in runs {
             let mut span = match run.style {
@@ -393,7 +448,4 @@ fn show_prose(ui: &mut Ui<'_>, heading: Option<HeadingLevel>, runs: &[Run]) {
             }
         }
     })
-    .text_size(size)
-    .line_height(height)
-    .w_fill();
 }

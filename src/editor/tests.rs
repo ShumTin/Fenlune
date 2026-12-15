@@ -1,6 +1,6 @@
 use std::fs;
 
-use cpui::{Key, Shortcut};
+use cpui::{Key, Rect, Shortcut};
 use cpui_test::{Harness, Role};
 use tempfile::tempdir;
 
@@ -250,6 +250,156 @@ fn live_document_navigation_reveals_the_last_editable_block_and_selects_across_b
     assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some(edited.as_str()));
 }
 
+fn active_paragraph(h: &mut Harness<Fenlune>, start: usize, text: &str) -> Rect {
+    h.settle();
+    let editor = &h.app.tabs.current().editor;
+    assert_eq!(editor.view, View::Live);
+    let field = h.get(Role::MultilineTextInput, "当前段落");
+    assert_eq!(field.node.value(), Some(text));
+    assert_eq!(editor.active.unwrap().start, start);
+    let caret = h.output().ime_area.expect("当前段落应有输入焦点");
+    assert!(field.rect().contains(caret.x, caret.y));
+    field.rect()
+}
+
+#[test]
+fn live_blank_lines_between_paragraphs_are_independent_and_keep_neighbours_in_place() {
+    let mut h = Harness::new(Fenlune::default());
+    let source = "上文🌙\n\n  \n\n下文";
+    h.type_text(source);
+    h.shortcut(Shortcut::command(Key::Home));
+    h.key(Key::Down);
+    let first = active_paragraph(&mut h, "上文🌙\n".len(), "");
+    let above = h.get(Role::Label, "上文🌙").rect();
+    let below = h.get(Role::Label, "下文").rect();
+    h.key(Key::Down);
+    let middle = active_paragraph(&mut h, "上文🌙\n\n".len(), "  ");
+    h.key(Key::Down);
+    let last = active_paragraph(&mut h, "上文🌙\n\n  \n".len(), "");
+    assert!(above.y < first.y && first.y < middle.y && middle.y < last.y && last.y < below.y);
+    assert_eq!(middle.y - first.y, last.y - middle.y);
+    assert_eq!(h.get(Role::Label, "上文🌙").rect().y, above.y);
+    assert_eq!(h.get(Role::Label, "下文").rect().y, below.y);
+    h.key(Key::Up);
+    h.key(Key::End);
+    h.type_text("新行");
+    assert_eq!(
+        h.app.tabs.current().document.source,
+        "上文🌙\n\n  新行\n\n下文"
+    );
+    h.key(Key::Undo);
+    assert_eq!(h.app.tabs.current().document.source, source);
+    assert_eq!(
+        active_paragraph(&mut h, "上文🌙\n\n".len(), "  ").y,
+        middle.y
+    );
+}
+
+#[test]
+fn live_blank_lines_at_both_ends_preserve_whitespace_and_the_final_newline() {
+    let mut h = Harness::new(Fenlune::default());
+    let source = "  \n\n正文\n \n";
+    h.type_text(source);
+    h.shortcut(Shortcut::command(Key::Home));
+    active_paragraph(&mut h, 0, "  ");
+    h.key(Key::Down);
+    active_paragraph(&mut h, "  \n".len(), "");
+    h.shortcut(Shortcut::command(Key::End));
+    active_paragraph(&mut h, source.len(), "");
+    h.key(Key::Up);
+    active_paragraph(&mut h, "  \n\n正文\n".len(), " ");
+    h.type_text("尾");
+    assert_eq!(h.app.tabs.current().document.source, "  \n\n正文\n尾 \n");
+    h.key(Key::Undo);
+    assert_eq!(h.app.tabs.current().document.source, source);
+}
+
+#[test]
+fn live_blank_spacing_is_stable_when_clicking_a_multiline_paragraph() {
+    let mut h = Harness::new(Fenlune::default());
+    let source = "前段\n\n第一行\n第二行\n\n后段\n\n末段";
+    h.type_text(source);
+    h.settle();
+    let previous = h.get(Role::Label, "前段").rect();
+    let next = h.get(Role::Label, "后段").rect();
+    h.click(Role::Label, "第一行\n第二行");
+    active_paragraph(&mut h, "前段\n\n".len(), "第一行\n第二行");
+    assert_eq!(h.get(Role::Label, "前段").rect().y, previous.y);
+    assert_eq!(h.get(Role::Label, "后段").rect().y, next.y);
+    assert_eq!(h.app.tabs.current().document.source, source);
+}
+
+#[test]
+fn clicking_a_blank_line_edits_only_that_line_and_keeps_the_text_in_place() {
+    let mut h = Harness::new(Fenlune::default());
+    let source = "开头\n\n\n\n下一段\n\n结尾";
+    h.type_text(source);
+    h.settle();
+    let above = h.get(Role::Label, "开头").rect();
+    let below = h.get(Role::Label, "下一段").rect();
+    let center = (above.bottom() + below.y) / 2.;
+    h.click_at((above.x + 100., center));
+    let field = active_paragraph(&mut h, "开头\n\n".len(), "");
+    assert!(field.contains(field.x, center));
+    assert_eq!(h.get(Role::Label, "下一段").rect().y, below.y);
+    h.type_text("插入");
+    assert_eq!(
+        h.app.tabs.current().document.source,
+        "开头\n\n插入\n\n下一段\n\n结尾"
+    );
+    assert_eq!(h.get(Role::Label, "下一段").rect().y, below.y);
+}
+
+#[test]
+fn live_blank_document_keeps_each_line_after_enter_and_backspace() {
+    let mut h = Harness::new(Fenlune::default());
+    h.key(Key::Enter);
+    h.key(Key::Enter);
+    let last = active_paragraph(&mut h, 2, "");
+    h.key(Key::Up);
+    let middle = active_paragraph(&mut h, 1, "");
+    h.key(Key::Up);
+    let first = active_paragraph(&mut h, 0, "");
+    assert_eq!(middle.y - first.y, last.y - middle.y);
+    h.key(Key::Down);
+    h.key(Key::Backspace);
+    active_paragraph(&mut h, 0, "");
+    h.type_text("甲乙");
+    h.key(Key::Left);
+    h.ctx.input.push_key(Key::Enter);
+    h.ctx.input.text.push('新');
+    h.settle();
+    assert_eq!(h.app.tabs.current().document.source, "甲\n新乙\n");
+}
+
+#[test]
+fn live_formatted_paragraphs_keep_their_height_when_switching_at_narrow_widths() {
+    for (raw, rendered) in [
+        ("## 标题", "标题"),
+        ("> 摘录", "摘录"),
+        ("- 项目", "项目"),
+        (
+            "**第一句**，**第二句**，**第三句**，**第四句**，**第五句**。",
+            "第一句，第二句，第三句，第四句，第五句。",
+        ),
+    ] {
+        let mut h = Harness::new(Fenlune::default());
+        h.resize(440, 600);
+        let source = format!("段前\n\n{raw}\n\n段后\n\n尾段");
+        h.type_text(&source);
+        h.settle();
+        let next = h.get(Role::Label, "段后").rect();
+        let original = h.get(Role::Label, rendered).rect();
+        h.click(Role::Label, rendered);
+        let field = active_paragraph(&mut h, "段前\n\n".len(), raw);
+        assert_eq!(field.y, original.y, "{raw}");
+        assert_eq!(h.get(Role::Label, "段后").rect().y, next.y, "{raw}");
+        h.click(Role::Label, "段前");
+        h.settle();
+        assert_eq!(h.get(Role::Label, "段后").rect().y, next.y, "{raw}");
+    }
+}
+
 #[test]
 fn composing_or_unfocused_editor_does_not_navigate_to_the_document_end() {
     let mut h = Harness::new(Fenlune::default());
@@ -309,6 +459,12 @@ fn live_end_of_a_wrapped_paragraph_is_visible_in_a_short_window() {
     h.type_text("🌙");
     assert!(h.app.tabs.current().document.source.ends_with("结尾🌙"));
     let caret = h.output().ime_area.expect("输入后光标仍可见");
+    assert!(caret.y > top && caret.bottom() <= bottom, "{caret:?}");
+    for _ in 0..12 {
+        h.key(Key::Up);
+    }
+    h.settle();
+    let caret = h.output().ime_area.expect("段内移动后光标仍可见");
     assert!(caret.y > top && caret.bottom() <= bottom, "{caret:?}");
     h.shortcut(Shortcut::command(Key::Home));
     h.settle();

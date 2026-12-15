@@ -1,16 +1,17 @@
 use std::ops::Range;
 
-use cpui::{Key, Response, TextSelection, Ui};
+use cpui::{Font, Key, Response, TextSelection, Ui};
 
 use crate::reader::{Block, Reader};
 
-use super::BLOCK_PADDING;
+use super::PAGE_PADDING_X;
 use super::history::replacement;
 
 #[derive(Clone, Copy)]
 pub(super) struct ActiveParagraph {
     pub start: usize,
     pub input: Response,
+    pub positioning: bool,
 }
 
 pub(super) struct LivePage {
@@ -19,13 +20,14 @@ pub(super) struct LivePage {
     pub selection: Option<Range<usize>>,
 }
 
-// 跨段移动和删除由全文输入框处理。
+// 换行、跨段移动和删除都由全文处理，在下一次文字上屏前同步新段的选区。
 pub(super) fn uses_document_keys(ui: &Ui<'_>) -> bool {
     ui.input().preedit.is_empty()
         && ui.input().keys.iter().any(|key| {
             matches!(
                 key,
                 Key::SelectAll
+                    | Key::Enter
                     | Key::Up
                     | Key::Down
                     | Key::Left
@@ -40,93 +42,162 @@ pub(super) fn uses_document_keys(ui: &Ui<'_>) -> bool {
         })
 }
 
+pub(super) struct Row {
+    range: Range<usize>,
+    block: Option<usize>,
+}
+
+impl Row {
+    fn preview(&self, ui: &mut Ui<'_>, block: Option<&Block>, source: &str, line: f32) {
+        let Some(block) = block else {
+            ui.column().w_fill().h(line);
+            return;
+        };
+        block.show_live(ui);
+        if block.editable() {
+            // 标记与渲染文本可能在不同位置折行。两个状态都为较高的一方保留空间。
+            ui.column()
+                .w_fill()
+                .mt(block.source_top())
+                .opacity(0.)
+                .children(|ui| {
+                    ui.text(&source[self.range.clone()]).aria_value("").w_fill();
+                });
+        }
+    }
+}
+
+fn push_blank_rows(rows: &mut Vec<Row>, mut start: usize, gap: &str) {
+    for line in gap.split('\n') {
+        let end = start + line.len();
+        if line.trim().is_empty() {
+            rows.push(Row {
+                range: start..end,
+                block: None,
+            });
+        }
+        start = end + 1;
+    }
+}
+
+// Markdown 解析会跳过段间空行。只补齐块外的空白，不拆开代码块等完整结构。
+fn collect_rows(rows: &mut Vec<Row>, source: &str, reader: &Reader) {
+    let mut start = 0;
+    if !source.trim().is_empty() {
+        for (i, block) in reader.blocks.iter().enumerate() {
+            if start < block.range.start {
+                push_blank_rows(rows, start, &source[start..block.range.start - 1]);
+            }
+            rows.push(Row {
+                range: block.range.clone(),
+                block: Some(i),
+            });
+            start = block.range.end + 1;
+        }
+    }
+    // 末尾的换行符之后还有一个可输入的空行。
+    if start <= source.len() {
+        push_blank_rows(rows, start, &source[start..]);
+    }
+}
+
 pub(super) struct Paragraph<'a> {
     source: &'a str,
-    start: usize,
+    reader: &'a Reader,
+    rows: &'a [Row],
+    pub index: usize,
     selection: TextSelection,
 }
 
 impl<'a> Paragraph<'a> {
     pub fn from_selection(
         source: &'a str,
-        block: &Block,
+        reader: &'a Reader,
+        rows: &'a mut Vec<Row>,
         selection: TextSelection,
     ) -> Option<Self> {
-        let span = selection.range();
-        if !block.editable() || source.get(span.clone()).is_none() {
-            return None;
+        if rows.is_empty() {
+            collect_rows(rows, source, reader);
         }
-        // 光标在文首空行时，把它们连同首段一起编辑，保留原始换行。
-        let start = if span.start < block.range.start {
-            if !source.get(..block.range.start)?.trim().is_empty() {
-                return None;
-            }
-            0
-        } else {
-            block.range.start
-        };
-        // 段尾刚输入的空行暂属当前段。选区跨过正文边界时交回源码视图。
-        if span.end > block.range.end
-            && (span.start != span.end || !source.get(block.range.end..span.end)?.trim().is_empty())
+        let index = rows
+            .partition_point(|row| row.range.start <= selection.caret)
+            .saturating_sub(1);
+        let row = rows.get(index)?;
+        let span = selection.range();
+        if span.start < row.range.start
+            || span.end > row.range.end
+            || row.block.is_some_and(|i| !reader.blocks[i].editable())
+            || source.get(span).is_none()
         {
             return None;
         }
-        let end = block.range.end.max(span.end);
         Some(Self {
-            source: source.get(start..end)?,
-            start,
+            source,
+            reader,
+            rows,
+            index,
             selection,
         })
     }
 
-    pub fn show(
-        &self,
-        ui: &mut Ui<'_>,
-        reader: &Reader,
-        index: usize,
-        full: &Response,
-        previous: Option<usize>,
-    ) -> LivePage {
+    pub fn show(&self, ui: &mut Ui<'_>, full: &Response, previous: Option<usize>) -> LivePage {
         let mut active = None;
-        let mut released = false;
         let mut clicked = None;
         let mut under_pointer = None;
-        let list = super::page(ui, reader, |ui, row| {
-            let block = &reader.blocks[row];
-            if row == index {
-                let local = self.edit(ui, full, previous);
-                released = local.released();
-                active = Some(ActiveParagraph {
-                    start: self.start,
-                    input: local,
-                });
-                return;
-            }
-            let (_, area) = ui
-                .column()
-                .w_fill()
-                .children_with_response(|ui| block.show(ui));
-            if area.clicked() {
-                clicked = Some(block);
-            }
-            // 拖到相邻段落的上下留白也算进入该段，单击仍只命中正文。
-            let mut target = area.rect();
-            target.y -= BLOCK_PADDING;
-            target.h += 2. * BLOCK_PADDING;
-            if ui.pointer().is_some_and(|(x, y)| target.contains(x, y)) {
-                under_pointer = Some(block);
-            }
-        });
+        let theme = ui.theme();
+        let base = theme.font_size / theme.text_scale;
+        // 与 CPUI 无边框多行输入框使用相同的首行高度和行距。
+        let metrics = ui.font_system().metrics(Font::ui(theme.font_size));
+        let line = (metrics.ascent + metrics.descent).ceil();
+        let advance = (theme.font_size * 1.5).max(line).round();
+        let pad = (advance - line) / 2.;
+        let list = ui
+            .list(self.rows.len())
+            .estimated_row_height(advance)
+            .h_fill()
+            .show(|ui, index| {
+                let row = &self.rows[index];
+                let block = row.block.map(|i| &self.reader.blocks[i]);
+                let style = match block {
+                    Some(b) => theme.with_font_size(b.live_size(base)),
+                    None => theme,
+                };
+                let render = |ui: &mut Ui<'_>| {
+                    let stack = ui.stack().w_fill().py(pad);
+                    if index == self.index {
+                        active = Some(stack.children(|ui| self.edit(ui, block, full, previous)));
+                        return;
+                    }
+                    let (_, area) = stack.children_with_response(|ui| {
+                        row.preview(ui, block, self.source, line);
+                    });
+                    if area.clicked() {
+                        clicked = Some(row);
+                    }
+                    if ui
+                        .pointer()
+                        .is_some_and(|(x, y)| area.rect().contains(x, y))
+                    {
+                        under_pointer = Some(row);
+                    }
+                };
+                ui.column()
+                    .w_fill()
+                    .px(PAGE_PADDING_X)
+                    .pt(if index == 0 { 36. } else { 0. })
+                    .children(|ui| ui.with_theme(style, render));
+            });
+        let released = active.is_some_and(|p| p.input.released());
         let mut selection = None;
         if ui.input().preedit.is_empty() && !ui.input().cancel {
             let destination = if released { under_pointer } else { clicked };
-            if let Some(block) = destination {
-                let start = block.range.start;
+            if let Some(row) = destination {
+                let start = row.range.start;
                 if released || ui.input().shift {
                     let end = if start < self.selection.anchor {
                         start
                     } else {
-                        block.range.end
+                        row.range.end
                     };
                     selection = Some(self.selection.anchor..end);
                 } else {
@@ -141,14 +212,45 @@ impl<'a> Paragraph<'a> {
         }
     }
 
-    fn edit(&self, ui: &mut Ui<'_>, full: &Response, previous: Option<usize>) -> Response {
-        let mut value = self.source.to_owned();
+    fn edit(
+        &self,
+        ui: &mut Ui<'_>,
+        block: Option<&Block>,
+        full: &Response,
+        previous: Option<usize>,
+    ) -> ActiveParagraph {
+        if let Some(block) = block {
+            ui.column()
+                .w_fill()
+                .opacity(0.)
+                .children(|ui| block.measure_live(ui));
+        }
+        let margin = block.map_or(0., Block::source_top);
+        let start = self.rows[self.index].range.start;
+        let input = ui.key("paragraph", |ui| {
+            ui.column()
+                .w_fill()
+                .mt(margin)
+                .children(|ui| self.input(ui, full, previous))
+        });
+        ActiveParagraph {
+            start,
+            input,
+            positioning: previous != Some(start),
+        }
+    }
+
+    fn input(&self, ui: &mut Ui<'_>, full: &Response, previous: Option<usize>) -> Response {
+        let range = self.rows[self.index].range.clone();
+        let start = range.start;
+        let original = &self.source[range];
+        let mut value = original.to_owned();
         let accent = ui.theme().accent;
-        let local = ui.column().w_fill().py(4).children(|ui| {
+        let local = ui.column().w_fill().children(|ui| {
             ui.column()
                 .absolute()
                 .left(-17)
-                .inset_y(4)
+                .inset_y(0)
                 .w(2)
                 .rounded(1)
                 .bg(accent)
@@ -157,29 +259,29 @@ impl<'a> Paragraph<'a> {
                 .aria_label("当前段落")
                 .unframed()
                 .multiline(1)
-                .max_rows(24)
-                .placeholder("开始写作…")
+                .max_rows(u32::MAX)
+                .placeholder(if self.source.is_empty() {
+                    "开始写作…"
+                } else {
+                    ""
+                })
                 .response()
         });
-        if previous != Some(self.start) {
+        if previous != Some(start) {
             ui.focus(&local);
             ui.select_text(
                 &local,
-                self.selection.anchor - self.start..self.selection.caret - self.start,
+                self.selection.anchor - start..self.selection.caret - start,
             );
             return local;
         }
         if local.changed() {
-            let (range, inserted) = replacement(self.source, &value);
-            ui.replace_text(
-                full,
-                self.start + range.start..self.start + range.end,
-                inserted,
-            );
+            let (range, inserted) = replacement(original, &value);
+            ui.replace_text(full, start + range.start..start + range.end, inserted);
         }
         if let Some(cursor) = ui.text_selection(&local) {
-            let anchor = self.start + cursor.anchor;
-            let caret = self.start + cursor.caret;
+            let anchor = start + cursor.anchor;
+            let caret = start + cursor.caret;
             if local.changed() || (anchor, caret) != (self.selection.anchor, self.selection.caret) {
                 ui.select_text(full, anchor..caret);
             }
