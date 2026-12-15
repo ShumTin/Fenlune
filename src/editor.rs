@@ -19,6 +19,7 @@ mod split_tests;
 mod tests;
 
 const BLOCK_PADDING: f32 = 8.;
+const PAGE_PADDING_X: f32 = 24.;
 
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum View {
@@ -148,7 +149,7 @@ impl Editor {
             .offset(-width, 0)
             .overflow_hidden()
             .children(|ui| {
-                ui.column().fill().items_center().children(|ui| {
+                ui.column().fill().children(|ui| {
                     source_area(ui, |ui| {
                         ui.textarea(source)
                             .aria_label("后台文稿")
@@ -359,7 +360,7 @@ impl Editor {
 
     fn source_field(&self, ui: &mut Ui<'_>, source: &mut String) -> Response {
         let width = ui.window_size().0;
-        let pane = ui.column().fill().items_center();
+        let pane = ui.column().fill();
         let pane = if self.view.shows_source() {
             pane
         } else {
@@ -392,8 +393,7 @@ impl Editor {
 fn source_area<T>(ui: &mut Ui<'_>, build: impl FnOnce(&mut Ui<'_>) -> T) -> T {
     ui.column()
         .fill()
-        .max_w(688)
-        .px(24)
+        .px(PAGE_PADDING_X)
         .pt(36)
         .pb(18)
         .children(build)
@@ -404,14 +404,11 @@ fn page(ui: &mut Ui<'_>, reader: &Reader, mut show: impl FnMut(&mut Ui<'_>, usiz
         .estimated_row_height(52)
         .h_fill()
         .show(|ui, row| {
-            ui.column().w_fill().items_center().children(|ui| {
-                ui.column()
-                    .w_fill()
-                    .max_w(688)
-                    .px(24)
-                    .pt(if row == 0 { 32. } else { BLOCK_PADDING })
-                    .pb(BLOCK_PADDING)
-                    .children(|ui| show(ui, row));
-            });
+            ui.column()
+                .w_fill()
+                .px(PAGE_PADDING_X)
+                .pt(if row == 0 { 32. } else { BLOCK_PADDING })
+                .pb(BLOCK_PADDING)
+                .children(|ui| show(ui, row));
         })
 }
