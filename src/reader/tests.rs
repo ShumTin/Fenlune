@@ -1,7 +1,27 @@
 use cpui::{App, Ui};
 use cpui_test::{Harness, Role};
 
-use super::{Body, Reader, Style, source_lines};
+use super::{Body, Reader, Style, outline, source_lines};
+
+#[test]
+fn outline_uses_heading_lines_and_excludes_fenced_text_and_link_targets() {
+    let source = "  # **月光**🌙\n\n~~~\n## 示例\n~~~\n\n[灯塔](a.md) 与 `船`\n----\n\n> ### 引用";
+    let headings = outline(source);
+    let reader = Reader::parse(source);
+    let expected = [
+        ("  #", 1, "月光🌙"),
+        ("[灯塔]", 2, "灯塔 与 船"),
+        ("> ###", 3, "引用"),
+    ];
+    assert_eq!(headings.len(), expected.len());
+    for (heading, (prefix, level, title)) in headings.iter().zip(expected) {
+        assert_eq!(heading.offset, source.find(prefix).unwrap());
+        assert_eq!(heading.level, level);
+        assert_eq!(heading.title, title);
+        let block = &reader.blocks[reader.block_at(heading.offset)];
+        assert_eq!(block.range.start, heading.offset);
+    }
+}
 
 #[test]
 fn byte_offsets_point_to_the_whole_item_without_its_children() {

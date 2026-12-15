@@ -1,0 +1,426 @@
+use std::path::Path;
+
+use cpui::{
+    Align, Button, Element, FillRule, IconName, Painter, Path as Curve, Response, Scrollbar,
+    StrokeStyle, Theme, Ui, accesskit::Role,
+};
+
+use crate::style::Palette;
+use crate::workflow::{Command, file_menu};
+
+const HEIGHT: f32 = 41.0;
+const TAB_HEIGHT: f32 = 35.0;
+const FLARE: f32 = 10.0;
+const BUTTON: f32 = 30.0;
+const CAPTION: f32 = 40.0;
+
+pub(crate) struct TabInfo<'a> {
+    pub id: u64,
+    pub name: &'a str,
+    pub path: Option<&'a Path>,
+    pub dirty: bool,
+}
+
+pub(crate) enum TitleAction {
+    File(Command),
+    Activate(u64),
+    Close(u64),
+    Move(u64, u64),
+    ToggleSidebar,
+}
+
+struct DragTab(u64);
+
+pub(crate) fn title_bar(
+    ui: &mut Ui<'_>,
+    tabs: &[TabInfo<'_>],
+    active: u64,
+    sidebar_width: f32,
+) -> Option<TitleAction> {
+    let palette = Palette::get(ui);
+    let width = ui.window_size().0;
+    let compact = width < 600.0;
+    let left = if compact {
+        76.0
+    } else {
+        sidebar_width.max(156.0)
+    };
+    let room = width - left - 2.0 * BUTTON - 3.0 * CAPTION - 12.0;
+
+    ui.stack()
+        .w_fill()
+        .h(HEIGHT)
+        .bg(palette.chrome)
+        .children(|ui| {
+            ui.column().fill().justify_end().children(|ui| {
+                ui.row().w_fill().h(1).bg(palette.edge);
+            });
+            ui.row().fill().items_center().drag_window().children(|ui| {
+                let action = file_controls(ui, left);
+                let selected = tabs.iter().position(|tab| tab.id == active)?;
+                let strip = tab_strip(ui, tabs, selected, room);
+                let chosen = tab_controls(ui, tabs, active);
+                ui.spacer();
+                window_controls(ui);
+                action.or(strip).or(chosen)
+            })
+        })
+}
+
+fn icon<'u, 'a>(ui: &'u mut Ui<'a>, label: &str, icon: IconName) -> Element<'u, 'a, Button> {
+    ui.button(label)
+        .icon(icon)
+        .icon_only()
+        .ghost()
+        .tooltip(label)
+}
+
+fn controls(ui: &Ui<'_>) -> Theme {
+    let palette = Palette::get(ui);
+    Theme {
+        foreground: palette.muted,
+        muted: palette.mist,
+        control_height: BUTTON,
+        font_size: 16.0,
+        ..ui.theme()
+    }
+}
+
+fn file_controls(ui: &mut Ui<'_>, width: f32) -> Option<TitleAction> {
+    let compact = width < 156.0;
+    ui.row()
+        .w(width)
+        .h_fill()
+        .items_center()
+        .px(if compact { 8 } else { 12 })
+        .gap(if compact { 0 } else { 4 })
+        .children(|ui| {
+            let mut action = file_menu(ui).map(TitleAction::File);
+            ui.with_theme(controls(ui), |ui| {
+                if !compact {
+                    if icon(ui, "打开  Ctrl+O", IconName::FolderOpen)
+                        .aria_label("打开文稿")
+                        .clicked()
+                    {
+                        action = Some(TitleAction::File(Command::Open));
+                    }
+                    if icon(ui, "保存  Ctrl+S", IconName::Save)
+                        .aria_label("保存当前文稿")
+                        .clicked()
+                    {
+                        action = Some(TitleAction::File(Command::Save));
+                    }
+                }
+                ui.spacer();
+                if icon(ui, "切换侧栏", IconName::Sidebar).clicked() {
+                    action = Some(TitleAction::ToggleSidebar);
+                }
+            });
+            action
+        })
+}
+
+fn tab_controls(ui: &mut Ui<'_>, tabs: &[TabInfo<'_>], active: u64) -> Option<TitleAction> {
+    let (new, menu) = ui.with_theme(controls(ui), |ui| {
+        (
+            icon(ui, "新建文稿", IconName::Plus).clicked(),
+            icon(ui, "所有文稿", IconName::ChevronDown).response(),
+        )
+    });
+    all_tabs(ui, &menu, tabs, active).or(new.then_some(TitleAction::File(Command::New)))
+}
+
+fn window_controls(ui: &mut Ui<'_>) {
+    let theme = Theme {
+        control_height: CAPTION,
+        font_size: 13.0,
+        radius: 0.0,
+        ..controls(ui)
+    };
+    ui.with_theme(theme, |ui| {
+        if icon(ui, "最小化", IconName::Minus)
+            .tab_stop(false)
+            .clicked()
+        {
+            ui.minimize_window();
+        }
+        let maximized = ui.window_maximized();
+        let (label, symbol) = if maximized {
+            ("还原", IconName::WindowRestore)
+        } else {
+            ("最大化", IconName::WindowMaximize)
+        };
+        if icon(ui, label, symbol)
+            .tab_stop(false)
+            .maximize_button()
+            .clicked()
+        {
+            ui.set_window_maximized(!maximized);
+        }
+        if icon(ui, "关闭窗口", IconName::Close)
+            .tab_stop(false)
+            .clicked()
+        {
+            ui.request_close();
+        }
+    });
+}
+
+fn tab_strip(
+    ui: &mut Ui<'_>,
+    tabs: &[TabInfo<'_>],
+    selected: usize,
+    room: f32,
+) -> Option<TitleAction> {
+    // 让可见标签尽量占满整格，滚动区首尾各空出一个反圆弧。
+    let space = (room - 2.0 * FLARE).max(1.0);
+    let count = (space / 128.0).floor().clamp(1.0, tabs.len() as f32);
+    let width = (space / count).floor().min(196.0);
+    let viewport = count * width + 2.0 * FLARE;
+    let left = selected as f32 * width;
+    let (action, area) = ui
+        .scroll()
+        .flex_row()
+        .size(viewport, HEIGHT)
+        .scrollbar(Scrollbar::Never)
+        .children_with_response(|ui| {
+            ui.stack()
+                .size(width * tabs.len() as f32 + 2.0 * FLARE, HEIGHT)
+                .children(|ui| {
+                    // 轮廓作为底层装饰，伸入相邻标签的圆弧不参与命中测试。
+                    let palette = Palette::get(ui);
+                    ui.row().fill().pl(left).children(|ui| {
+                        ui.canvas(width + 2.0 * FLARE, HEIGHT)
+                            .pointer_events_none()
+                            .paint(|p| outline(p, palette));
+                    });
+                    ui.row()
+                        .fill()
+                        .px(FLARE)
+                        .pt(HEIGHT - TAB_HEIGHT)
+                        .children(|ui| tab_row(ui, tabs, selected, width))
+                })
+        });
+    // 仅在选中页、排序或可见宽度变化时跟随，用户可以手动滚动到其他标签。
+    let current = (tabs[selected].id, selected, width, viewport);
+    if ui.local_mut("shown-tab", || None, |last| last.replace(current)) != Some(current) {
+        let right = left + width + 2.0 * FLARE;
+        let offset = ui
+            .scroll_offset(&area)
+            .clamp((right - viewport).max(0.0), left);
+        ui.set_scroll_offset(&area, offset);
+    }
+    if let Some(&DragTab(id)) = ui.drag_payload::<DragTab>()
+        && let Some(tab) = tabs.iter().find(|t| t.id == id)
+    {
+        ui.drag_preview(|ui| {
+            ui.text(tab.name).truncate();
+        });
+    }
+    action
+}
+
+fn tab_row(
+    ui: &mut Ui<'_>,
+    tabs: &[TabInfo<'_>],
+    selected: usize,
+    width: f32,
+) -> Option<TitleAction> {
+    let mut action = None;
+    let palette = Palette::get(ui);
+    for (index, tab) in tabs.iter().enumerate() {
+        if index > 0 && index != selected && index != selected + 1 {
+            ui.column()
+                .absolute()
+                .left(index as f32 * width + FLARE)
+                .top(16)
+                .size(1, 16)
+                .bg(palette.edge);
+        }
+        let result = ui.key(tab.id, |ui| document_tab(ui, tab, tabs[selected].id, width));
+        action = action.or(result);
+    }
+    action
+}
+
+fn outline(p: &mut Painter<'_>, palette: Palette) {
+    let (w, h) = p.size();
+    let (l, r) = (FLARE + 0.5, w - FLARE - 0.5);
+    let (top, bottom) = (h - TAB_HEIGHT + 0.5, h - 0.5);
+    // 用三次贝塞尔曲线近似四分之一圆，反弧与横线、侧边相切。
+    let radius = 11.0;
+    let k = 0.552_284_8;
+    let a = FLARE * k;
+    let b = radius * k;
+    let mut path = Curve::new();
+    path.move_to(l - FLARE, bottom)
+        .cubic_to(
+            l - FLARE + a,
+            bottom,
+            l,
+            bottom - FLARE + a,
+            l,
+            bottom - FLARE,
+        )
+        .line_to(l, top + radius)
+        .cubic_to(l, top + radius - b, l + radius - b, top, l + radius, top)
+        .line_to(r - radius, top)
+        .cubic_to(r - radius + b, top, r, top + radius - b, r, top + radius)
+        .line_to(r, bottom - FLARE)
+        .cubic_to(
+            r,
+            bottom - FLARE + a,
+            r + FLARE - a,
+            bottom,
+            r + FLARE,
+            bottom,
+        );
+    let mut fill = path.clone();
+    fill.line_to(w, h).line_to(0.0, h).close();
+    p.fill_path(&fill, FillRule::NonZero, palette.paper);
+    p.stroke_path(&path, StrokeStyle::new(1.0), palette.edge);
+}
+
+impl TabInfo<'_> {
+    fn caption(&self, ui: &mut Ui<'_>, active: u64) {
+        let palette = Palette::get(ui);
+        ui.row().w_fill().items_center().gap(6).children(|ui| {
+            ui.text(self.name).truncate().when(self.id == active, |t| {
+                t.font_semibold().text_color(palette.jade)
+            });
+            if self.dirty {
+                ui.column().size(6, 6).rounded_full().bg(palette.gold);
+            }
+        });
+    }
+
+    fn label(&self, ui: &mut Ui<'_>, mut active: u64) -> Response {
+        let palette = Palette::get(ui);
+        let theme = Theme {
+            muted: if self.id == active {
+                palette.paper
+            } else {
+                palette.mist
+            },
+            row_height: 28.0,
+            ..ui.theme()
+        };
+        let status = match (self.dirty, self.path) {
+            (true, _) => "未保存",
+            (false, None) => "新文稿",
+            (false, Some(_)) => "已保存",
+        };
+        // 复用单选导航项的当前页语义和键盘交互，文字与状态点在上层排版。
+        let response = ui.with_theme(theme, |ui| {
+            ui.sidebar_item(&mut active, self.id, "")
+                .aria_role(Role::Tab)
+                .aria_label(self.name)
+                .aria_description(status)
+                .m(3)
+                .response()
+        });
+        if let Some(path) = self.path {
+            ui.tooltip(&response, path.display());
+        } else {
+            ui.tooltip(&response, self.name);
+        }
+        response
+    }
+
+    fn close(&self, ui: &mut Ui<'_>) -> Response {
+        let theme = Theme {
+            control_height_sm: 22.0,
+            font_size_sm: 13.0,
+            ..controls(ui)
+        };
+        ui.with_theme(theme, |ui| {
+            icon(ui, "关闭文稿", IconName::Close)
+                .aria_label(format_args!("关闭 {}", self.name))
+                .small()
+                .absolute()
+                .right(6)
+                .top(6)
+                .response()
+        })
+    }
+
+    fn menu_item(&self, ui: &mut Ui<'_>, active: u64) -> bool {
+        ui.stack().w_fill().children(|ui| {
+            // 菜单项默认不换行，长路径用省略号收尾，悬停可看完整路径。
+            let chosen = ui
+                .menu_item("")
+                .aria_label(self.name)
+                .when(self.id == active, |m| m.icon(IconName::Check))
+                .when_some(self.path, |m, path| {
+                    m.description("")
+                        .aria_description(path.display())
+                        .tooltip(path.display())
+                })
+                .clicked();
+            ui.column().pl(32).pr(12).py(6).w_fill().children(|ui| {
+                self.caption(ui, active);
+                if let Some(path) = self.path {
+                    ui.text(path.display()).text_sm().muted().truncate();
+                }
+            });
+            chosen
+        })
+    }
+}
+
+fn document_tab(
+    ui: &mut Ui<'_>,
+    tab: &TabInfo<'_>,
+    active: u64,
+    width: f32,
+) -> Option<TitleAction> {
+    let ((label, close), whole) = ui
+        .stack()
+        .size(width, TAB_HEIGHT)
+        .children_with_response(|ui| {
+            let label = tab.label(ui, active);
+            ui.row()
+                .fill()
+                .items_center()
+                .pl(11)
+                .pr(34)
+                .children(|ui| tab.caption(ui, active));
+            (label, tab.close(ui))
+        });
+    ui.drag_source(&label, || DragTab(tab.id));
+    ui.drag_source(&whole, || DragTab(tab.id));
+    let mut target = ui.drop_target::<DragTab>(&whole);
+    if let Some(DragTab(source)) = target.drop()
+        && source != tab.id
+    {
+        return Some(TitleAction::Move(source, tab.id));
+    }
+    if close.clicked() || close.middle_clicked() || whole.middle_clicked() || label.middle_clicked()
+    {
+        return Some(TitleAction::Close(tab.id));
+    }
+    (label.changed() || label.clicked() || whole.clicked()).then_some(TitleAction::Activate(tab.id))
+}
+
+fn all_tabs(
+    ui: &mut Ui<'_>,
+    trigger: &Response,
+    tabs: &[TabInfo<'_>],
+    active: u64,
+) -> Option<TitleAction> {
+    let mut action = None;
+    ui.dropdown_menu(trigger).align(Align::End).children(|ui| {
+        let (width, height) = ui.window_size();
+        ui.scroll()
+            .w((width - 32.0).min(360.0))
+            .max_h((height - 60.0).max(32.0))
+            .children(|ui| {
+                for tab in tabs {
+                    if tab.menu_item(ui, active) {
+                        action = Some(TitleAction::Activate(tab.id));
+                    }
+                }
+            });
+    });
+    action
+}

@@ -1,0 +1,132 @@
+use std::collections::VecDeque;
+use std::ops::Range;
+use std::time::Duration;
+
+// CPUI 只通过按键提供撤销。按钮和按键共用文稿级历史，每步只保留变化的字节和两端选区。
+const LIMIT: usize = 100;
+const BUDGET: usize = 8 * 1024 * 1024;
+
+struct Change {
+    at: usize,
+    removed: String,
+    inserted: String,
+    before: Range<usize>,
+    after: Range<usize>,
+}
+
+#[derive(Default)]
+pub(super) struct History {
+    steps: VecDeque<Change>,
+    done: usize,
+    typing: Option<Duration>,
+}
+
+impl History {
+    pub fn can_undo(&self) -> bool {
+        self.done > 0
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.done < self.steps.len()
+    }
+
+    pub fn split(&mut self) {
+        self.typing = None;
+    }
+
+    pub fn record(
+        &mut self,
+        old: &mut String,
+        new: &str,
+        before: Range<usize>,
+        after: Range<usize>,
+        typing: Option<Duration>,
+    ) {
+        // 常规输入仅比较光标两侧，避免逐字符解码整篇文稿。
+        let start = before.start.min(before.end).min(after.end);
+        let end = before.start.max(before.end);
+        let (span, text) = if after.start == after.end
+            && old.get(..start) == new.get(..start)
+            && old.get(end..) == new.get(after.end..)
+            && let Some(text) = new.get(start..after.end)
+        {
+            (start..end, text)
+        } else {
+            replacement(old, new)
+        };
+        if &old[span.clone()] == text {
+            return;
+        }
+        self.steps.truncate(self.done);
+        let consecutive = self
+            .typing
+            .zip(typing)
+            .is_some_and(|(last, now)| now.saturating_sub(last) < Duration::from_secs(1));
+        self.typing = typing;
+        if consecutive
+            && let Some(last) = self.steps.back_mut()
+            && last.after == before
+            && before.start == before.end
+            && span.is_empty()
+            && span.start == last.at + last.inserted.len()
+        {
+            last.inserted.push_str(text);
+            last.after = after;
+        } else {
+            self.steps.push_back(Change {
+                at: span.start,
+                removed: old[span.clone()].to_owned(),
+                inserted: text.to_owned(),
+                before,
+                after,
+            });
+        }
+        old.replace_range(span, text);
+        // 超大粘贴本身仍能撤销，此时仅留最近一步。
+        let mut bytes: usize = self
+            .steps
+            .iter()
+            .map(|c| c.inserted.len() + c.removed.len())
+            .sum();
+        while self.steps.len() > 1 && (self.steps.len() > LIMIT || bytes > BUDGET) {
+            let first = self.steps.pop_front().unwrap();
+            bytes -= first.removed.len() + first.inserted.len();
+        }
+        self.done = self.steps.len();
+    }
+
+    pub fn undo(&mut self, source: &mut String) -> Option<Range<usize>> {
+        let index = self.done.checked_sub(1)?;
+        let step = &self.steps[index];
+        source.replace_range(step.at..step.at + step.inserted.len(), &step.removed);
+        self.done = index;
+        self.typing = None;
+        Some(step.before.clone())
+    }
+
+    pub fn redo(&mut self, source: &mut String) -> Option<Range<usize>> {
+        let step = self.steps.get(self.done)?;
+        source.replace_range(step.at..step.at + step.removed.len(), &step.inserted);
+        self.done += 1;
+        self.typing = None;
+        Some(step.after.clone())
+    }
+}
+
+// 只将实际变化的字符送入全文撤销栈，不能拆开共享前缀字节的中文或表情。
+pub(super) fn replacement<'a>(old: &str, new: &'a str) -> (Range<usize>, &'a str) {
+    let prefix = old
+        .chars()
+        .zip(new.chars())
+        .take_while(|(a, b)| a == b)
+        .map(|(ch, _)| ch.len_utf8())
+        .sum::<usize>();
+    let suffix = old[prefix..]
+        .chars()
+        .rev()
+        .zip(new[prefix..].chars().rev())
+        .take_while(|(a, b)| a == b)
+        .map(|(ch, _)| ch.len_utf8())
+        .sum::<usize>();
+    (prefix..old.len() - suffix, &new[prefix..new.len() - suffix])
+}

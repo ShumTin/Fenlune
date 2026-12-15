@@ -9,19 +9,21 @@ use super::Fenlune;
 use crate::editor::View;
 use crate::workflow::Flow;
 
+mod tabs;
+
 #[test]
 fn composition_stays_in_source_until_committed() {
     let mut harness = Harness::new(Fenlune::default());
     let composing = harness.compose("yueguang");
     assert!(composing.ime && composing.ime_area.is_some());
     harness.shortcut(Shortcut::command('e'));
-    assert_eq!(harness.app.editor.view, View::Source);
-    assert!(harness.app.document.source.is_empty());
+    assert_eq!(harness.app.tabs.current().editor.view, View::Source);
+    assert!(harness.app.tabs.current().document.source.is_empty());
 
     harness.type_text("月光");
     harness.key(Key::Enter);
     harness.type_text("Moon 🌙");
-    assert_eq!(harness.app.document.source, "月光\nMoon 🌙");
+    assert_eq!(harness.app.tabs.current().document.source, "月光\nMoon 🌙");
 }
 
 #[test]
@@ -33,14 +35,14 @@ fn read_only_round_trip_keeps_unicode_selection_and_undo_history() {
     harness.shortcut(Shortcut::command('e'));
     harness.type_text("禁止写入");
     harness.key(Key::Backspace);
-    assert_eq!(harness.app.document.source, "Moon 月光🌙");
+    assert_eq!(harness.app.tabs.current().document.source, "Moon 月光🌙");
 
     harness.shortcut(Shortcut::command('e'));
     assert_eq!(harness.key(Key::Copy).clipboard.as_deref(), Some("光🌙"));
     harness.key(Key::Undo);
-    assert!(harness.app.document.source.is_empty());
+    assert!(harness.app.tabs.current().document.source.is_empty());
     harness.key(Key::Redo);
-    assert_eq!(harness.app.document.source, "Moon 月光🌙");
+    assert_eq!(harness.app.tabs.current().document.source, "Moon 月光🌙");
 }
 
 #[test]
@@ -50,14 +52,14 @@ fn resizing_and_clicking_back_to_source_restore_typing() {
     let role = Role::MultilineTextInput;
     let before = harness.get(role, "Markdown 源码").rect();
     harness.click(Role::RadioButton, "阅读");
-    assert_eq!(harness.app.editor.view, View::Read);
+    assert_eq!(harness.app.tabs.current().editor.view, View::Read);
     harness.resize(400, 280);
     let after = harness.get(role, "Markdown 源码").rect();
     assert!(after.w < before.w && after.h < before.h);
     harness.click(Role::RadioButton, "源码");
     harness.key(Key::Enter);
     harness.type_text("第二行");
-    assert_eq!(harness.app.document.source, "第一行\n第二行");
+    assert_eq!(harness.app.tabs.current().document.source, "第一行\n第二行");
 }
 
 fn choose_path(h: &mut Harness<Fenlune>, paths: Vec<PathBuf>) {
@@ -84,13 +86,13 @@ fn cancelling_close_or_its_save_picker_keeps_the_draft() {
     h.click(Role::Button, "保存");
     choose_path(&mut h, vec![]);
     assert!(!h.output().close_window);
-    assert_eq!(h.app.document.source, "未命名草稿");
-    assert!(h.app.document.dirty());
-    assert!(h.app.document.path.is_none());
+    assert_eq!(h.app.tabs.current().document.source, "未命名草稿");
+    assert!(h.app.tabs.current().document.dirty());
+    assert!(h.app.tabs.current().document.path.is_none());
 }
 
 #[test]
-fn bad_open_preserves_the_draft_even_after_choosing_discard() {
+fn bad_open_preserves_the_draft_without_prompting_to_discard() {
     let dir = tempdir().unwrap();
     let bad = dir.path().join("无效.md");
     fs::write(&bad, [0xff]).unwrap();
@@ -99,10 +101,10 @@ fn bad_open_preserves_the_draft_even_after_choosing_discard() {
     h.shortcut(Shortcut::command('o'));
     choose_path(&mut h, vec![bad]);
     h.settle();
-    h.click(Role::Button, "不保存");
+    assert_eq!(h.app.tabs.pages.len(), 1);
     assert!(matches!(h.app.flow, Flow::Notice(_)));
-    assert_eq!(h.app.document.source, "保留原文");
-    assert!(h.app.document.dirty());
+    assert_eq!(h.app.tabs.current().document.source, "保留原文");
+    assert!(h.app.tabs.current().document.dirty());
 }
 
 #[test]
@@ -111,15 +113,15 @@ fn save_then_new_writes_once_and_does_not_carry_undo_across_files() {
     let path = dir.path().join("月光 草稿.md");
     let mut h = Harness::new(Fenlune::default());
     h.type_text("旧稿");
+    h.shortcut(Shortcut::command('s'));
+    choose_path(&mut h, vec![path.clone()]);
     h.shortcut(Shortcut::command('n'));
     h.settle();
-    h.click(Role::Button, "保存");
-    choose_path(&mut h, vec![path.clone()]);
     h.key(Key::Undo);
     assert_eq!(fs::read_to_string(path).unwrap(), "旧稿");
-    assert!(h.app.document.source.is_empty());
-    assert!(!h.app.document.dirty());
-    assert!(h.app.document.path.is_none());
+    assert!(h.app.tabs.current().document.source.is_empty());
+    assert!(!h.app.tabs.current().document.dirty());
+    assert!(h.app.tabs.current().document.path.is_none());
 }
 
 #[test]
@@ -130,14 +132,14 @@ fn external_change_blocks_save_before_close_until_a_copy_succeeds() {
     fs::write(&path, "原文").unwrap();
     let mut h = Harness::new(Fenlune::start(Some(path.clone())));
     h.type_text("编辑");
-    let local = h.app.document.source.clone();
+    let local = h.app.tabs.current().document.source.clone();
     fs::write(&path, "外部更新").unwrap();
     assert!(!h.app.close_requested(Window::MAIN));
     h.settle();
     h.click(Role::Button, "保存");
     h.settle();
     assert!(!h.output().close_window);
-    assert!(h.app.document.dirty());
+    assert!(h.app.tabs.current().document.dirty());
     h.click(Role::Button, "另存为…");
     choose_path(&mut h, vec![copy.clone()]);
     assert!(h.output().close_window);
@@ -161,14 +163,14 @@ fn mixed_endings_need_explicit_confirmation_and_undo_clears_dirty() {
     assert_eq!(fs::read_to_string(&path).unwrap(), "甲\r\n乙\n");
     h.settle();
     h.key(Key::Undo);
-    assert!(!h.app.document.dirty());
+    assert!(!h.app.tabs.current().document.dirty());
     h.key(Key::Redo);
     h.shortcut(Shortcut::command('s'));
     h.settle();
     h.click(Role::Button, "统一并保存");
     let saved = fs::read_to_string(path).unwrap();
     assert!(!saved.contains('\r') && saved.contains('丙'));
-    assert_eq!(saved, h.app.document.source);
+    assert_eq!(saved, h.app.tabs.current().document.source);
     assert!(h.app.close_requested(Window::MAIN));
 }
 
@@ -192,8 +194,8 @@ fn reading_uses_unsaved_markdown_and_does_not_rewrite_the_file() {
         h.get(Role::Label, "let a = 1;");
         h.key(Key::Delete);
         h.shortcut(Shortcut::command('e'));
-        assert_eq!(h.app.document.source, edited);
-        assert!(h.app.document.dirty());
+        assert_eq!(h.app.tabs.current().document.source, edited);
+        assert!(h.app.tabs.current().document.dirty());
     }
     h.key(Key::SelectAll);
     h.type_text("## 再次编辑");
@@ -234,7 +236,7 @@ fn reading_reveals_the_caret_paragraph_and_preserves_the_source_selection() {
         (restored_y - original_y).abs() < 1.,
         "{original_y} -> {restored_y}"
     );
-    assert_eq!(h.app.document.source, source);
+    assert_eq!(h.app.tabs.current().document.source, source);
 }
 
 #[test]
@@ -250,10 +252,13 @@ fn live_heading_keeps_ime_preedit_out_of_saved_markdown() {
     let frame = h.compose("yueguang");
     assert!(frame.ime && frame.ime_area.is_some());
     h.shortcut(Shortcut::command('e'));
-    assert_eq!(h.app.editor.view, View::Live);
-    assert!(!h.app.document.dirty());
+    assert_eq!(h.app.tabs.current().editor.view, View::Live);
+    assert!(!h.app.tabs.current().document.dirty());
     h.type_text("月光🌙");
-    assert_eq!(h.app.document.source, "# 草稿月光🌙\n\n**正文**");
+    assert_eq!(
+        h.app.tabs.current().document.source,
+        "# 草稿月光🌙\n\n**正文**"
+    );
     h.shortcut(Shortcut::command('s'));
     assert_eq!(
         fs::read_to_string(path).unwrap(),
@@ -263,9 +268,9 @@ fn live_heading_keeps_ime_preedit_out_of_saved_markdown() {
     h.get(Role::Label, "草稿月光🌙");
     h.shortcut(Shortcut::command('e'));
     h.key(Key::Undo);
-    assert_eq!(h.app.document.source, "# 草稿\n\n**正文**");
+    assert_eq!(h.app.tabs.current().document.source, "# 草稿\n\n**正文**");
     h.key(Key::Redo);
-    assert!(!h.app.document.dirty());
+    assert!(!h.app.tabs.current().document.dirty());
 }
 
 #[test]
@@ -279,22 +284,28 @@ fn live_nested_list_and_previous_paragraph_share_one_undo_stack() {
     h.key(Key::End);
     h.type_text("🌙");
     assert_eq!(
-        h.app.document.source,
+        h.app.tabs.current().document.source,
         "# 标题\n\n- 父项\n  - **子项**🌙\n\n末尾。"
     );
     h.key(Key::Undo);
-    assert_eq!(h.app.document.source, format!("{original}。"));
+    assert_eq!(
+        h.app.tabs.current().document.source,
+        format!("{original}。")
+    );
     h.key(Key::Undo);
-    assert_eq!(h.app.document.source, original);
+    assert_eq!(h.app.tabs.current().document.source, original);
     h.key(Key::Redo);
     h.key(Key::Redo);
     assert_eq!(
-        h.app.document.source,
+        h.app.tabs.current().document.source,
         "# 标题\n\n- 父项\n  - **子项**🌙\n\n末尾。"
     );
     h.click(Role::RadioButton, "源码");
     h.key(Key::Undo);
-    assert_eq!(h.app.document.source, format!("{original}。"));
+    assert_eq!(
+        h.app.tabs.current().document.source,
+        format!("{original}。")
+    );
 }
 
 #[test]
@@ -304,16 +315,16 @@ fn live_cross_block_selection_falls_back_without_losing_bytes() {
     h.type_text(source);
     h.key(Key::SelectAll);
     h.click(Role::RadioButton, "即时");
-    assert_eq!(h.app.editor.view, View::Source);
+    assert_eq!(h.app.tabs.current().editor.view, View::Source);
     assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some(source));
     h.key(Key::Right);
     h.click(Role::RadioButton, "即时");
     h.hold_shift(true);
     h.click(Role::Label, "中文🌙");
     h.hold_shift(false);
-    assert_eq!(h.app.editor.view, View::Source);
+    assert_eq!(h.app.tabs.current().editor.view, View::Source);
     assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some(source));
-    assert_eq!(h.app.document.source, source);
+    assert_eq!(h.app.tabs.current().document.source, source);
 }
 
 #[test]
@@ -322,9 +333,12 @@ fn live_unsupported_fence_opens_source_without_roundtripping_rendered_text() {
     let source = "正文\n\n~~~html\n<a href='x'>";
     h.type_text(source);
     h.click(Role::RadioButton, "即时");
-    assert_eq!(h.app.editor.view, View::Source);
+    assert_eq!(h.app.tabs.current().editor.view, View::Source);
     h.type_text("继续写");
-    assert_eq!(h.app.document.source, format!("{source}继续写"));
+    assert_eq!(
+        h.app.tabs.current().document.source,
+        format!("{source}继续写")
+    );
 }
 
 #[test]
@@ -338,12 +352,12 @@ fn live_blank_lines_and_character_edits_do_not_split_unicode() {
     h.key(Key::Enter);
     h.type_text("第二段");
     h.get(Role::Label, "月亮🌜");
-    assert_eq!(h.app.editor.view, View::Live);
+    assert_eq!(h.app.tabs.current().editor.view, View::Live);
     h.shortcut(Shortcut::new(Key::Left).shift());
     h.type_text("行");
-    assert_eq!(h.app.document.source, "月亮🌜\n\n第二行");
+    assert_eq!(h.app.tabs.current().document.source, "月亮🌜\n\n第二行");
     h.key(Key::Undo);
-    assert_eq!(h.app.document.source, "月亮🌜\n\n第二段");
+    assert_eq!(h.app.tabs.current().document.source, "月亮🌜\n\n第二段");
 }
 
 #[test]
@@ -358,12 +372,13 @@ fn drag_to_another_block_selects_source_up_to_the_destination() {
         (active.x + active.w - 20., active.y + active.h / 2.),
         (target.x + 5., target.y + 5.),
     );
-    assert_eq!(h.app.editor.view, View::Source);
+    assert_eq!(h.app.tabs.current().editor.view, View::Source);
     assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some(source));
-    h.click_at((300.0, 20.0));
+    let input = h.get(Role::MultilineTextInput, "Markdown 源码").rect();
+    h.click_at((input.x + 12., input.y - 10.));
     assert!(!h.output().ime);
     h.key(Key::Delete);
-    assert_eq!(h.app.document.source, source);
+    assert_eq!(h.app.tabs.current().document.source, source);
 }
 
 #[test]
@@ -378,19 +393,19 @@ fn save_as_keeps_the_original_path_until_the_copy_is_written() {
     let save_as = Shortcut::command('s').shift();
     h.shortcut(save_as);
     choose_path(&mut h, vec![]);
-    assert_eq!(h.app.document.path.as_ref(), Some(&original));
+    assert_eq!(h.app.tabs.current().document.path.as_ref(), Some(&original));
     h.shortcut(save_as);
     choose_path(&mut h, vec![dir.path().join("不存在").join("新稿.md")]);
     assert!(matches!(h.app.flow, Flow::Notice(_)));
-    assert_eq!(h.app.document.path.as_ref(), Some(&original));
-    assert!(h.app.document.dirty());
+    assert_eq!(h.app.tabs.current().document.path.as_ref(), Some(&original));
+    assert!(h.app.tabs.current().document.dirty());
     h.settle();
     h.click(Role::Button, "知道了");
     h.settle();
     h.shortcut(save_as);
     choose_path(&mut h, vec![copy.clone()]);
-    assert_eq!(h.app.document.path.as_ref(), Some(&copy));
-    assert!(!h.app.document.dirty());
+    assert_eq!(h.app.tabs.current().document.path.as_ref(), Some(&copy));
+    assert!(!h.app.tabs.current().document.dirty());
     assert_eq!(fs::read_to_string(copy).unwrap(), "初稿修订");
     assert_eq!(fs::read_to_string(original).unwrap(), "初稿");
 }
@@ -411,7 +426,7 @@ fn live_edit_far_from_the_original_caret_returns_to_the_new_line() {
     h.click(Role::Label, "行 119 月光");
     h.key(Key::End);
     h.type_text("。");
-    assert_eq!(h.app.document.source, format!("{source}。"));
+    assert_eq!(h.app.tabs.current().document.source, format!("{source}。"));
     h.shortcut(Shortcut::command('e'));
     h.settle();
     h.shortcut(Shortcut::command('e'));
@@ -419,7 +434,10 @@ fn live_edit_far_from_the_original_caret_returns_to_the_new_line() {
     let caret = h.output().ime_area.expect("光标应在刚编辑的末段");
     assert!(caret.y > 40.0 && caret.y + caret.h < 580.0, "{caret:?}");
     h.type_text("🌙");
-    assert_eq!(h.app.document.source, format!("{source}。🌙"));
+    assert_eq!(
+        h.app.tabs.current().document.source,
+        format!("{source}。🌙")
+    );
 }
 
 #[test]
@@ -430,7 +448,7 @@ fn unfocused_live_field_does_not_receive_destructive_keys() {
     h.click_at((300.0, 300.0));
     assert!(!h.output().ime);
     h.key(Key::Backspace);
-    assert_eq!(h.app.document.source, "保留原稿");
+    assert_eq!(h.app.tabs.current().document.source, "保留原稿");
 }
 
 #[test]
@@ -442,7 +460,10 @@ fn inserting_many_paragraphs_keeps_the_last_one_editable() {
     h.type_text(&pages);
     h.settle();
     h.type_text("🌙");
-    assert_eq!(h.app.document.source, format!("新稿{pages}🌙"));
+    assert_eq!(
+        h.app.tabs.current().document.source,
+        format!("新稿{pages}🌙")
+    );
 }
 
 #[test]
@@ -450,15 +471,15 @@ fn confirmation_protects_the_current_paragraph_from_editor_shortcuts() {
     let mut h = Harness::new(Fenlune::default());
     h.type_text("书稿");
     h.click(Role::RadioButton, "即时");
-    h.shortcut(Shortcut::command('n'));
+    h.shortcut(Shortcut::command('w'));
     h.settle();
     h.key(Key::Backspace);
     h.key(Key::Undo);
-    assert_eq!(h.app.document.source, "书稿");
+    assert_eq!(h.app.tabs.current().document.source, "书稿");
     h.click(Role::Button, "取消");
     h.settle();
-    assert_eq!(h.app.document.source, "书稿");
-    assert_eq!(h.app.editor.view, View::Live);
+    assert_eq!(h.app.tabs.current().document.source, "书稿");
+    assert_eq!(h.app.tabs.current().editor.view, View::Live);
 }
 
 #[test]
@@ -473,15 +494,15 @@ fn dragging_from_a_heading_into_the_next_paragraph_leaves_later_blocks_untouched
     let heading = h.get(Role::MultilineTextInput, "当前段落").rect();
     let target = h.get(Role::Label, "第一段 重点").rect();
     h.drag_at(
-        (heading.x + 26., heading.y + heading.h / 2.),
+        (heading.x + 14., heading.y + heading.h / 2.),
         (target.x + 65., target.y + target.h / 2.),
     );
-    assert_eq!(h.app.editor.view, View::Source);
+    assert_eq!(h.app.tabs.current().editor.view, View::Source);
     let selected = h.key(Key::Copy).clipboard.unwrap();
     assert!(
         selected.ends_with("月光笔记\n\n第一段 **重点**"),
         "{selected}"
     );
-    assert_eq!(h.app.document.source, source);
-    assert!(!h.app.document.dirty());
+    assert_eq!(h.app.tabs.current().document.source, source);
+    assert!(!h.app.tabs.current().document.dirty());
 }

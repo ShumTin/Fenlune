@@ -4,10 +4,12 @@ use cpui::{Key, Response, TextSelection, Ui};
 
 use crate::reader::{Block, Reader};
 
+use super::history::replacement;
+
 #[derive(Clone, Copy)]
 pub(super) struct ActiveParagraph {
     pub start: usize,
-    pub focused: bool,
+    pub input: Response,
 }
 
 pub(super) struct LivePage {
@@ -16,15 +18,13 @@ pub(super) struct LivePage {
     pub selection: Option<Range<usize>>,
 }
 
-// 撤销、重做和跨段移动由全文输入框处理，各段共用一份历史。
+// 跨段移动和删除由全文输入框处理。
 pub(super) fn uses_document_keys(ui: &Ui<'_>) -> bool {
     ui.input().preedit.is_empty()
         && ui.input().keys.iter().any(|key| {
             matches!(
                 key,
-                Key::Undo
-                    | Key::Redo
-                    | Key::SelectAll
+                Key::SelectAll
                     | Key::Up
                     | Key::Down
                     | Key::Left
@@ -89,7 +89,7 @@ impl<'a> Paragraph<'a> {
                 released = local.released();
                 active = Some(ActiveParagraph {
                     start: self.start,
-                    focused: local.focused(),
+                    input: local,
                 });
                 return;
             }
@@ -133,14 +133,24 @@ impl<'a> Paragraph<'a> {
 
     fn edit(&self, ui: &mut Ui<'_>, full: &Response, previous: Option<usize>) -> Response {
         let mut value = self.source.to_owned();
-        let local = ui
-            .textarea(&mut value)
-            .aria_label("当前段落")
-            .large()
-            .multiline(1)
-            .max_rows(24)
-            .placeholder("开始写作…")
-            .response();
+        let accent = ui.theme().accent;
+        let local = ui.column().w_fill().py(4).children(|ui| {
+            ui.column()
+                .absolute()
+                .left(-17)
+                .inset_y(4)
+                .w(2)
+                .rounded(1)
+                .bg(accent)
+                .children(|_| {});
+            ui.textarea(&mut value)
+                .aria_label("当前段落")
+                .unframed()
+                .multiline(1)
+                .max_rows(24)
+                .placeholder("开始写作…")
+                .response()
+        });
         if previous != Some(self.start) {
             ui.focus(&local);
             ui.select_text(
@@ -166,22 +176,4 @@ impl<'a> Paragraph<'a> {
         }
         local
     }
-}
-
-// 只将实际变化的字符送入全文撤销栈，不能拆开共享前缀字节的中文或表情。
-fn replacement<'a>(old: &str, new: &'a str) -> (Range<usize>, &'a str) {
-    let prefix = old
-        .chars()
-        .zip(new.chars())
-        .take_while(|(a, b)| a == b)
-        .map(|(ch, _)| ch.len_utf8())
-        .sum::<usize>();
-    let suffix = old[prefix..]
-        .chars()
-        .rev()
-        .zip(new[prefix..].chars().rev())
-        .take_while(|(a, b)| a == b)
-        .map(|(ch, _)| ch.len_utf8())
-        .sum::<usize>();
-    (prefix..old.len() - suffix, &new[prefix..new.len() - suffix])
 }

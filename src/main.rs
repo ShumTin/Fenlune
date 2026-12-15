@@ -2,15 +2,19 @@
 
 use std::{env, path::PathBuf};
 
-use cpui::Options;
+use cpui::{Locale, Options};
 
 use crate::app::Fenlune;
 
 mod app;
+mod chrome;
 mod document;
 mod editor;
 mod file;
 mod reader;
+mod sidebar;
+mod style;
+mod tabs;
 mod workflow;
 
 #[cfg(test)]
@@ -18,6 +22,11 @@ mod tests;
 
 fn main() -> Result<(), cpui::Error> {
     let path = env::args_os().nth(1).map(PathBuf::from);
-    let options = Options::new("Fenlune").size(960, 680).min_size(440, 300);
+    let options = Options::new("未命名")
+        .size(960, 680)
+        .min_size(440, 300)
+        .decorations(false)
+        .locale(Locale::zh_cn())
+        .themes(style::light(), style::dark());
     cpui::run(options, Fenlune::start(path))
 }

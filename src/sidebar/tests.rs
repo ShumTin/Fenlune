@@ -1,0 +1,88 @@
+use std::fs;
+
+use cpui::{Key, Shortcut};
+use cpui_test::{Harness, Role};
+use tempfile::tempdir;
+
+use crate::app::Fenlune;
+
+#[test]
+fn folder_contents_appear_only_after_selection_and_subfolders_load_on_demand() {
+    let dir = tempdir().unwrap();
+    let folder = dir.path().join("沿海笔记");
+    let subfolder = folder.join("随手记");
+    fs::create_dir_all(&subfolder).unwrap();
+    let first = folder.join("潮汐.md");
+    fs::write(&first, "旧稿").unwrap();
+    fs::write(folder.join("岛屿.MD"), "来信").unwrap();
+    fs::write(folder.join("图.png"), []).unwrap();
+
+    let mut h = Harness::new(Fenlune::start(Some(first)));
+    h.resize(960, 680);
+    let original = h.app.tabs.current().id;
+    h.type_text("改动");
+    assert!(h.find(Role::Link, "岛屿.MD").is_none());
+    h.click(Role::Button, "添加文件夹");
+    let id = h.output().file_dialog.as_ref().unwrap().0;
+    h.ctx.input.file_dialog = Some((id, vec![folder]));
+    h.frame();
+    h.settle();
+    assert!(h.find(Role::Link, "图.png").is_none());
+    h.click(Role::Link, "岛屿.MD");
+    assert_eq!(h.app.tabs.current().document.source, "来信");
+
+    fs::write(subfolder.join("新稿.markdown"), "内容").unwrap();
+    assert!(h.find(Role::Link, "新稿.markdown").is_none());
+    h.click(Role::Link, "随手记");
+    h.settle();
+    h.click(Role::Link, "新稿.markdown");
+    assert_eq!(h.app.tabs.current().document.source, "内容");
+    h.click(Role::Link, "潮汐.md");
+    assert_eq!(h.app.tabs.current().id, original);
+    assert!(h.app.tabs.current().document.dirty());
+    assert_eq!(h.app.tabs.pages.len(), 3);
+    h.click(Role::Link, "沿海笔记");
+    h.settle();
+    assert!(h.find(Role::Link, "随手记").is_none());
+    h.get(Role::Link, "潮汐.md");
+}
+
+#[test]
+fn outline_follows_document_and_edits_and_jumps_by_utf8_byte_offset() {
+    let first = "# 夜航🌙\n\n正文\n\n## 港口";
+    let mut h = Harness::new(Fenlune::default());
+    h.resize(960, 680);
+    h.type_text(first);
+    h.shortcut(Shortcut::command('n'));
+    h.type_text("# 第二稿");
+    h.click(Role::Tab, "大纲");
+    h.get(Role::Link, "第二稿");
+    h.click(Role::Link, "第二稿");
+    h.type_text("新");
+    h.settle();
+    assert!(h.find(Role::Link, "第二稿").is_none());
+    h.shortcut(Shortcut::command(Key::Tab));
+    h.settle();
+    h.click(Role::Link, "港口");
+    h.settle();
+    h.type_text("定位");
+    assert_eq!(
+        h.app.tabs.current().document.source,
+        first.replace("##", "定位##")
+    );
+}
+
+#[test]
+fn composing_prevents_sidebar_navigation() {
+    let mut h = Harness::new(Fenlune::default());
+    h.resize(960, 680);
+    h.type_text("草稿");
+    h.shortcut(Shortcut::command('n'));
+    let id = h.app.tabs.current().id;
+    h.compose("mingyue");
+    h.click(Role::Tab, "大纲");
+    h.click(Role::Link, "未命名");
+    assert_eq!(h.app.tabs.current().id, id);
+    h.type_text("明月");
+    assert_eq!(h.app.tabs.current().document.source, "明月");
+}

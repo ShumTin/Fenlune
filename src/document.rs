@@ -28,6 +28,10 @@ impl Document {
         self.source != self.saved
     }
 
+    pub fn target(&self) -> Option<&Path> {
+        self.disk.as_ref().map(|disk| disk.target.as_path())
+    }
+
     pub fn encoding(&self) -> &'static str {
         if self.format.bom {
             "UTF-8 BOM"

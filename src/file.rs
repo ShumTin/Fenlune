@@ -7,6 +7,7 @@ use tempfile::NamedTempFile;
 #[derive(Debug)]
 pub(crate) enum FileError {
     InvalidUtf8,
+    AlreadyOpen,
     Conflict,
     Io(io::Error),
 }
@@ -27,6 +28,7 @@ impl fmt::Display for FileError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidUtf8 => f.write_str("无法打开此文件，请先将文件转换为 UTF-8 编码。"),
+            Self::AlreadyOpen => f.write_str("目标文件已在另一个标签中打开，请选择其他路径。"),
             Self::Conflict => {
                 f.write_str("原文件已被其他程序修改、移动或删除。为避免覆盖，请另存为其他文件。")
             }

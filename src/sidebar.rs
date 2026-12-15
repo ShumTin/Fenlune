@@ -1,0 +1,421 @@
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf, absolute};
+
+use cpui::{IconName, Key, Theme, Ui};
+
+use crate::chrome::TabInfo;
+use crate::reader::{self, Heading};
+use crate::style::Palette;
+
+#[cfg(test)]
+mod tests;
+
+pub(crate) enum SideAction {
+    Activate(u64),
+    Open(PathBuf),
+    ChooseFolder,
+    Jump(usize),
+    Error(String),
+}
+
+#[derive(Default, PartialEq, Clone, Copy)]
+enum Section {
+    #[default]
+    Files,
+    Outline,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum EntryKind {
+    Expanded,
+    Collapsed,
+    File,
+}
+
+struct Entry {
+    path: PathBuf,
+    depth: usize,
+    kind: EntryKind,
+}
+
+impl Entry {
+    fn children(&self) -> io::Result<Vec<Self>> {
+        let mut entries = Vec::new();
+        // 只读取用户展开的一层，不沿符号链接递归访问其他目录。
+        for entry in fs::read_dir(&self.path)? {
+            let entry = entry?;
+            let ty = entry.file_type()?;
+            let path = entry.path();
+            let kind = if ty.is_dir() {
+                EntryKind::Collapsed
+            } else if ty.is_file() && is_markdown(&path) {
+                EntryKind::File
+            } else {
+                continue;
+            };
+            entries.push(Self {
+                path,
+                depth: self.depth + 1,
+                kind,
+            });
+        }
+        entries.sort_by_cached_key(|e| {
+            (
+                e.kind == EntryKind::File,
+                e.path.file_name().map(|s| s.to_ascii_lowercase()),
+            )
+        });
+        Ok(entries)
+    }
+}
+
+fn is_markdown(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| {
+        ["md", "markdown", "mdown"]
+            .iter()
+            .any(|suffix| ext.eq_ignore_ascii_case(suffix))
+    })
+}
+
+#[derive(Default)]
+pub(crate) struct Sidebar {
+    section: Section,
+    entries: Vec<Entry>,
+    files_by_path: Vec<usize>,
+    version: Option<(u64, u64)>,
+    headings: Vec<Heading>,
+}
+
+impl Sidebar {
+    pub fn add_folder(&mut self, path: PathBuf) -> io::Result<()> {
+        let path = absolute(path)?;
+        if let Some(index) = self.entries.iter().position(|entry| entry.path == path) {
+            self.expand(index)?;
+        } else {
+            let root = Entry {
+                path,
+                depth: 0,
+                kind: EntryKind::Expanded,
+            };
+            let children = root.children()?;
+            self.entries.push(root);
+            self.entries.extend(children);
+        }
+        self.index_files();
+        self.section = Section::Files;
+        Ok(())
+    }
+
+    // 只在目录展开或收起后重建索引，避免每帧为每个标签遍历整个文件夹。
+    fn index_files(&mut self) {
+        self.files_by_path.clear();
+        self.files_by_path
+            .extend((0..self.entries.len()).filter(|&i| self.entries[i].kind == EntryKind::File));
+        self.files_by_path
+            .sort_unstable_by_key(|&i| &self.entries[i].path);
+    }
+
+    fn contains_file(&self, path: &Path) -> bool {
+        self.files_by_path
+            .binary_search_by(|&i| self.entries[i].path.as_path().cmp(path))
+            .is_ok()
+    }
+
+    fn collapse(&mut self, index: usize) {
+        let depth = self.entries[index].depth;
+        let start = index + 1;
+        let count = self.entries[start..]
+            .iter()
+            .take_while(|e| e.depth > depth)
+            .count();
+        self.entries.drain(start..start + count);
+        self.entries[index].kind = EntryKind::Collapsed;
+    }
+
+    fn expand(&mut self, index: usize) -> io::Result<()> {
+        let children = self.entries[index].children()?;
+        self.collapse(index);
+        self.entries[index].kind = EntryKind::Expanded;
+        self.entries.splice(index + 1..index + 1, children);
+        Ok(())
+    }
+
+    fn header(&mut self, ui: &mut Ui<'_>) -> bool {
+        let colors = Palette::get(ui);
+        let add = ui
+            .row()
+            .h(44)
+            .w_fill()
+            .px(12)
+            .items_center()
+            .children(|ui| {
+                let composing = !ui.input().preedit.is_empty();
+                let theme = Theme {
+                    foreground: colors.jade,
+                    control_height: 44.0,
+                    spacing: 10.0,
+                    ..ui.theme()
+                };
+                ui.with_theme(theme, |ui| {
+                    // 整体禁用会让 CPUI 无法测量标签条，只锁住其中的选项。
+                    let locked: &[Section] = if composing {
+                        &[Section::Files, Section::Outline]
+                    } else {
+                        &[]
+                    };
+                    ui.tabs(
+                        &mut self.section,
+                        &[(Section::Files, "文件"), (Section::Outline, "大纲")],
+                    )
+                    .disabled_tabs(locked)
+                    .line();
+                });
+                ui.spacer();
+                self.section == Section::Files
+                    && ui
+                        .button("添加文件夹")
+                        .disabled(composing)
+                        .icon(IconName::FolderPlus)
+                        .icon_only()
+                        .small()
+                        .ghost()
+                        .tooltip("添加文件夹…")
+                        .clicked()
+            });
+        ui.row().w_fill().mx(14).h(1).bg(colors.line);
+
+        add
+    }
+
+    pub fn show(
+        &mut self,
+        ui: &mut Ui<'_>,
+        tabs: &[TabInfo<'_>],
+        active: u64,
+        source: &str,
+        revision: u64,
+        caret: usize,
+    ) -> Option<SideAction> {
+        let colors = Palette::get(ui);
+        ui.column().fill().bg(colors.chrome).children(|ui| {
+            let add = self.header(ui);
+            let action = ui.column().fill().pt(12).children(|ui| match self.section {
+                Section::Files => ui.key("files", |ui| self.files(ui, tabs, active)),
+                Section::Outline => ui.key(("outline", active), |ui| {
+                    if self.version != Some((active, revision)) {
+                        self.headings = reader::outline(source);
+                        self.version = Some((active, revision));
+                    }
+                    self.outline(ui, caret)
+                }),
+            });
+            if add {
+                Some(SideAction::ChooseFolder)
+            } else {
+                action
+            }
+        })
+    }
+
+    fn outline(&self, ui: &mut Ui<'_>, caret: usize) -> Option<SideAction> {
+        if self.headings.is_empty() {
+            ui.column().px(20).py(6).children(|ui| {
+                ui.text("暂无标题").muted();
+            });
+            return None;
+        }
+        let current = self
+            .headings
+            .partition_point(|h| h.offset <= caret)
+            .checked_sub(1);
+        let mut action = None;
+        ui.list(self.headings.len())
+            .h_fill()
+            .row_height(34)
+            .show(|ui, index| {
+                let heading = &self.headings[index];
+                let title = if heading.title.trim().is_empty() {
+                    "无标题"
+                } else {
+                    &heading.title
+                };
+                let item = Item {
+                    label: title,
+                    path: None,
+                    indent: 14 * (heading.level - 1),
+                    kind: None,
+                    selected: Some(index) == current,
+                    dirty: false,
+                };
+                if item.show(ui) {
+                    action = Some(SideAction::Jump(heading.offset));
+                }
+            });
+        action
+    }
+
+    fn files(&mut self, ui: &mut Ui<'_>, tabs: &[TabInfo<'_>], active: u64) -> Option<SideAction> {
+        // 已显示在目录中的文稿不在顶部重复列出。
+        let loose: Vec<_> = tabs
+            .iter()
+            .filter(|tab| !tab.path.is_some_and(|path| self.contains_file(path)))
+            .collect();
+        let mut action = None;
+        let mut toggle = None;
+        ui.list(loose.len() + self.entries.len())
+            .h_fill()
+            .row_height(34)
+            .show(|ui, row| {
+                if let Some(tab) = loose.get(row) {
+                    let item = Item {
+                        label: tab.name,
+                        path: tab.path,
+                        indent: 0,
+                        kind: Some(EntryKind::File),
+                        selected: tab.id == active,
+                        dirty: tab.dirty,
+                    };
+                    if item.show(ui) {
+                        action = Some(SideAction::Activate(tab.id));
+                    }
+                    return;
+                }
+                let index = row - loose.len();
+                let entry = &self.entries[index];
+                let tab = tabs.iter().find(|t| t.path == Some(&entry.path));
+                let name = entry
+                    .path
+                    .file_name()
+                    .unwrap_or(entry.path.as_os_str())
+                    .to_string_lossy();
+                let item = Item {
+                    label: &name,
+                    path: Some(&entry.path),
+                    indent: 16 * entry.depth.min(6),
+                    kind: Some(entry.kind),
+                    selected: tab.is_some_and(|t| t.id == active),
+                    dirty: tab.is_some_and(|t| t.dirty),
+                };
+                if item.show(ui) {
+                    if let Some(tab) = tab {
+                        action = Some(SideAction::Activate(tab.id));
+                    } else if entry.kind == EntryKind::File {
+                        action = Some(SideAction::Open(entry.path.clone()));
+                    } else {
+                        toggle = Some(index);
+                    }
+                }
+            });
+        if let Some(index) = toggle {
+            if self.entries[index].kind == EntryKind::Expanded {
+                self.collapse(index);
+            } else if let Err(error) = self.expand(index) {
+                return Some(SideAction::Error(format!("无法读取文件夹。\n{error}")));
+            }
+            self.index_files();
+            ui.request_repaint();
+        }
+        action
+    }
+}
+
+struct Item<'a> {
+    label: &'a str,
+    path: Option<&'a Path>,
+    indent: usize,
+    kind: Option<EntryKind>,
+    selected: bool,
+    dirty: bool,
+}
+
+impl Item<'_> {
+    fn show(&self, ui: &mut Ui<'_>) -> bool {
+        let colors = Palette::get(ui);
+        let theme = Theme {
+            foreground: if self.selected {
+                colors.jade
+            } else {
+                colors.ink
+            },
+            muted: if self.selected {
+                colors.select
+            } else {
+                colors.mist
+            },
+            row_height: 32.0,
+            radius_sm: 6.0,
+            ..ui.theme()
+        };
+        let composing = !ui.input().preedit.is_empty();
+        let (clicked, row) = ui
+            .row()
+            .disabled(composing)
+            .w_fill()
+            .mx(10)
+            .my(1)
+            .h(32)
+            .rounded(6)
+            .when(self.selected, |row| row.bg(colors.select).font_semibold())
+            .when(!self.selected, |row| row.hover(|s| s.bg(colors.mist)))
+            .pl(self.indent)
+            .items_center()
+            .children_with_response(|ui| {
+                if self.indent > 0 && self.kind.is_some() {
+                    ui.column()
+                        .absolute()
+                        .left(self.indent - 4)
+                        .inset_y(0)
+                        .w(1)
+                        .bg(colors.edge);
+                }
+                match self.kind {
+                    Some(EntryKind::Expanded) => {
+                        ui.icon(IconName::ChevronDown)
+                            .size(15)
+                            .text_color(colors.muted);
+                    }
+                    Some(EntryKind::Collapsed) => {
+                        ui.icon(IconName::ChevronRight)
+                            .size(15)
+                            .text_color(colors.muted);
+                    }
+                    _ => {}
+                }
+                ui.with_theme(theme, |ui| self.link(ui))
+            });
+        clicked || row.clicked()
+    }
+
+    fn link(&self, ui: &mut Ui<'_>) -> bool {
+        let colors = Palette::get(ui);
+        let mut selected = self.selected;
+        let item = ui.sidebar_item(&mut selected, true, self.label);
+        let item = match self.kind {
+            Some(EntryKind::File) => item.icon(IconName::FileText),
+            Some(EntryKind::Expanded) => item.icon(IconName::FolderOpen),
+            Some(EntryKind::Collapsed) => item.icon(IconName::Folder),
+            None => item,
+        };
+        let item = if self.dirty {
+            item.badge(" ").aria_description("未保存")
+        } else {
+            item
+        };
+        let item = match self.path {
+            Some(path) => item.tooltip(path.display()),
+            None => item.tooltip(self.label),
+        };
+        let response = item.response();
+        if self.dirty {
+            ui.column()
+                .absolute()
+                .right(12)
+                .top(13)
+                .size(7, 7)
+                .rounded_full()
+                .bg(colors.gold);
+        }
+        response.clicked() || response.changed() || ui.key_pressed_on(&response, Key::Enter)
+    }
+}

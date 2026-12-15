@@ -3,21 +3,30 @@ use std::path::PathBuf;
 use cpui::{FileDialog, FileDialogOutcome, IconName, Shortcut, Ui};
 
 use crate::app::Fenlune;
-use crate::document::Document;
+use crate::file::FileError;
+use crate::tabs::Tab;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Command {
     New,
     Open,
+    Folder,
     Save,
     SaveAs,
+    Close,
 }
 
-pub(crate) enum Next {
+#[derive(Clone, Copy, PartialEq)]
+enum After {
     Stay,
-    New,
-    Open(PathBuf),
-    Close,
+    CloseTab,
+    Quit,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Save {
+    id: u64,
+    after: After,
 }
 
 #[derive(Default)]
@@ -25,15 +34,17 @@ pub(crate) enum Flow {
     #[default]
     Idle,
     Picking(Picker),
-    Unsaved(Next),
-    Normalize(PathBuf, Next),
-    Conflict(String, Next),
+    Unsaved(Save),
+    Saving(Save),
+    Normalize(PathBuf, Save),
+    Conflict(String, Save),
     Notice(String),
 }
 
 pub(crate) enum Picker {
     Open,
-    Save(Next),
+    Folder,
+    Save(Save),
 }
 
 enum Choice {
@@ -45,8 +56,8 @@ enum Choice {
 const PICKER: &str = "file-picker";
 const PROMPT: &str = "file-prompt";
 
-pub(crate) fn file_menu(ui: &mut Ui<'_>) -> Option<Command> {
-    let items = [
+fn commands() -> [(Command, &'static str, IconName, Shortcut); 6] {
+    [
         (
             Command::New,
             "新建",
@@ -60,6 +71,12 @@ pub(crate) fn file_menu(ui: &mut Ui<'_>) -> Option<Command> {
             Shortcut::command('o'),
         ),
         (
+            Command::Folder,
+            "打开文件夹…",
+            IconName::Folders,
+            Shortcut::command('o').shift(),
+        ),
+        (
             Command::Save,
             "保存",
             IconName::Save,
@@ -71,61 +88,133 @@ pub(crate) fn file_menu(ui: &mut Ui<'_>) -> Option<Command> {
             IconName::Files,
             Shortcut::command('s').shift(),
         ),
-    ];
+        (
+            Command::Close,
+            "关闭标签",
+            IconName::Close,
+            Shortcut::command('w'),
+        ),
+    ]
+}
+
+pub(crate) fn shortcut(ui: &Ui<'_>) -> Option<Command> {
+    commands()
+        .into_iter()
+        .find(|item| ui.shortcut_pressed(item.3))
+        .map(|item| item.0)
+}
+
+pub(crate) fn file_menu(ui: &mut Ui<'_>) -> Option<Command> {
     let trigger = ui
         .button("文件")
-        .icon_end(IconName::ChevronDown)
+        .icon(IconName::Menu)
+        .icon_only()
         .ghost()
+        .small()
+        .tooltip("文件")
         .response();
     let mut command = None;
-    ui.popover(&trigger).w(222).children(|ui| {
-        for (action, label, icon, shortcut) in items {
+    ui.popover(&trigger).w(234).children(|ui| {
+        for (action, label, icon, shortcut) in commands() {
             if ui.menu_item(label).icon(icon).shortcut(shortcut).clicked() {
                 command = Some(action);
+                ui.close_popover();
             }
         }
     });
-    command.or_else(|| {
-        items
-            .into_iter()
-            .find(|item| ui.shortcut_pressed(item.3))
-            .map(|item| item.0)
-    })
+    command
 }
 
 impl Fenlune {
-    pub(crate) fn command(&mut self, ui: &mut Ui<'_>, action: Command) {
-        match action {
-            Command::Open => self.pick(ui, Picker::Open),
-            Command::New => self.replace(ui, Next::New),
-            Command::Save => self.save(ui, Next::Stay),
-            Command::SaveAs => self.pick(ui, Picker::Save(Next::Stay)),
+    pub(crate) fn open(&mut self, path: PathBuf) {
+        match self.tabs.open(&path) {
+            Ok(Some(tab)) if tab.document.mixed() => {
+                self.flow =
+                    Flow::Notice("检测到混合换行符。保存更改前将询问是否统一为 LF。".into());
+            }
+            Ok(_) => {}
+            Err(err) => self.flow = Flow::Notice(format!("无法打开文档。\n{err}")),
         }
     }
 
+    pub(crate) fn command(&mut self, ui: &mut Ui<'_>, action: Command) {
+        let id = self.tabs.current().id;
+        let save = Save {
+            id,
+            after: After::Stay,
+        };
+        match action {
+            Command::Open => self.pick(ui, Picker::Open),
+            Command::Folder => self.pick(ui, Picker::Folder),
+            Command::New => self.tabs.new_draft(),
+            Command::Save => self.flow = Flow::Saving(save),
+            Command::SaveAs => self.pick(ui, Picker::Save(save)),
+            Command::Close => self.close_tab(id),
+        }
+    }
+
+    pub(crate) fn close_tab(&mut self, id: u64) {
+        let Some(tab) = self.tabs.get(id) else { return };
+        if tab.document.dirty() {
+            self.flow = Flow::Unsaved(Save {
+                id,
+                after: After::CloseTab,
+            });
+        } else {
+            self.tabs.remove(id);
+        }
+    }
+
+    pub(crate) fn confirm_quit(&mut self) -> bool {
+        if !matches!(self.flow, Flow::Idle) {
+            return false;
+        }
+        if let Some(task) = self.next_dirty() {
+            self.flow = Flow::Unsaved(task);
+            return false;
+        }
+        true
+    }
+
+    fn next_dirty(&self) -> Option<Save> {
+        let tab = self.tabs.pages.iter().find(|tab| tab.document.dirty())?;
+        Some(Save {
+            id: tab.id,
+            after: After::Quit,
+        })
+    }
+
     fn pick(&mut self, ui: &mut Ui<'_>, request: Picker) {
+        let tab = match request {
+            Picker::Save(task) => {
+                let Some(tab) = self.tabs.get(task.id) else {
+                    return;
+                };
+                tab
+            }
+            _ => self.tabs.current(),
+        };
         let mut picker = match request {
             Picker::Open => FileDialog::open_file().title("打开文档"),
+            Picker::Folder => FileDialog::open_folder().title("打开文件夹"),
             Picker::Save(_) => {
-                let name = self
-                    .document
-                    .path
-                    .as_ref()
-                    .and_then(|path| path.file_name())
-                    .and_then(|name| name.to_str())
-                    .unwrap_or("未命名.md");
+                let name = if tab.document.path.is_none() {
+                    format!("{}.md", tab.name())
+                } else {
+                    tab.name().to_owned()
+                };
                 FileDialog::save_file().title("另存为").file_name(name)
             }
         };
-        if let Some(parent) = self.document.path.as_ref().and_then(|path| path.parent()) {
+        if let Some(parent) = tab.document.path.as_ref().and_then(|path| path.parent()) {
             picker = picker.directory(parent);
         }
-        ui.show_file_dialog(
-            PICKER,
-            picker
+        if !matches!(request, Picker::Folder) {
+            picker = picker
                 .filter("Markdown", &["md", "markdown", "mdown"])
-                .filter("所有文件", &["*"]),
-        );
+                .filter("所有文件", &["*"]);
+        }
+        ui.show_file_dialog(PICKER, picker);
         self.flow = Flow::Picking(request);
     }
 
@@ -134,86 +223,137 @@ impl Fenlune {
         let Some(result) = ui.file_dialog_outcome(PICKER) else {
             return;
         };
-        let flow = std::mem::take(&mut self.flow);
-        match (flow, result) {
+        match (std::mem::take(&mut self.flow), result) {
             (Flow::Picking(Picker::Open), FileDialogOutcome::Chosen([path])) => {
-                self.replace(ui, Next::Open(path.clone()));
+                self.open(path.clone())
             }
-            (Flow::Picking(Picker::Save(next)), FileDialogOutcome::Chosen([path])) => {
-                self.check_format(ui, path.clone(), next);
+            (Flow::Picking(Picker::Folder), FileDialogOutcome::Chosen([path])) => {
+                match self.sidebar.add_folder(path.clone()) {
+                    Ok(()) => self.show_files(ui),
+                    Err(err) => self.flow = Flow::Notice(format!("无法打开文件夹。\n{err}")),
+                }
             }
-            (_, FileDialogOutcome::Cancelled) => {}
+            (Flow::Picking(Picker::Save(task)), FileDialogOutcome::Chosen([path])) => {
+                self.check_format(ui, path.clone(), task);
+            }
+            (_, FileDialogOutcome::Cancelled) => self.tabs.current_mut().editor.activate(),
             _ => self.flow = Flow::Notice("无法打开系统文件选择器，请重试。".into()),
         }
     }
 
-    fn replace(&mut self, ui: &mut Ui<'_>, next: Next) {
-        if self.document.dirty() {
-            self.flow = Flow::Unsaved(next);
+    // 每次只处理一篇，遇到选路径、确认或错误就暂停，成功的保存不会回滚。
+    pub(crate) fn save_pending(&mut self, ui: &mut Ui<'_>) {
+        while let Flow::Saving(task) = self.flow {
+            self.flow = Flow::Idle;
+            let Some(tab) = self.tabs.get(task.id) else {
+                return;
+            };
+            if let Some(path) = tab.document.path.clone() {
+                self.check_format(ui, path, task);
+            } else {
+                self.pick(ui, Picker::Save(task));
+            }
+        }
+    }
+
+    fn check_format(&mut self, ui: &mut Ui<'_>, path: PathBuf, task: Save) {
+        let Some(tab) = self.tabs.get(task.id) else {
+            return;
+        };
+        let document = &tab.document;
+        if document.mixed() && (document.dirty() || document.path.as_ref() != Some(&path)) {
+            self.flow = Flow::Normalize(path, task);
         } else {
-            self.proceed(ui, next);
+            self.write(ui, path, task);
         }
     }
 
-    fn proceed(&mut self, ui: &mut Ui<'_>, next: Next) {
-        match next {
-            Next::Stay => {}
-            Next::New => self.install(Document::default()),
-            Next::Open(path) => self.open(path),
-            Next::Close => ui.close_window(),
-        }
-    }
-
-    fn save(&mut self, ui: &mut Ui<'_>, next: Next) {
-        if let Some(path) = self.document.path.clone() {
-            self.check_format(ui, path, next);
-        } else {
-            self.pick(ui, Picker::Save(next));
-        }
-    }
-
-    fn check_format(&mut self, ui: &mut Ui<'_>, path: PathBuf, next: Next) {
-        if self.document.mixed()
-            && (self.document.dirty() || self.document.path.as_ref() != Some(&path))
-        {
-            self.flow = Flow::Normalize(path, next);
-        } else {
-            self.write(ui, path, next);
-        }
-    }
-
-    fn write(&mut self, ui: &mut Ui<'_>, path: PathBuf, next: Next) {
-        match self.document.save(&path) {
-            Ok(()) => self.proceed(ui, next),
-            Err(err) if err.is_conflict() => self.flow = Flow::Conflict(err.to_string(), next),
+    fn write(&mut self, ui: &mut Ui<'_>, path: PathBuf, task: Save) {
+        match self.tabs.save(task.id, &path) {
+            Ok(()) => match task.after {
+                After::Stay => self.tabs.current_mut().editor.activate(),
+                After::CloseTab => self.tabs.remove(task.id),
+                After::Quit => {
+                    if let Some(next) = self.next_dirty() {
+                        self.flow = Flow::Saving(next);
+                    } else {
+                        ui.close_window();
+                    }
+                }
+            },
+            Err(err) if err.is_conflict() => {
+                let name = self.tabs.get(task.id).map_or("", Tab::name);
+                // 批量保存遇到外部改动时中止退出，另存副本不继续写入其余文稿。
+                let mut copy = task;
+                if task.after == After::Quit && self.tabs.pages.len() > 1 {
+                    copy.after = After::Stay;
+                }
+                self.flow = Flow::Conflict(format!("《{name}》\n{err}"), copy);
+            }
+            Err(FileError::AlreadyOpen) => {
+                self.flow = Flow::Notice(FileError::AlreadyOpen.to_string())
+            }
             Err(err) => self.flow = Flow::Notice(format!("保存失败，当前内容已保留。\n{err}")),
         }
+        ui.request_repaint();
+    }
+
+    fn prompt_text(&self) -> Option<(&'static str, String, &'static str)> {
+        let text = match &self.flow {
+            Flow::Unsaved(task) => {
+                let names: Vec<_> = self
+                    .tabs
+                    .pages
+                    .iter()
+                    .filter(|tab| {
+                        tab.id == task.id || task.after == After::Quit && tab.document.dirty()
+                    })
+                    .map(|tab| match &tab.document.path {
+                        Some(path) => path.display().to_string(),
+                        None => tab.name().to_owned(),
+                    })
+                    .collect();
+                let confirm = if names.len() > 1 {
+                    "全部保存"
+                } else {
+                    "保存"
+                };
+                (
+                    "保存更改？",
+                    format!("{}\n\n不保存将丢失以上文稿的更改。", names.join("\n")),
+                    confirm,
+                )
+            }
+            Flow::Normalize(_, task) => {
+                let name = self.tabs.get(task.id)?.name();
+                (
+                    "统一换行符？",
+                    format!("《{name}》包含混合换行符。继续保存会将所有换行符统一为 LF。"),
+                    "统一并保存",
+                )
+            }
+            Flow::Conflict(reason, _) => ("已停止覆盖", reason.clone(), "另存为…"),
+            Flow::Notice(message) => ("提示", message.clone(), "知道了"),
+            _ => return None,
+        };
+        Some(text)
     }
 
     pub(crate) fn prompt(&mut self, ui: &mut Ui<'_>) {
-        let (title, message, confirm) = match &self.flow {
-            Flow::Unsaved(_) => (
-                "保存更改？",
-                "文档有未保存的更改。如果不保存，这些更改将丢失。",
-                "保存",
-            ),
-            Flow::Normalize(..) => (
-                "统一换行符？",
-                "该文档包含混合换行符。继续保存会将所有换行符统一为 LF。",
-                "统一并保存",
-            ),
-            Flow::Conflict(reason, _) => ("已停止覆盖", reason.as_str(), "另存为…"),
-            Flow::Notice(message) => ("Fenlune", message.as_str(), "知道了"),
-            _ => return,
+        let Some((title, message, confirm)) = self.prompt_text() else {
+            return;
         };
         if !ui.is_dialog_open(PROMPT) {
             ui.open_dialog(PROMPT);
         }
+        let height = (ui.window_size().1 - 184.).clamp(60., 280.);
         let choice = ui
             .dialog(PROMPT)
             .title(title)
             .children(|ui| {
-                ui.text(message);
+                ui.scroll().w_fill().max_h(height).children(|ui| {
+                    ui.text(&message);
+                });
                 ui.row().w_fill().gap(8).children(|ui| {
                     if matches!(self.flow, Flow::Unsaved(_))
                         && ui.button("不保存").ghost().clicked()
@@ -235,15 +375,20 @@ impl Fenlune {
             .flatten();
         if ui.dialog_dismissed(PROMPT) {
             self.flow = Flow::Idle;
+            self.tabs.current_mut().editor.activate();
         }
         let Some(choice) = choice else { return };
         ui.close_dialog(PROMPT);
         match (std::mem::take(&mut self.flow), choice) {
-            (Flow::Unsaved(next), Choice::Discard) => self.proceed(ui, next),
-            (Flow::Unsaved(next), Choice::Accept) => self.save(ui, next),
-            (Flow::Normalize(path, next), Choice::Accept) => self.write(ui, path, next),
-            (Flow::Conflict(_, next), Choice::Accept) => self.pick(ui, Picker::Save(next)),
-            _ => {}
+            (Flow::Unsaved(task), Choice::Discard) => match task.after {
+                After::CloseTab => self.tabs.remove(task.id),
+                After::Quit => ui.close_window(),
+                After::Stay => {}
+            },
+            (Flow::Unsaved(task), Choice::Accept) => self.flow = Flow::Saving(task),
+            (Flow::Normalize(path, task), Choice::Accept) => self.write(ui, path, task),
+            (Flow::Conflict(_, task), Choice::Accept) => self.pick(ui, Picker::Save(task)),
+            _ => self.tabs.current_mut().editor.activate(),
         }
         ui.request_repaint();
     }

@@ -42,6 +42,45 @@ enum Style {
     Destination,
 }
 
+pub(crate) struct Heading {
+    pub offset: usize,
+    pub level: usize,
+    pub title: String,
+}
+
+fn events(source: &str) -> Peekable<OffsetIter<'_>> {
+    let options = Options::ENABLE_TABLES | Options::ENABLE_MATH;
+    Parser::new_ext(source, options)
+        .into_offset_iter()
+        .peekable()
+}
+
+// 大纲沿用阅读视图的标题解析，不为普通段落构造排版数据。
+pub(crate) fn outline(source: &str) -> Vec<Heading> {
+    let mut events = events(source);
+    let mut headings = Vec::new();
+    while let Some((event, mut range)) = events.next() {
+        if !matches!(event, Event::Start(Tag::Heading { .. })) {
+            continue;
+        }
+        if let Some(Body::Prose(Some(level), runs)) = prose(source, event, &mut range, &mut events)
+            && let Some(line) = source_lines(source, range)
+        {
+            let title: String = runs
+                .iter()
+                .filter(|run| run.style != Style::Destination)
+                .map(|run| run.text.as_str())
+                .collect();
+            headings.push(Heading {
+                offset: line.start,
+                level: level as usize,
+                title: title.replace(['\n', '\r'], " "),
+            });
+        }
+    }
+    headings
+}
+
 impl Reader {
     pub(crate) fn parse(source: &str) -> Self {
         if let Some(blocks) = Self::parse_blocks(source)
@@ -67,10 +106,7 @@ impl Reader {
     }
 
     fn parse_blocks(source: &str) -> Option<Vec<Block>> {
-        let options = Options::ENABLE_TABLES | Options::ENABLE_MATH;
-        let mut events = Parser::new_ext(source, options)
-            .into_offset_iter()
-            .peekable();
+        let mut events = events(source);
         let mut blocks = Vec::new();
         let mut lists = Vec::new();
         let mut marker = None;
@@ -265,6 +301,7 @@ impl Block {
     pub(crate) fn show(&self, ui: &mut Ui<'_>) {
         let level = self.depth.saturating_sub(1) + self.quotes.saturating_sub(1);
         let theme = ui.theme();
+        let size = theme.font_size / theme.text_scale;
         let mut row = ui
             .row()
             .w_fill()
@@ -272,23 +309,26 @@ impl Block {
             .pl(level.min(6) * 20)
             .gap(10);
         if matches!(self.body, Body::Prose(Some(_), _)) && self.range.start != 0 {
-            row = row.pt(10);
+            row = row.mt(10);
+        }
+        if self.quotes > 0 {
+            row = row.bg(theme.muted).py(6).pr(12).gap(14).rounded_r(4);
         }
         row.children(|ui| {
             if self.quotes > 0 {
                 ui.column()
                     .w(3)
                     .self_stretch()
+                    .my(-6)
                     .bg(theme.accent)
-                    .rounded(2)
                     .children(|_| {});
             }
             if let Some(marker) = &self.marker {
                 ui.text(marker)
                     .font_semibold()
                     .text_color(theme.accent)
-                    .text_size(16)
-                    .line_height(27);
+                    .text_size(size)
+                    .line_height((size * 1.9).round());
             } else if self.depth > 0 {
                 ui.column().w(8).children(|_| {});
             }
@@ -307,12 +347,15 @@ impl Block {
                             }
                             ui.text(text.strip_suffix('\n').unwrap_or(text))
                                 .mono()
-                                .line_height(22)
+                                .line_height((size * 1.5).round())
                                 .w_fill();
                         });
                 }
                 Body::Literal(text) => {
-                    ui.text(text).mono().line_height(22).w_fill();
+                    ui.text(text)
+                        .mono()
+                        .line_height((size * 1.5).round())
+                        .w_fill();
                 }
                 Body::Rule => ui.separator(),
             }
@@ -321,11 +364,17 @@ impl Block {
 }
 
 fn show_prose(ui: &mut Ui<'_>, heading: Option<HeadingLevel>, runs: &[Run]) {
-    let size = match heading {
-        Some(level) => [30, 25, 21, 19, 17, 16][level as usize - 1],
-        None => 16,
+    let theme = ui.theme();
+    let base = theme.font_size / theme.text_scale;
+    let (size, height) = match heading {
+        Some(level) => {
+            let ratio = [2., 1.375, 1.25, 1.15, 1.075, 1.][level as usize - 1];
+            let size = (base * ratio).round();
+            (size, size + 12.)
+        }
+        None => (base, (base * 1.9).round()),
     };
-    let accent = ui.theme().accent;
+    let accent = theme.accent;
     ui.rich_text::<()>(|line| {
         for run in runs {
             let mut span = match run.style {
@@ -342,6 +391,6 @@ fn show_prose(ui: &mut Ui<'_>, heading: Option<HeadingLevel>, runs: &[Run]) {
         }
     })
     .text_size(size)
-    .line_height(size + 11)
+    .line_height(height)
     .w_fill();
 }

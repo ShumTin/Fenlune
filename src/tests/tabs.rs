@@ -1,0 +1,402 @@
+use std::fs;
+use std::path::Path;
+
+use cpui::{App, Key, Shortcut, Window};
+use cpui_test::{Harness, Role};
+use tempfile::tempdir;
+
+use crate::app::Fenlune;
+use crate::editor::View;
+use crate::workflow::Flow;
+
+use super::choose_path;
+
+fn open(h: &mut Harness<Fenlune>, path: &Path) {
+    h.shortcut(Shortcut::command('o'));
+    choose_path(h, vec![path.to_owned()]);
+    h.settle();
+}
+
+fn tab_point(h: &Harness<Fenlune>, name: &str) -> (f32, f32) {
+    let rect = h.get(Role::Tab, name).rect();
+    (rect.x + 16., rect.y + rect.h * 0.5)
+}
+
+#[test]
+fn drafts_keep_selections_undo_and_views_after_switching_and_collapsing() {
+    let mut h = Harness::new(Fenlune::default());
+    h.type_text("第一稿🌙");
+    h.shortcut(Shortcut::new(Key::Left).shift());
+    let first = h.app.tabs.current().id;
+    h.shortcut(Shortcut::command('n'));
+    h.type_text("第二稿");
+    h.click(Role::RadioButton, "即时");
+    h.type_text("。");
+    assert_eq!(h.app.tabs.current().document.source, "第二稿。");
+    assert!(h.app.tabs.pages.iter().all(|tab| tab.document.dirty()));
+
+    h.shortcut(Shortcut::command(Key::Tab));
+    h.click(Role::Button, "切换侧栏");
+    assert_eq!(h.app.tabs.current().id, first);
+    assert_eq!(h.app.tabs.current().editor.view, View::Source);
+    assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("🌙"));
+    h.type_text("月");
+    assert_eq!(h.app.tabs.current().document.source, "第一稿月");
+    h.shortcut(Shortcut::command(Key::Tab).shift());
+    assert_eq!(h.app.tabs.current().editor.view, View::Live);
+    h.key(Key::Undo);
+    assert_eq!(h.app.tabs.current().document.source, "第二稿");
+    h.click(Role::Tab, "未命名");
+    h.key(Key::Undo);
+    assert_eq!(h.app.tabs.current().document.source, "第一稿🌙");
+    h.key(Key::Redo);
+    assert_eq!(h.app.tabs.current().document.source, "第一稿月");
+}
+
+#[test]
+fn same_filename_in_two_directories_keeps_distinct_targets_and_rejects_overwrite() {
+    let dir = tempdir().unwrap();
+    let sub = dir.path().join("另一篇");
+    fs::create_dir(&sub).unwrap();
+    let a = dir.path().join("日记.md");
+    let b = sub.join("日记.md");
+    fs::write(&a, "甲").unwrap();
+    fs::write(&b, "乙").unwrap();
+    let mut h = Harness::new(Fenlune::default());
+    open(&mut h, &a);
+    assert_eq!(h.app.tabs.pages.len(), 1);
+    h.key(Key::End);
+    h.type_text("一");
+    let first = h.app.tabs.current().id;
+    open(&mut h, &b);
+    h.key(Key::End);
+    h.type_text("二");
+    open(&mut h, &fs::canonicalize(&a).unwrap());
+    assert_eq!(h.app.tabs.pages.len(), 2);
+    assert_eq!(h.app.tabs.current().id, first);
+    assert_eq!(h.app.tabs.current().document.source, "甲一");
+    h.shortcut(Shortcut::command('s').shift());
+    choose_path(&mut h, vec![fs::canonicalize(&b).unwrap()]);
+    assert!(matches!(h.app.flow, Flow::Notice(_)));
+    assert_eq!(fs::read_to_string(&b).unwrap(), "乙");
+    h.settle();
+    h.click(Role::Button, "知道了");
+    h.shortcut(Shortcut::command('s'));
+    assert_eq!(fs::read_to_string(&a).unwrap(), "甲一");
+    assert!(!h.app.tabs.current().document.dirty());
+    h.shortcut(Shortcut::command(Key::Tab));
+    assert!(h.app.tabs.current().document.dirty());
+    assert_eq!(h.app.tabs.current().document.source, "乙二");
+}
+
+#[test]
+fn dragging_then_saving_and_middle_closing_a_background_tab_use_the_right_ids() {
+    let dir = tempdir().unwrap();
+    let a = dir.path().join("甲.md");
+    let b = dir.path().join("乙.md");
+    fs::write(&a, "甲").unwrap();
+    fs::write(&b, "乙").unwrap();
+    let mut h = Harness::new(Fenlune::start(Some(a.clone())));
+    h.resize(1024, 680);
+    h.key(Key::End);
+    h.type_text("一");
+    open(&mut h, &b);
+    h.key(Key::End);
+    h.type_text("二");
+    let active = h.app.tabs.current().id;
+    h.drag_at(tab_point(&h, "乙.md"), tab_point(&h, "甲.md"));
+    h.settle();
+    assert_eq!(h.app.tabs.pages[0].id, active);
+    h.shortcut(Shortcut::command('s'));
+    assert_eq!(fs::read_to_string(&b).unwrap(), "乙二");
+    assert_eq!(fs::read_to_string(&a).unwrap(), "甲");
+    h.middle_click_at(tab_point(&h, "甲.md"));
+    h.settle();
+    assert!(matches!(h.app.flow, Flow::Unsaved(_)));
+    assert_eq!(h.app.tabs.current().id, active);
+    h.click(Role::Button, "保存");
+    h.settle();
+    assert_eq!(fs::read_to_string(&a).unwrap(), "甲一");
+    assert_eq!(h.app.tabs.pages.len(), 1);
+    assert_eq!(h.app.tabs.current().id, active);
+    h.key(Key::Undo);
+    assert_eq!(h.app.tabs.current().document.source, "乙");
+}
+
+#[test]
+fn background_close_uses_its_own_save_dialog_and_last_close_opens_a_clean_draft() {
+    let dir = tempdir().unwrap();
+    let copy = dir.path().join("后台草稿.md");
+    let mut h = Harness::new(Fenlune::default());
+    h.type_text("后台");
+    h.click(Role::Button, "新建文稿");
+    h.type_text("前台");
+    h.click(Role::Button, "关闭 未命名");
+    h.settle();
+    h.click(Role::Button, "保存");
+    choose_path(&mut h, vec![copy.clone()]);
+    assert_eq!(fs::read_to_string(&copy).unwrap(), "后台");
+    assert_eq!(h.app.tabs.current().document.source, "前台");
+    assert!(h.app.tabs.current().document.path.is_none());
+    h.shortcut(Shortcut::command('w'));
+    h.settle();
+    h.click(Role::Button, "不保存");
+    h.settle();
+    assert_eq!(h.app.tabs.pages.len(), 1);
+    h.key(Key::Undo);
+    assert!(h.app.tabs.current().document.source.is_empty());
+    h.type_text("重新开始");
+    assert_eq!(h.app.tabs.current().document.source, "重新开始");
+}
+
+#[test]
+fn cancelling_the_second_save_on_quit_preserves_every_tab_and_the_first_write() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("第一篇.md");
+    let mut h = Harness::new(Fenlune::default());
+    h.type_text("甲");
+    h.shortcut(Shortcut::command('n'));
+    h.type_text("乙");
+    assert!(!h.app.close_requested(Window::MAIN));
+    h.settle();
+    h.click(Role::Button, "全部保存");
+    choose_path(&mut h, vec![path.clone()]);
+    choose_path(&mut h, vec![]);
+    assert!(!h.output().close_window);
+    assert!(matches!(h.app.flow, Flow::Idle));
+    assert_eq!(fs::read_to_string(path).unwrap(), "甲");
+    assert_eq!(h.app.tabs.pages.len(), 2);
+    assert!(!h.app.tabs.pages[0].document.dirty());
+    assert!(h.app.tabs.current().document.dirty());
+    assert_eq!(h.app.tabs.current().document.source, "乙");
+    assert!(!h.app.close_requested(Window::MAIN));
+    h.settle();
+    h.click(Role::Button, "取消");
+    h.type_text("继续");
+    assert_eq!(h.app.tabs.current().document.source, "乙继续");
+}
+
+#[test]
+fn save_all_handles_separate_mixed_endings_and_stops_at_an_external_conflict() {
+    let dir = tempdir().unwrap();
+    let a = dir.path().join("甲.md");
+    let b = dir.path().join("乙.md");
+    fs::write(&a, "甲\r\n\n").unwrap();
+    fs::write(&b, "乙\r\n").unwrap();
+    let mut h = Harness::new(Fenlune::start(Some(a.clone())));
+    h.settle();
+    h.click(Role::Button, "知道了");
+    h.key(Key::End);
+    h.type_text("一");
+    open(&mut h, &b);
+    h.key(Key::End);
+    h.type_text("二");
+    fs::write(&b, "外部修改").unwrap();
+    assert!(!h.app.close_requested(Window::MAIN));
+    h.settle();
+    h.click(Role::Button, "全部保存");
+    h.settle();
+    h.click(Role::Button, "统一并保存");
+    h.settle();
+    assert!(!h.output().close_window);
+    assert_eq!(fs::read_to_string(&a).unwrap(), "甲一\n\n");
+    assert_eq!(fs::read_to_string(&b).unwrap(), "外部修改");
+    assert!(matches!(h.app.flow, Flow::Conflict(..)));
+    h.click(Role::Button, "取消");
+    assert!(h.app.tabs.current().document.dirty());
+    assert_eq!(h.app.tabs.current().document.source, "乙二\n");
+}
+
+#[test]
+fn composition_blocks_every_document_switch_and_close() {
+    let mut h = Harness::new(Fenlune::default());
+    h.type_text("旧稿");
+    h.shortcut(Shortcut::command('n'));
+    let second = h.app.tabs.current().id;
+    h.compose("yueguang");
+    for key in [
+        Shortcut::command(Key::Tab),
+        Shortcut::command('n'),
+        Shortcut::command('w'),
+        Shortcut::command('o'),
+    ] {
+        h.shortcut(key);
+        assert!(matches!(h.app.flow, Flow::Idle));
+        assert_eq!(h.app.tabs.current().id, second);
+    }
+    assert!(!h.app.close_requested(Window::MAIN));
+    h.type_text("月光");
+    assert_eq!(h.app.tabs.pages.len(), 2);
+    assert_eq!(h.app.tabs.current().document.source, "月光");
+}
+
+#[test]
+fn focus_and_narrow_navigation_preserve_the_selection_and_document_history() {
+    let mut h = Harness::new(Fenlune::default());
+    h.type_text("甲\n🌙乙");
+    h.shortcut(Shortcut::new(Key::Left).shift());
+    h.click(Role::Button, "专注模式");
+    h.settle();
+    assert!(h.find(Role::Button, "所有文稿").is_none());
+    assert!(h.find(Role::RadioButton, "源码").is_none());
+    h.key(Key::Escape);
+    h.resize(440, 300);
+    h.click(Role::Button, "切换侧栏");
+    h.settle();
+    h.get(Role::Tab, "大纲");
+    h.key(Key::Escape);
+    h.settle();
+    assert!(h.find(Role::Tab, "大纲").is_none());
+    assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("乙"));
+    assert_eq!(h.app.tabs.current().characters, 3);
+    assert_eq!(h.app.tabs.current().position("甲\n🌙".len()), (2, 2));
+    h.key(Key::Undo);
+    assert!(h.app.tabs.current().document.source.is_empty());
+}
+
+#[test]
+fn narrow_dropdown_reveals_an_offscreen_tab_and_close_works_independently() {
+    let mut h = Harness::new(Fenlune::default());
+    h.resize(440, 300);
+    let first = h.app.tabs.current().id;
+    for _ in 0..10 {
+        h.shortcut(Shortcut::command('n'));
+    }
+    h.settle();
+    let last = h.get(Role::Tab, "未命名 11").rect();
+    assert!(last.x > 70. && last.x + last.w < 315., "{last:?}");
+    h.click(Role::Button, "所有文稿");
+    h.settle();
+    h.click(Role::MenuItem, "未命名");
+    h.settle();
+    assert_eq!(h.app.tabs.current().id, first);
+    assert!(h.find(Role::MenuItem, "未命名").is_none());
+    let rect = h.get(Role::Tab, "未命名").rect();
+    assert!(rect.x > 70. && rect.x + rect.w < 315., "{rect:?}");
+    h.click(Role::Button, "关闭 未命名");
+    assert!(h.app.tabs.get(first).is_none());
+    assert_eq!(h.app.tabs.pages.len(), 10);
+}
+
+#[test]
+fn successful_save_all_closes_only_after_both_paths_are_written() {
+    let dir = tempdir().unwrap();
+    let first = dir.path().join("甲.md");
+    let second = dir.path().join("乙.md");
+    let mut h = Harness::new(Fenlune::default());
+    h.type_text("第一份🌙");
+    h.shortcut(Shortcut::command('n'));
+    h.type_text("第二份");
+    assert!(!h.app.close_requested(Window::MAIN));
+    h.settle();
+    h.click(Role::Button, "全部保存");
+    choose_path(&mut h, vec![first.clone()]);
+    assert!(!h.output().close_window);
+    choose_path(&mut h, vec![second.clone()]);
+    assert!(h.output().close_window);
+    assert_eq!(fs::read_to_string(first).unwrap(), "第一份🌙");
+    assert_eq!(fs::read_to_string(second).unwrap(), "第二份");
+}
+
+#[test]
+fn failed_save_all_keeps_unsaved_tabs_without_writing_later_files() {
+    let dir = tempdir().unwrap();
+    let mut h = Harness::new(Fenlune::default());
+    h.type_text("未保存草稿");
+    let original = dir.path().join("原稿.md");
+    fs::write(&original, "原文").unwrap();
+    open(&mut h, &original);
+    h.type_text("新");
+    assert!(!h.app.close_requested(Window::MAIN));
+    h.settle();
+    h.click(Role::Button, "全部保存");
+    choose_path(&mut h, vec![dir.path().join("不存在").join("草稿.md")]);
+    h.settle();
+    assert!(matches!(h.app.flow, Flow::Notice(_)));
+    assert!(!h.output().close_window);
+    assert!(h.app.tabs.pages.iter().all(|t| t.document.dirty()));
+    assert_eq!(fs::read_to_string(original).unwrap(), "原文");
+    assert_eq!(h.app.tabs.current().document.source, "新原文");
+}
+
+#[test]
+fn opening_after_undo_does_not_destroy_the_redo_history_of_a_blank_page() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("书稿.md");
+    fs::write(&path, "原文").unwrap();
+    let mut h = Harness::new(Fenlune::default());
+    h.type_text("可以重做");
+    h.key(Key::Undo);
+    open(&mut h, &path);
+    h.shortcut(Shortcut::command(Key::Tab));
+    h.key(Key::Redo);
+    assert_eq!(h.app.tabs.current().document.source, "可以重做");
+}
+
+#[test]
+fn settings_and_theme_preserve_the_selected_text_and_resume_typing() {
+    let mut h = Harness::new(Fenlune::default());
+    h.ctx
+        .set_themes(crate::style::light(), crate::style::dark());
+    h.type_text("第一稿🌙");
+    h.shortcut(Shortcut::new(Key::Left).shift());
+    h.click(Role::Button, "写作设置");
+    h.settle();
+    h.click(Role::Button, "增大字号");
+    h.key(Key::Escape);
+    h.settle();
+    h.click(Role::Button, "切换到深色");
+    h.settle();
+    assert!(h.ctx.theme().is_dark());
+    h.type_text("。");
+    assert_eq!(h.app.tabs.current().document.source, "第一稿。");
+    h.key(Key::Undo);
+    assert_eq!(h.app.tabs.current().document.source, "第一稿🌙");
+}
+
+#[test]
+fn conflict_copy_during_bulk_save_stops_before_the_next_write() {
+    let dir = tempdir().unwrap();
+    let first = dir.path().join("首篇.md");
+    let second = dir.path().join("后篇.md");
+    let copy = dir.path().join("首篇副本.md");
+    fs::write(&first, "甲").unwrap();
+    fs::write(&second, "乙").unwrap();
+    let mut h = Harness::new(Fenlune::start(Some(first.clone())));
+    h.type_text("新");
+    open(&mut h, &second);
+    h.type_text("改");
+    fs::write(&first, "外部修改").unwrap();
+    assert!(!h.app.close_requested(Window::MAIN));
+    h.settle();
+    h.click(Role::Button, "全部保存");
+    h.settle();
+    h.click(Role::Button, "另存为…");
+    choose_path(&mut h, vec![copy.clone()]);
+    assert!(!h.output().close_window);
+    assert_eq!(fs::read_to_string(first).unwrap(), "外部修改");
+    assert_eq!(fs::read_to_string(copy).unwrap(), "新甲");
+    assert_eq!(fs::read_to_string(second).unwrap(), "乙");
+    assert_eq!(h.app.tabs.current().document.source, "改乙");
+    assert!(h.app.tabs.current().document.dirty());
+}
+
+#[test]
+fn file_menu_opens_a_document_at_minimum_width_and_keeps_the_draft() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("外出笔记.md");
+    fs::write(&path, "带伞").unwrap();
+    let mut h = Harness::new(Fenlune::default());
+    h.resize(440, 300);
+    h.type_text("随手记");
+    h.click(Role::Button, "文件");
+    h.settle();
+    let open_item = h.get(Role::MenuItem, "打开…").rect();
+    assert!(open_item.bottom() <= 300.);
+    h.click(Role::MenuItem, "打开…");
+    choose_path(&mut h, vec![path]);
+    assert_eq!(h.app.tabs.current().document.source, "带伞");
+    h.shortcut(Shortcut::command(Key::Tab));
+    assert_eq!(h.app.tabs.current().document.source, "随手记");
+    assert!(h.app.tabs.current().document.dirty());
+}
