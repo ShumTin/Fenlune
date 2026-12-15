@@ -10,8 +10,11 @@ use self::live::Paragraph;
 mod format;
 mod history;
 mod live;
+mod search;
 mod toolbar;
 
+#[cfg(test)]
+mod split_tests;
 #[cfg(test)]
 mod tests;
 
@@ -19,10 +22,25 @@ const BLOCK_PADDING: f32 = 8.;
 
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum View {
-    #[default]
     Source,
+    #[default]
     Live,
     Read,
+    Split,
+}
+
+impl View {
+    pub(crate) fn next(self) -> Self {
+        match self {
+            Self::Live | Self::Source => Self::Read,
+            Self::Read => Self::Split,
+            Self::Split => Self::Live,
+        }
+    }
+
+    fn shows_source(self) -> bool {
+        matches!(self, Self::Source | Self::Split)
+    }
 }
 
 enum HistoryAction {
@@ -33,6 +51,7 @@ enum HistoryAction {
 #[derive(Default)]
 pub(crate) struct Editor {
     pub view: View,
+    search: search::Search,
     input: Option<Response>,
     reader: Option<Reader>,
     scroll: Option<f32>,
@@ -79,8 +98,11 @@ impl Editor {
 
     fn editing_field(&self) -> Option<Response> {
         match self.view {
-            View::Source => self.input,
-            View::Live => self.active.map(|paragraph| paragraph.input),
+            View::Source | View::Split => self.input,
+            View::Live => self
+                .active
+                .map(|paragraph| paragraph.input)
+                .or(self.input.filter(Response::focused)),
             View::Read => None,
         }
     }
@@ -113,14 +135,14 @@ impl Editor {
 
     pub fn inactive(&mut self, ui: &mut Ui<'_>, source: &mut String) {
         if self.snapshot.take().is_some()
-            && self.view == View::Source
+            && self.view.shows_source()
             && let Some(input) = self.input
         {
             self.scroll = Some(ui.scroll_offset(&input));
         }
         let width = ui.window_size().0;
         // 保留控件标识和原宽度，后台文稿不接收输入，也无需重新折行。
-        ui.stack()
+        ui.row()
             .absolute()
             .inset(0)
             .offset(-width, 0)
@@ -136,6 +158,10 @@ impl Editor {
                             .tab_stop(false);
                     })
                 });
+                if self.view == View::Split {
+                    ui.column().w(1);
+                    ui.column().fill();
+                }
             });
     }
 
@@ -172,7 +198,7 @@ impl Editor {
 
     fn record(&mut self, ui: &Ui<'_>, source: &str, before: Range<usize>, input: &Response) {
         let after = self.selection(ui);
-        let typing = (self.view == View::Source && !ui.input().text.is_empty() && !input.pasted())
+        let typing = (self.view.shows_source() && !ui.input().text.is_empty() && !input.pasted())
             .then(|| ui.elapsed());
         if let Some(snapshot) = &mut self.snapshot {
             self.history.record(snapshot, source, before, after, typing);
@@ -181,7 +207,8 @@ impl Editor {
 
     pub fn show(&mut self, ui: &mut Ui<'_>, source: &mut String, previous: View) -> bool {
         // 点击导航控件可能早于本帧文字写回，保留组词或刚上屏时的输入目标。
-        if let Some(input) = self.editing_field()
+        if !self.search.focused
+            && let Some(input) = self.editing_field()
             && (!ui.input().preedit.is_empty() || !ui.input().text.is_empty() && input.focused())
         {
             ui.focus(&input);
@@ -201,8 +228,8 @@ impl Editor {
                 ui.scroll_to_end(&input);
             }
         }
-        let focus = std::mem::take(&mut self.focus_pending);
-        if focus && self.view != View::Source {
+        let focus = std::mem::take(&mut self.focus_pending) && !self.search.focused;
+        if focus && !self.view.shows_source() {
             ui.clear_focus();
         }
         let forward = self.view == View::Live
@@ -213,11 +240,17 @@ impl Editor {
             self.active = None;
         }
         let before = self.selection(ui);
+        let caret = before.end;
         self.snapshot.get_or_insert_with(|| source.clone());
-        ui.stack().fill().overflow_hidden().children(|ui| {
+        // 分栏时源码与阅读列表平分空间，其他视图仍复用相同的全文输入框。
+        ui.row().fill().overflow_hidden().children(|ui| {
             let input = self.source_field(ui, source);
-            if self.input.is_none() && !source.is_empty() {
+            let opening = self.input.is_none() && !source.is_empty();
+            if opening {
                 ui.select_text(&input, jump.clone().unwrap_or(0..0));
+            }
+            if self.view.shows_source() && input.focused() {
+                self.follow_reflow(ui, &input);
             }
             self.input = Some(input);
             if input.changed() {
@@ -227,27 +260,38 @@ impl Editor {
             if changed {
                 self.reader = None;
             }
-            if self.view == View::Source {
+            if self.view.shows_source() {
                 if focus {
                     ui.focus(&input);
                     if let Some(scroll) = self.scroll.take() {
                         ui.set_scroll_offset(&input, scroll);
                     }
                 }
-                return changed;
-            }
-            if previous != self.view {
-                self.scroll = (previous == View::Source && self.view == View::Read)
+                if self.view == View::Source {
+                    return changed;
+                }
+                let line = ui.theme().border;
+                ui.column().w(1).h_fill().bg(line);
+            } else if previous != self.view {
+                self.scroll = (previous.shows_source() && self.view == View::Read)
                     .then(|| ui.scroll_offset(&input));
+            }
+            // CPUI 首次创建输入框时光标在文末，待定位生效后再判断首段能否即时编辑。
+            if opening && self.view == View::Live {
+                return changed;
             }
             let Some((list, index)) = self.preview(ui, source, &input) else {
                 return changed;
             };
+            let moved = (self.view == View::Split || input.focused()) && caret != self.caret(ui);
+            // 屏外段落开始组词时，先将它滚回视口，避免输入法跟随隐藏的全文输入框。
+            let composing =
+                self.view == View::Live && input.focused() && !ui.input().preedit.is_empty();
             if jump.as_ref().is_some_and(|range| range.end == source.len()) {
                 ui.scroll_to_end(&list);
             } else if previous != self.view || jump.is_some() {
                 ui.set_top_row(&list, index, 0);
-            } else if forward || changed {
+            } else if forward || changed || moved || composing {
                 // 高于视口的段落由输入框自行跟随光标，滚动整段会强制回到段首。
                 if self
                     .active
@@ -263,6 +307,23 @@ impl Editor {
         })
     }
 
+    fn follow_reflow(&self, ui: &mut Ui<'_>, input: &Response) {
+        let Some(previous) = self.input else { return };
+        let area = input.rect();
+        let old = previous.rect();
+        if area.w == old.w && area.h == old.h {
+            return;
+        }
+        // 分栏或缩放会改变折行位置，CPUI 仅在移动光标或输入时自动追踪。
+        if let Some(selection) = ui.text_selection(input) {
+            let caret = selection.caret_rect;
+            let delta = (caret.y - area.y).min(0.) + (caret.bottom() - area.bottom()).max(0.);
+            if delta != 0. {
+                ui.set_scroll_offset(input, ui.scroll_offset(input) + delta);
+            }
+        }
+    }
+
     fn preview(
         &mut self,
         ui: &mut Ui<'_>,
@@ -272,7 +333,7 @@ impl Editor {
         let selection = ui.text_selection(input)?;
         let reader = self.reader.get_or_insert_with(|| Reader::parse(source));
         let index = reader.block_at(selection.caret);
-        if self.view == View::Read {
+        if matches!(self.view, View::Read | View::Split) {
             let list = page(ui, reader, |ui, row| reader.blocks[row].show(ui));
             return Some((list, index));
         }
@@ -282,6 +343,10 @@ impl Editor {
             if let Some(range) = result.selection {
                 ui.select_text(input, range);
             } else {
+                // 虚拟列表移除聚焦段落时，暂由全文输入框接收文档导航键。
+                if result.active.is_none() && self.active.is_some_and(|p| p.input.focused()) {
+                    ui.focus(input);
+                }
                 self.active = result.active;
                 return Some((result.list, index));
             }
@@ -295,21 +360,27 @@ impl Editor {
     fn source_field(&self, ui: &mut Ui<'_>, source: &mut String) -> Response {
         let width = ui.window_size().0;
         let pane = ui.column().fill().items_center();
-        let pane = if self.view == View::Source {
+        let pane = if self.view.shows_source() {
             pane
         } else {
             pane.absolute().inset(0).offset(-width, 0)
         };
         pane.children(|ui| {
             source_area(ui, |ui| {
+                let selection = ui.theme().selection;
                 let field = ui
                     .textarea(source)
                     .aria_label("Markdown 源码")
                     .placeholder("开始写作…")
                     .unframed()
                     .h_fill();
+                let field = if let Some(range) = self.search.current() {
+                    field.highlight(range, selection)
+                } else {
+                    field
+                };
                 match self.view {
-                    View::Source => field.autofocus().response(),
+                    View::Source | View::Split => field.autofocus().response(),
                     View::Read => field.read_only().tab_stop(false).response(),
                     View::Live => field.tab_stop(false).response(),
                 }

@@ -10,10 +10,18 @@ use crate::editor::View;
 use crate::workflow::Flow;
 
 mod tabs;
+mod views;
+
+pub(crate) fn select_view(h: &mut Harness<Fenlune>, label: &str) {
+    h.click(Role::Button, "更多操作");
+    h.click(Role::MenuItem, label);
+    h.settle();
+}
 
 #[test]
 fn composition_stays_in_source_until_committed() {
     let mut harness = Harness::new(Fenlune::default());
+    select_view(&mut harness, "源码视图");
     let composing = harness.compose("yueguang");
     assert!(composing.ime && composing.ime_area.is_some());
     harness.shortcut(Shortcut::command('e'));
@@ -29,6 +37,7 @@ fn composition_stays_in_source_until_committed() {
 #[test]
 fn read_only_round_trip_keeps_unicode_selection_and_undo_history() {
     let mut harness = Harness::new(Fenlune::default());
+    select_view(&mut harness, "源码视图");
     harness.type_text("Moon 月光🌙");
     harness.shortcut(Shortcut::new(Key::Left).shift());
     harness.shortcut(Shortcut::new(Key::Left).shift());
@@ -48,15 +57,16 @@ fn read_only_round_trip_keeps_unicode_selection_and_undo_history() {
 #[test]
 fn resizing_and_clicking_back_to_source_restore_typing() {
     let mut harness = Harness::new(Fenlune::default());
+    select_view(&mut harness, "源码视图");
     harness.type_text("第一行");
     let role = Role::MultilineTextInput;
     let before = harness.get(role, "Markdown 源码").rect();
-    harness.click(Role::RadioButton, "阅读");
+    harness.click(Role::Button, "阅读视图");
     assert_eq!(harness.app.tabs.current().editor.view, View::Read);
     harness.resize(400, 280);
     let after = harness.get(role, "Markdown 源码").rect();
     assert!(after.w < before.w && after.h < before.h);
-    harness.click(Role::RadioButton, "源码");
+    select_view(&mut harness, "源码视图");
     harness.key(Key::Enter);
     harness.type_text("第二行");
     assert_eq!(harness.app.tabs.current().document.source, "第一行\n第二行");
@@ -183,6 +193,7 @@ fn reading_uses_unsaved_markdown_and_does_not_rewrite_the_file() {
     let original = "# 草稿\r\n\r\n- 任务\r\n  - **子任务**";
     fs::write(&path, original).unwrap();
     let mut h = Harness::new(Fenlune::start(Some(path.clone())));
+    select_view(&mut h, "源码视图");
     h.key(Key::End);
     h.type_text(" 🌙");
     h.key(Key::SelectAll);
@@ -195,7 +206,7 @@ fn reading_uses_unsaved_markdown_and_does_not_rewrite_the_file() {
         h.get(Role::Label, "子任务");
         h.get(Role::Label, "let a = 1;");
         h.key(Key::Delete);
-        h.shortcut(Shortcut::command('e'));
+        select_view(&mut h, "源码视图");
         assert_eq!(h.app.tabs.current().document.source, edited);
         assert!(h.app.tabs.current().document.dirty());
     }
@@ -210,6 +221,7 @@ fn reading_uses_unsaved_markdown_and_does_not_rewrite_the_file() {
 #[test]
 fn reading_reveals_the_caret_paragraph_and_preserves_the_source_selection() {
     let mut h = Harness::new(Fenlune::default());
+    select_view(&mut h, "源码视图");
     let source = (0..120)
         .map(|i| format!("行 {i} 月光\n\n"))
         .collect::<String>();
@@ -229,7 +241,7 @@ fn reading_reveals_the_caret_paragraph_and_preserves_the_source_selection() {
     let row = h.get(Role::Label, "行 119 月光").rect();
     assert!(row.y > 40.0 && row.y + row.h < 580.0, "{row:?}");
     h.scroll_at((300.0, 260.0), 0.0, -360.0);
-    h.shortcut(Shortcut::command('e'));
+    select_view(&mut h, "源码视图");
     h.settle();
     let restored = h.key(Key::Copy);
     assert_eq!(restored.clipboard, before);
@@ -248,7 +260,6 @@ fn live_heading_keeps_ime_preedit_out_of_saved_markdown() {
     fs::write(&path, "# 草稿\r\n\r\n**正文**").unwrap();
     let mut h = Harness::new(Fenlune::start(Some(path.clone())));
     h.key(Key::End);
-    h.click(Role::RadioButton, "即时");
     h.get(Role::Label, "正文");
     h.get(Role::MultilineTextInput, "当前段落");
     let frame = h.compose("yueguang");
@@ -280,7 +291,6 @@ fn live_nested_list_and_previous_paragraph_share_one_undo_stack() {
     let mut h = Harness::new(Fenlune::default());
     let original = "# 标题\n\n- 父项\n  - **子项**\n\n末尾";
     h.type_text(original);
-    h.click(Role::RadioButton, "即时");
     h.type_text("。");
     h.click(Role::Label, "子项");
     h.key(Key::End);
@@ -302,7 +312,7 @@ fn live_nested_list_and_previous_paragraph_share_one_undo_stack() {
         h.app.tabs.current().document.source,
         "# 标题\n\n- 父项\n  - **子项**🌙\n\n末尾。"
     );
-    h.click(Role::RadioButton, "源码");
+    select_view(&mut h, "源码视图");
     h.key(Key::Undo);
     assert_eq!(
         h.app.tabs.current().document.source,
@@ -313,14 +323,15 @@ fn live_nested_list_and_previous_paragraph_share_one_undo_stack() {
 #[test]
 fn live_cross_block_selection_falls_back_without_losing_bytes() {
     let mut h = Harness::new(Fenlune::default());
+    select_view(&mut h, "源码视图");
     let source = "中文🌙\n\n## 标题";
     h.type_text(source);
     h.key(Key::SelectAll);
-    h.click(Role::RadioButton, "即时");
+    select_view(&mut h, "源码视图");
     assert_eq!(h.app.tabs.current().editor.view, View::Source);
     assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some(source));
     h.key(Key::Right);
-    h.click(Role::RadioButton, "即时");
+    select_view(&mut h, "源码视图");
     h.hold_shift(true);
     h.click(Role::Label, "中文🌙");
     h.hold_shift(false);
@@ -332,9 +343,10 @@ fn live_cross_block_selection_falls_back_without_losing_bytes() {
 #[test]
 fn live_unsupported_fence_opens_source_without_roundtripping_rendered_text() {
     let mut h = Harness::new(Fenlune::default());
+    select_view(&mut h, "源码视图");
     let source = "正文\n\n~~~html\n<a href='x'>";
     h.type_text(source);
-    h.click(Role::RadioButton, "即时");
+    select_view(&mut h, "源码视图");
     assert_eq!(h.app.tabs.current().editor.view, View::Source);
     h.type_text("继续写");
     assert_eq!(
@@ -346,7 +358,6 @@ fn live_unsupported_fence_opens_source_without_roundtripping_rendered_text() {
 #[test]
 fn live_blank_lines_and_character_edits_do_not_split_unicode() {
     let mut h = Harness::new(Fenlune::default());
-    h.click(Role::RadioButton, "即时");
     h.type_text("月亮🌙");
     h.key(Key::Backspace);
     h.type_text("🌜");
@@ -367,7 +378,6 @@ fn drag_to_another_block_selects_source_up_to_the_destination() {
     let mut h = Harness::new(Fenlune::default());
     let source = "前文\n\n第二段";
     h.type_text(source);
-    h.click(Role::RadioButton, "即时");
     let active = h.get(Role::MultilineTextInput, "当前段落").rect();
     let target = h.get(Role::Label, "前文").rect();
     h.drag_at(
@@ -422,7 +432,6 @@ fn live_edit_far_from_the_original_caret_returns_to_the_new_line() {
         .join("\n\n");
     fs::write(&path, &source).unwrap();
     let mut h = Harness::new(Fenlune::start(Some(path)));
-    h.click(Role::RadioButton, "即时");
     h.scroll_at((300.0, 260.0), 0.0, 12000.0);
     h.settle();
     h.click(Role::Label, "行 119 月光");
@@ -446,7 +455,6 @@ fn live_edit_far_from_the_original_caret_returns_to_the_new_line() {
 fn unfocused_live_field_does_not_receive_destructive_keys() {
     let mut h = Harness::new(Fenlune::default());
     h.type_text("保留原稿");
-    h.click(Role::RadioButton, "即时");
     h.click_at((300.0, 300.0));
     assert!(!h.output().ime);
     h.key(Key::Backspace);
@@ -456,7 +464,6 @@ fn unfocused_live_field_does_not_receive_destructive_keys() {
 #[test]
 fn inserting_many_paragraphs_keeps_the_last_one_editable() {
     let mut h = Harness::new(Fenlune::default());
-    h.click(Role::RadioButton, "即时");
     h.type_text("新稿");
     let pages = "\n\n一段中文文字".repeat(80);
     h.type_text(&pages);
@@ -472,7 +479,6 @@ fn inserting_many_paragraphs_keeps_the_last_one_editable() {
 fn confirmation_protects_the_current_paragraph_from_editor_shortcuts() {
     let mut h = Harness::new(Fenlune::default());
     h.type_text("书稿");
-    h.click(Role::RadioButton, "即时");
     h.shortcut(Shortcut::command('w'));
     h.settle();
     h.key(Key::Backspace);
@@ -492,7 +498,6 @@ fn dragging_from_a_heading_into_the_next_paragraph_leaves_later_blocks_untouched
     fs::write(&path, source).unwrap();
     let mut h = Harness::new(Fenlune::start(Some(path)));
     h.key(Key::End);
-    h.click(Role::RadioButton, "即时");
     let heading = h.get(Role::MultilineTextInput, "当前段落").rect();
     let target = h.get(Role::Label, "第一段 重点").rect();
     h.drag_at(

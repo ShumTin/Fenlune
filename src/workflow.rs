@@ -1,9 +1,18 @@
-use std::path::PathBuf;
+#[cfg(windows)]
+use std::os::windows::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+#[cfg(windows)]
+use std::ptr::{null, null_mut};
 
 use cpui::{FileDialog, FileDialogOutcome, IconName, Shortcut, Ui};
+#[cfg(windows)]
+use windows_sys::Win32::System::Com::{CoInitialize, CoTaskMemFree, CoUninitialize};
+#[cfg(windows)]
+use windows_sys::Win32::UI::Shell::{SHOpenFolderAndSelectItems, SHParseDisplayName};
 
 use crate::app::Fenlune;
 use crate::file::FileError;
+use crate::reader::pdf;
 use crate::tabs::Tab;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -14,6 +23,10 @@ pub(crate) enum Command {
     Save,
     SaveAs,
     Close,
+    ExportPdf,
+    Find,
+    Replace,
+    Reveal,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -45,6 +58,7 @@ pub(crate) enum Picker {
     Open,
     Folder,
     Save(Save),
+    ExportPdf(u64),
 }
 
 enum Choice {
@@ -55,6 +69,41 @@ enum Choice {
 
 const PICKER: &str = "file-picker";
 const PROMPT: &str = "file-prompt";
+
+#[cfg(windows)]
+fn reveal(path: &Path) -> Result<(), String> {
+    if !path.is_file() {
+        return Err("原文件已移动或不存在，无法在资源管理器中显示。".into());
+    }
+    let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut item = null_mut();
+    // 只传入以零结尾的本地文件名，系统返回的标识列表在调用后释放。
+    let status = unsafe {
+        let init = CoInitialize(null());
+        if init < 0 {
+            return Err("无法初始化资源管理器。".into());
+        }
+        let parsed = SHParseDisplayName(name.as_ptr(), null_mut(), &mut item, 0, null_mut());
+        let result = if parsed >= 0 && !item.is_null() {
+            let opened = SHOpenFolderAndSelectItems(item, 0, null(), 0);
+            CoTaskMemFree(item.cast());
+            opened
+        } else {
+            parsed
+        };
+        CoUninitialize();
+        result
+    };
+    if status < 0 {
+        return Err(format!("无法在资源管理器中显示文件（{status:#x}）。"));
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn reveal(_: &Path) -> Result<(), String> {
+    Err("此操作仅在 Windows 上可用。".into())
+}
 
 fn commands() -> [(Command, &'static str, IconName, Shortcut); 6] {
     [
@@ -98,6 +147,12 @@ fn commands() -> [(Command, &'static str, IconName, Shortcut); 6] {
 }
 
 pub(crate) fn shortcut(ui: &Ui<'_>) -> Option<Command> {
+    if ui.shortcut_pressed(Shortcut::command('f')) {
+        return Some(Command::Find);
+    }
+    if ui.shortcut_pressed(Shortcut::command('h')) {
+        return Some(Command::Replace);
+    }
     commands()
         .into_iter()
         .find(|item| ui.shortcut_pressed(item.3))
@@ -150,6 +205,16 @@ impl Fenlune {
             Command::Save => self.flow = Flow::Saving(save),
             Command::SaveAs => self.pick(ui, Picker::Save(save)),
             Command::Close => self.close_tab(id),
+            Command::Find => self.tabs.current_mut().editor.open_find(),
+            Command::Replace => self.tabs.current_mut().editor.open_replace(),
+            Command::ExportPdf => self.pick(ui, Picker::ExportPdf(id)),
+            Command::Reveal => {
+                if let Some(path) = &self.tabs.current().document.path
+                    && let Err(message) = reveal(path)
+                {
+                    self.flow = Flow::Notice(message);
+                }
+            }
         }
     }
 
@@ -197,6 +262,13 @@ impl Fenlune {
         let mut picker = match request {
             Picker::Open => FileDialog::open_file().title("打开文档"),
             Picker::Folder => FileDialog::open_folder().title("打开文件夹"),
+            Picker::ExportPdf(_) => {
+                let stem = Path::new(tab.name()).file_stem().unwrap_or_default();
+                FileDialog::save_file()
+                    .title("导出为 PDF")
+                    .file_name(format!("{}.pdf", stem.to_string_lossy()))
+                    .filter("PDF", &["pdf"])
+            }
             Picker::Save(_) => {
                 let name = if tab.document.path.is_none() {
                     format!("{}.md", tab.name())
@@ -209,7 +281,7 @@ impl Fenlune {
         if let Some(parent) = tab.document.path.as_ref().and_then(|path| path.parent()) {
             picker = picker.directory(parent);
         }
-        if !matches!(request, Picker::Folder) {
+        if matches!(request, Picker::Open | Picker::Save(_)) {
             picker = picker
                 .filter("Markdown", &["md", "markdown", "mdown"])
                 .filter("所有文件", &["*"]);
@@ -236,9 +308,30 @@ impl Fenlune {
             (Flow::Picking(Picker::Save(task)), FileDialogOutcome::Chosen([path])) => {
                 self.check_format(ui, path.clone(), task);
             }
+            (Flow::Picking(Picker::ExportPdf(id)), FileDialogOutcome::Chosen([path])) => {
+                if let Err(message) = self.export_pdf(id, path.clone()) {
+                    self.flow = Flow::Notice(format!("导出 PDF 失败。\n{message}"));
+                }
+                self.tabs.current_mut().editor.activate();
+            }
             (_, FileDialogOutcome::Cancelled) => self.tabs.current_mut().editor.activate(),
             _ => self.flow = Flow::Notice("无法打开系统文件选择器，请重试。".into()),
         }
+    }
+
+    fn export_pdf(&self, id: u64, mut path: PathBuf) -> Result<(), String> {
+        let tab = self.tabs.get(id).ok_or("原文稿已关闭。")?;
+        if path.extension().is_none() {
+            path.set_extension("pdf");
+            // 补后缀后的文件没有经过系统覆盖确认。
+            if path.try_exists().map_err(|e| e.to_string())? {
+                return Err("同名 PDF 已存在，请选择完整文件名并确认覆盖。".into());
+            }
+        }
+        if self.tabs.owner(&path).is_some() {
+            return Err(FileError::AlreadyOpen.to_string());
+        }
+        pdf::export(&tab.document.source, &path)
     }
 
     // 每次只处理一篇，遇到选路径、确认或错误就暂停，成功的保存不会回滚。

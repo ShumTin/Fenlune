@@ -52,11 +52,19 @@ impl<'a> Paragraph<'a> {
         block: &Block,
         selection: TextSelection,
     ) -> Option<Self> {
-        let start = block.range.start;
         let span = selection.range();
-        if !block.editable() || span.start < start || source.get(span.clone()).is_none() {
+        if !block.editable() || source.get(span.clone()).is_none() {
             return None;
         }
+        // 光标在文首空行时，把它们连同首段一起编辑，保留原始换行。
+        let start = if span.start < block.range.start {
+            if !source.get(..block.range.start)?.trim().is_empty() {
+                return None;
+            }
+            0
+        } else {
+            block.range.start
+        };
         // 段尾刚输入的空行暂属当前段。选区跨过正文边界时交回源码视图。
         if span.end > block.range.end
             && (span.start != span.end || !source.get(block.range.end..span.end)?.trim().is_empty())

@@ -6,6 +6,9 @@ use pulldown_cmark::{
     CodeBlockKind, Event, HeadingLevel, OffsetIter, Options, Parser, Tag, TagEnd,
 };
 
+#[path = "pdf.rs"]
+pub(crate) mod pdf;
+
 #[cfg(test)]
 mod tests;
 

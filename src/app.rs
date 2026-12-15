@@ -230,13 +230,20 @@ impl Fenlune {
         let line = Palette::get(ui).line;
         ui.column().w_fill().h(44).disabled(blocked).children(|ui| {
             let tab = self.tabs.current_mut();
-            tab.editor.toolbar(ui, &tab.document.source);
+            if let Some(command) = tab.editor.toolbar(ui, &tab.document) {
+                self.pending = Some(DocumentAction::Title(TitleAction::File(command)));
+            }
             if tab.editor.view != previous && editing(ui) {
                 self.pending = Some(DocumentAction::View(tab.editor.view));
                 tab.editor.view = previous;
             }
         });
         ui.row().w_fill().h(1).bg(line);
+        let tab = self.tabs.current_mut();
+        ui.key(("search", tab.id), |ui| {
+            tab.editor
+                .search_bar(ui, &tab.document.source, tab.revision);
+        });
         // 侧栏显隐和文稿排序都不能改变输入框身份。
         ui.key("pages", |ui| {
             ui.stack().fill().overflow_hidden().children(|ui| {
@@ -282,12 +289,7 @@ impl Fenlune {
             return;
         }
         if self.pending.is_none() && ui.shortcut_pressed(Shortcut::command('e')) {
-            self.pending = Some(DocumentAction::View(
-                match self.tabs.current().editor.view {
-                    View::Source | View::Live => View::Read,
-                    View::Read => View::Source,
-                },
-            ));
+            self.pending = Some(DocumentAction::View(self.tabs.current().editor.view.next()));
         }
         if !editing(ui)
             && let Some(action) = self.pending.as_ref()

@@ -9,7 +9,7 @@ use crate::app::Fenlune;
 use crate::editor::View;
 use crate::workflow::Flow;
 
-use super::choose_path;
+use super::{choose_path, select_view};
 
 fn open(h: &mut Harness<Fenlune>, path: &Path) {
     h.shortcut(Shortcut::command('o'));
@@ -25,12 +25,12 @@ fn tab_point(h: &Harness<Fenlune>, name: &str) -> (f32, f32) {
 #[test]
 fn drafts_keep_selections_undo_and_views_after_switching_and_collapsing() {
     let mut h = Harness::new(Fenlune::default());
+    select_view(&mut h, "源码视图");
     h.type_text("第一稿🌙");
     h.shortcut(Shortcut::new(Key::Left).shift());
     let first = h.app.tabs.current().id;
     h.shortcut(Shortcut::command('n'));
     h.type_text("第二稿");
-    h.click(Role::RadioButton, "即时");
     h.type_text("。");
     assert_eq!(h.app.tabs.current().document.source, "第二稿。");
     assert!(h.app.tabs.pages.iter().all(|tab| tab.document.dirty()));
@@ -245,7 +245,6 @@ fn live_commit_and_save_in_one_frame_write_the_new_text_once() {
     fs::write(&path, "# 夜色\r\n\r\n正文🌙").unwrap();
     let mut h = Harness::new(Fenlune::start(Some(path.clone())));
     h.key(Key::End);
-    h.click(Role::RadioButton, "即时");
     commit_with_shortcut(&mut h, Shortcut::command('s'));
     assert_eq!(
         fs::read_to_string(&path).unwrap(),
@@ -260,7 +259,6 @@ fn live_commit_and_save_in_one_frame_write_the_new_text_once() {
 #[test]
 fn live_commit_and_close_in_one_frame_keep_the_draft_until_confirmed() {
     let mut h = Harness::new(Fenlune::default());
-    h.click(Role::RadioButton, "即时");
     let id = h.app.tabs.current().id;
     commit_with_shortcut(&mut h, Shortcut::command('w'));
     h.settle();
@@ -276,7 +274,6 @@ fn live_commit_and_switch_in_one_frame_keep_history_in_the_original_tab() {
     let mut h = Harness::new(Fenlune::default());
     h.type_text("另一篇");
     h.shortcut(Shortcut::command('n'));
-    h.click(Role::RadioButton, "即时");
     commit_with_shortcut(&mut h, Shortcut::command(Key::Tab));
     assert_eq!(h.app.tabs.current().document.source, "另一篇");
     h.shortcut(Shortcut::command(Key::Tab));
@@ -289,7 +286,6 @@ fn live_commit_and_switch_in_one_frame_keep_history_in_the_original_tab() {
 #[test]
 fn live_commit_and_read_in_one_frame_render_the_new_text() {
     let mut h = Harness::new(Fenlune::default());
-    h.click(Role::RadioButton, "即时");
     commit_with_shortcut(&mut h, Shortcut::command('e'));
     assert_eq!(h.app.tabs.current().editor.view, View::Read);
     assert_eq!(h.app.tabs.current().document.source, "月光");
@@ -301,7 +297,6 @@ fn live_commit_and_mouse_press_in_one_frame_keep_text_in_the_original_tab() {
     let mut h = Harness::new(Fenlune::default());
     h.type_text("另一篇");
     h.shortcut(Shortcut::command('n'));
-    h.click(Role::RadioButton, "即时");
     let id = h.app.tabs.current().id;
     h.compose("yueguang");
     h.ctx.input.preedit.clear();
@@ -314,8 +309,7 @@ fn live_commit_and_mouse_press_in_one_frame_keep_text_in_the_original_tab() {
 #[test]
 fn live_commit_and_read_button_in_one_frame_render_the_new_text() {
     let mut h = Harness::new(Fenlune::default());
-    h.click(Role::RadioButton, "即时");
-    let target = h.get(Role::RadioButton, "阅读").center();
+    let target = h.get(Role::Button, "阅读视图").center();
     h.ctx.input.text.push_str("月光");
     h.ctx.input.pointer = Some(target);
     h.ctx.input.pressed = true;
@@ -330,7 +324,6 @@ fn live_commit_and_read_button_in_one_frame_render_the_new_text() {
 #[test]
 fn live_commit_and_save_as_in_one_frame_keep_text_after_cancelling() {
     let mut h = Harness::new(Fenlune::default());
-    h.click(Role::RadioButton, "即时");
     commit_with_shortcut(&mut h, Shortcut::command('s').shift());
     assert!(matches!(h.app.flow, Flow::Picking(_)));
     choose_path(&mut h, vec![]);
@@ -344,7 +337,6 @@ fn live_commit_and_save_as_in_one_frame_keep_text_after_cancelling() {
 #[test]
 fn window_close_checks_the_text_still_waiting_for_the_next_redraw() {
     let mut h = Harness::new(Fenlune::default());
-    h.click(Role::RadioButton, "即时");
     h.ctx.input.text.push_str("月光");
     assert!(!h.app.close_requested(Window::MAIN));
     h.settle();
@@ -372,7 +364,6 @@ fn live_save_waits_for_text_after_a_line_break() {
     fs::write(&path, "前文").unwrap();
     let mut h = Harness::new(Fenlune::start(Some(path.clone())));
     h.key(Key::End);
-    h.click(Role::RadioButton, "即时");
     h.ctx.input.push_key(Key::Enter);
     h.ctx.input.text.push_str("月光");
     h.shortcut(Shortcut::command('s'));
@@ -390,7 +381,7 @@ fn f11_keeps_the_document_controls_visible_and_the_editor_active() {
     h.settle();
     h.get(Role::Button, "所有文稿");
     h.get(Role::Tab, "大纲");
-    h.get(Role::RadioButton, "源码");
+    h.get(Role::Button, "阅读视图");
     h.get(Role::Label, "未保存");
     h.type_text("。");
     assert_eq!(h.app.tabs.current().document.source, "正文。");

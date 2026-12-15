@@ -163,7 +163,7 @@ impl Tabs {
         self.activate(self.serial);
     }
 
-    fn owner(&self, path: &Path) -> Option<u64> {
+    pub(crate) fn owner(&self, path: &Path) -> Option<u64> {
         if let Some(tab) = self
             .pages
             .iter()

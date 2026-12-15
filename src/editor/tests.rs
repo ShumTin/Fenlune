@@ -5,6 +5,7 @@ use cpui_test::{Harness, Role};
 use tempfile::tempdir;
 
 use crate::app::Fenlune;
+use crate::tests::select_view;
 
 use super::View;
 use super::format::Mark;
@@ -12,6 +13,7 @@ use super::format::Mark;
 #[test]
 fn source_toolbar_and_keyboard_share_history_and_backward_selection() {
     let mut h = Harness::new(Fenlune::default());
+    select_view(&mut h, "源码视图");
     h.resize(960, 680);
     h.type_text("潮汐 🌙");
     h.shortcut(Shortcut::new(Key::Left).shift());
@@ -38,7 +40,6 @@ fn heading_menu_changes_the_active_live_paragraph_without_losing_focus() {
     let mut h = Harness::new(Fenlune::default());
     h.resize(960, 680);
     h.type_text("开头\n\n# 标题");
-    h.click(Role::RadioButton, "即时");
     h.click(Role::Button, "标题");
     h.click(Role::MenuItem, "二级标题");
     assert_eq!(h.app.tabs.current().editor.view, View::Live);
@@ -55,16 +56,17 @@ fn heading_menu_changes_the_active_live_paragraph_without_losing_focus() {
 #[test]
 fn narrow_menu_keeps_inline_insertion_and_view_controls_available() {
     let mut h = Harness::new(Fenlune::default());
+    select_view(&mut h, "源码视图");
     h.resize(440, 300);
     h.type_text("脚本 ");
     h.click(Role::Button, "更多格式");
     h.click(Role::MenuItem, "行内代码");
     h.type_text("cmd");
     assert_eq!(h.app.tabs.current().document.source, "脚本 `cmd`");
-    h.click(Role::RadioButton, "阅读");
+    h.click(Role::Button, "阅读视图");
     h.key(Key::Undo);
     assert_eq!(h.app.tabs.current().document.source, "脚本 `cmd`");
-    h.click(Role::RadioButton, "源码");
+    select_view(&mut h, "源码视图");
     h.click(Role::Button, "撤销");
     assert_eq!(h.app.tabs.current().document.source, "脚本 ``");
 }
@@ -104,6 +106,7 @@ fn saving_mid_sentence_keeps_the_saved_revision_reachable_by_undo() {
 #[test]
 fn switching_long_documents_preserves_the_source_caret_and_the_reading_viewport() {
     let mut h = Harness::new(Fenlune::default());
+    select_view(&mut h, "源码视图");
     h.resize(960, 680);
     let paragraphs = (0..240)
         .map(|i| format!("第 {i} 段 月光🌙\n\n"))
@@ -119,7 +122,7 @@ fn switching_long_documents_preserves_the_source_caret_and_the_reading_viewport(
     let source_y = h.output().ime_area.unwrap().y;
     h.shortcut(Shortcut::command('n'));
     h.type_text(&paragraphs);
-    h.click(Role::RadioButton, "阅读");
+    h.click(Role::Button, "阅读视图");
     h.scroll_at((480., 320.), 0., -1200.);
     h.settle();
     let (row, offset) = h.app.tabs.current().editor.page_scroll.unwrap();
@@ -157,7 +160,7 @@ fn jumping_from_the_outline_reveals_and_selects_the_matching_utf8_position() {
             .source
             .starts_with("# 第 0 章✨\n")
     );
-    h.click(Role::RadioButton, "阅读");
+    h.click(Role::Button, "阅读视图");
     let last = h
         .app
         .tabs
@@ -170,7 +173,7 @@ fn jumping_from_the_outline_reveals_and_selects_the_matching_utf8_position() {
     h.settle();
     let title = h.get(Role::Label, "第 119 章").rect();
     assert!(title.y > 80. && title.y + title.h < 580., "{title:?}");
-    h.click(Role::RadioButton, "即时");
+    select_view(&mut h, "阅读视图");
     h.app.tabs.current_mut().editor.jump(0);
     h.settle();
     h.type_text("A");
@@ -200,6 +203,7 @@ fn jumping_from_the_outline_reveals_and_selects_the_matching_utf8_position() {
 #[test]
 fn document_ends_reveal_the_caret_and_shift_keeps_the_original_anchor() {
     let mut h = Harness::new(Fenlune::default());
+    select_view(&mut h, "源码视图");
     let text = format!("月光🌙\n\n{}末尾", "段落\n\n".repeat(120));
     h.type_text(&text);
     h.shortcut(Shortcut::command(Key::Home));
@@ -232,7 +236,6 @@ fn live_document_navigation_reveals_the_last_editable_block_and_selects_across_b
     h.type_text(&source);
     h.app.tabs.current_mut().editor.jump(0);
     h.settle();
-    h.click(Role::RadioButton, "即时");
     h.shortcut(Shortcut::command(Key::End));
     h.settle();
     let caret = h.output().ime_area.expect("即时视图应能看见文末光标");
@@ -250,6 +253,7 @@ fn live_document_navigation_reveals_the_last_editable_block_and_selects_across_b
 #[test]
 fn composing_or_unfocused_editor_does_not_navigate_to_the_document_end() {
     let mut h = Harness::new(Fenlune::default());
+    select_view(&mut h, "源码视图");
     h.type_text("上行\n\n下行");
     h.app.tabs.current_mut().editor.jump("上".len());
     h.settle();
@@ -257,7 +261,7 @@ fn composing_or_unfocused_editor_does_not_navigate_to_the_document_end() {
     h.shortcut(Shortcut::command(Key::End));
     h.type_text("月");
     assert_eq!(h.app.tabs.current().document.source, "上月行\n\n下行");
-    h.click(Role::RadioButton, "即时");
+    select_view(&mut h, "源码视图");
     h.compose("guang");
     h.shortcut(Shortcut::command(Key::Home).shift());
     h.type_text("光");
@@ -277,7 +281,6 @@ fn short_drag_released_in_the_next_paragraph_padding_selects_only_that_paragraph
     h.type_text(source);
     h.app.tabs.current_mut().editor.jump(0);
     h.settle();
-    h.click(Role::RadioButton, "即时");
     let field = h.get(Role::MultilineTextInput, "当前段落").rect();
     let target = h.get(Role::Label, "相邻段🌙").rect();
     h.press_at((field.x + 1., field.bottom() - 1.));
@@ -297,11 +300,10 @@ fn live_end_of_a_wrapped_paragraph_is_visible_in_a_short_window() {
     let source = format!("开头\n\n{}结尾", "这一段需要多次换行。".repeat(100));
     h.type_text(&source);
     h.shortcut(Shortcut::command(Key::Home));
-    h.click(Role::RadioButton, "即时");
     h.shortcut(Shortcut::command(Key::End));
     h.settle();
     let caret = h.output().ime_area.expect("窄窗文末仍能输入");
-    let top = h.get(Role::RadioButton, "即时").rect().bottom();
+    let top = h.get(Role::Button, "阅读视图").rect().bottom();
     let bottom = h.get(Role::Label, "未保存").rect().y;
     assert!(caret.y > top && caret.bottom() <= bottom, "{caret:?}");
     h.type_text("🌙");
@@ -319,7 +321,6 @@ fn cancelled_drag_and_a_single_frame_click_do_not_extend_the_selection() {
     let mut h = Harness::new(Fenlune::default());
     let source = "第一段\n\n末段";
     h.type_text(source);
-    h.click(Role::RadioButton, "即时");
     let field = h.get(Role::MultilineTextInput, "当前段落").rect();
     let target = h.get(Role::Label, "第一段").center();
     h.press_at((field.x + 1., field.y + 1.));
