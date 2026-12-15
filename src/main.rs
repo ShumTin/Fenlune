@@ -8,7 +8,9 @@ use crate::app::Fenlune;
 
 mod app;
 mod document;
+mod editor;
 mod file;
+mod reader;
 mod workflow;
 
 #[cfg(test)]

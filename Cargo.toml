@@ -1,10 +1,11 @@
 [package]
 name = "fenlune"
-version = "0.1.0-alpha.2"
+version = "0.1.0-rc.1"
 edition = "2024"
 
 [dependencies]
 cpui = "0.3.0"
+pulldown-cmark = { version = "0.13.6", default-features = false }
 tempfile = "3.27.0"
 
 [dev-dependencies]

@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use cpui::{App, IconName, Shortcut, Ui, Window};
 
 use crate::document::Document;
+use crate::editor::{Editor, View};
 use crate::workflow::{self, Command, Flow, Next};
 
 #[derive(Default)]
@@ -10,7 +11,7 @@ pub(crate) struct Fenlune {
     pub(crate) document: Document,
     pub(crate) flow: Flow,
     generation: u64,
-    pub(crate) read_only: bool,
+    pub(crate) editor: Editor,
 }
 
 impl Fenlune {
@@ -31,7 +32,7 @@ impl Fenlune {
 
     pub(crate) fn install(&mut self, document: Document) {
         self.generation += 1;
-        self.read_only = false;
+        self.editor = Editor::default();
         self.document = document;
         if self.document.mixed() {
             self.flow = Flow::Notice("检测到混合换行符。保存更改前将询问是否统一为 LF。".into());
@@ -41,7 +42,10 @@ impl Fenlune {
     fn toolbar(&mut self, ui: &mut Ui<'_>) -> Option<Command> {
         let blocked = !matches!(self.flow, Flow::Idle) || !ui.input().preedit.is_empty();
         if !blocked && ui.shortcut_pressed(Shortcut::command('e')) {
-            self.read_only = !self.read_only;
+            self.editor.view = match self.editor.view {
+                View::Source => View::Read,
+                View::Read => View::Source,
+            };
         }
         let name = self
             .document
@@ -76,11 +80,11 @@ impl Fenlune {
                         .font_semibold()
                         .truncate();
                 });
-                ui.segmented(&mut self.read_only)
+                ui.segmented(&mut self.editor.view)
                     .aria_label("视图")
                     .children(|group| {
-                        group.item(false, "源码").icon(IconName::Edit);
-                        group.item(true, "只读").icon(IconName::Eye);
+                        group.item(View::Source, "源码").icon(IconName::Edit);
+                        group.item(View::Read, "阅读").icon(IconName::Eye);
                     });
                 action.filter(|_| !blocked)
             })
@@ -106,29 +110,11 @@ impl App for Fenlune {
     fn ui(&mut self, ui: &mut Ui<'_>) {
         self.receive_path(ui);
         ui.column().fill().children(|ui| {
-            let was_read_only = self.read_only;
+            let previous = self.editor.view;
             let action = self.toolbar(ui);
             ui.separator();
             ui.key(self.generation, |ui| {
-                ui.column().fill().p(24).children(|ui| {
-                    let editor = ui
-                        .textarea(&mut self.document.source)
-                        .aria_label("Markdown 源码")
-                        .placeholder("开始写作…")
-                        .large()
-                        .unframed()
-                        .h_fill()
-                        .autofocus();
-                    let editor = if self.read_only {
-                        editor.read_only()
-                    } else {
-                        editor
-                    };
-                    let response = editor.response();
-                    if was_read_only && !self.read_only {
-                        ui.focus(&response);
-                    }
-                });
+                self.editor.show(ui, &mut self.document.source, previous);
             });
             if let Some(action) = action {
                 self.command(ui, action);
