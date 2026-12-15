@@ -152,7 +152,7 @@ impl Sidebar {
             .children(|ui| {
                 let composing = !ui.input().preedit.is_empty();
                 let theme = Theme {
-                    foreground: colors.jade,
+                    foreground: colors.accent,
                     control_height: 44.0,
                     spacing: 10.0,
                     ..ui.theme()
@@ -334,7 +334,7 @@ impl Item<'_> {
         let colors = Palette::get(ui);
         let theme = Theme {
             foreground: if self.selected {
-                colors.jade
+                colors.accent
             } else {
                 colors.ink
             },
@@ -414,7 +414,7 @@ impl Item<'_> {
                 .top(13)
                 .size(7, 7)
                 .rounded_full()
-                .bg(colors.gold);
+                .bg(colors.dirty);
         }
         response.clicked() || response.changed() || ui.key_pressed_on(&response, Key::Enter)
     }

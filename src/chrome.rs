@@ -286,10 +286,10 @@ impl TabInfo<'_> {
         let palette = Palette::get(ui);
         ui.row().w_fill().items_center().gap(6).children(|ui| {
             ui.text(self.name).truncate().when(self.id == active, |t| {
-                t.font_semibold().text_color(palette.jade)
+                t.font_semibold().text_color(palette.accent)
             });
             if self.dirty {
-                ui.column().size(6, 6).rounded_full().bg(palette.gold);
+                ui.column().size(6, 6).rounded_full().bg(palette.dirty);
             }
         });
     }

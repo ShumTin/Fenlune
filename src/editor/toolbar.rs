@@ -23,7 +23,7 @@ const MARKS: [(IconName, &str, Mark); 5] = [
 ];
 
 impl Editor {
-    pub fn toolbar(&mut self, ui: &mut Ui<'_>, source: &str) -> bool {
+    pub fn toolbar(&mut self, ui: &mut Ui<'_>, source: &str) {
         let colors = Palette::get(ui);
         let theme = Theme {
             foreground: colors.muted,
@@ -48,11 +48,10 @@ impl Editor {
                         .children(|ui| self.editing_buttons(ui, source, width));
                     ui.spacer();
                     let modes = Theme {
-                        foreground: colors.jade,
+                        foreground: colors.accent,
                         ..theme
                     };
                     ui.with_theme(modes, |ui| self.view_buttons(ui, width));
-                    icon_button(ui, IconName::Expand, "专注模式").clicked()
                 })
         })
     }

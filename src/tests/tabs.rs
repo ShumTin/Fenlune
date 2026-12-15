@@ -382,15 +382,25 @@ fn live_save_waits_for_text_after_a_line_break() {
 }
 
 #[test]
-fn focus_and_narrow_navigation_preserve_the_selection_and_document_history() {
+fn f11_keeps_the_document_controls_visible_and_the_editor_active() {
+    let mut h = Harness::new(Fenlune::default());
+    h.type_text("正文");
+    assert!(h.find(Role::Button, "专注模式").is_none());
+    h.shortcut(Shortcut::new(Key::F11));
+    h.settle();
+    h.get(Role::Button, "所有文稿");
+    h.get(Role::Tab, "大纲");
+    h.get(Role::RadioButton, "源码");
+    h.get(Role::Label, "未保存");
+    h.type_text("。");
+    assert_eq!(h.app.tabs.current().document.source, "正文。");
+}
+
+#[test]
+fn narrow_navigation_preserves_the_selection_and_document_history() {
     let mut h = Harness::new(Fenlune::default());
     h.type_text("甲\n🌙乙");
     h.shortcut(Shortcut::new(Key::Left).shift());
-    h.click(Role::Button, "专注模式");
-    h.settle();
-    assert!(h.find(Role::Button, "所有文稿").is_none());
-    assert!(h.find(Role::RadioButton, "源码").is_none());
-    h.key(Key::Escape);
     h.resize(440, 300);
     h.click(Role::Button, "切换侧栏");
     h.settle();

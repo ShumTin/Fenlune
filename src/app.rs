@@ -37,7 +37,6 @@ pub(crate) struct Fenlune {
     pub(crate) sidebar: Sidebar,
     collapsed: bool,
     floating: bool,
-    focus: bool,
     composing: bool,
     pending: Option<DocumentAction>,
     font_size: i32,
@@ -51,7 +50,6 @@ impl Default for Fenlune {
             sidebar: Sidebar::default(),
             collapsed: false,
             floating: false,
-            focus: false,
             composing: false,
             pending: None,
             font_size: 16,
@@ -69,7 +67,6 @@ impl Fenlune {
     }
 
     pub(crate) fn show_files(&mut self, ui: &Ui<'_>) {
-        self.focus = false;
         self.collapsed = false;
         self.floating = ui.window_size().0 < NARROW;
     }
@@ -79,7 +76,7 @@ impl Fenlune {
     }
 
     fn docked(&self, ui: &Ui<'_>) -> bool {
-        !self.focus && !self.collapsed && ui.window_size().0 >= NARROW
+        !self.collapsed && ui.window_size().0 >= NARROW
     }
 
     fn navigation(&mut self, ui: &mut Ui<'_>, action: TitleAction) {
@@ -209,7 +206,7 @@ impl Fenlune {
                 let tab = self.tabs.current();
                 if tab.document.dirty() {
                     ui.row().gap(6).items_center().children(|ui| {
-                        ui.column().w(7).h(7).rounded_full().bg(colors.gold);
+                        ui.column().w(7).h(7).rounded_full().bg(colors.dirty);
                         ui.text("未保存");
                     });
                 } else if tab.document.path.is_none() {
@@ -230,20 +227,17 @@ impl Fenlune {
 
     fn writing_area(&mut self, ui: &mut Ui<'_>, previous: View) {
         let blocked = self.blocked();
-        let mut enter_focus = false;
-        if !self.focus {
-            let line = Palette::get(ui).line;
-            ui.column().w_fill().h(44).disabled(blocked).children(|ui| {
-                let tab = self.tabs.current_mut();
-                enter_focus = tab.editor.toolbar(ui, &tab.document.source);
-                if tab.editor.view != previous && editing(ui) {
-                    self.pending = Some(DocumentAction::View(tab.editor.view));
-                    tab.editor.view = previous;
-                }
-            });
-            ui.row().w_fill().h(1).bg(line);
-        }
-        // 显式固定编辑器的祖先键，导航栏的显隐和文稿排序都不能改变输入框身份。
+        let line = Palette::get(ui).line;
+        ui.column().w_fill().h(44).disabled(blocked).children(|ui| {
+            let tab = self.tabs.current_mut();
+            tab.editor.toolbar(ui, &tab.document.source);
+            if tab.editor.view != previous && editing(ui) {
+                self.pending = Some(DocumentAction::View(tab.editor.view));
+                tab.editor.view = previous;
+            }
+        });
+        ui.row().w_fill().h(1).bg(line);
+        // 侧栏显隐和文稿排序都不能改变输入框身份。
         ui.key("pages", |ui| {
             ui.stack().fill().overflow_hidden().children(|ui| {
                 let active = self.tabs.current().id;
@@ -263,33 +257,7 @@ impl Fenlune {
                 });
             });
         });
-        if self.focus {
-            ui.row()
-                .absolute()
-                .top(4)
-                .right(8)
-                .disabled(blocked)
-                .children(|ui| {
-                    if ui
-                        .button("退出专注")
-                        .icon(IconName::Shrink)
-                        .icon_only()
-                        .ghost()
-                        .tooltip("退出专注  Esc")
-                        .clicked()
-                    {
-                        self.focus = false;
-                        self.tabs.current_mut().editor.activate();
-                    }
-                });
-        } else {
-            self.status(ui);
-        }
-        if enter_focus && !blocked {
-            self.focus = true;
-            self.tabs.current_mut().editor.activate();
-            ui.request_repaint();
-        }
+        self.status(ui);
     }
 
     fn keyboard(&mut self, ui: &mut Ui<'_>) -> Option<DocumentAction> {
@@ -299,12 +267,7 @@ impl Fenlune {
         } else if ui.shortcut_pressed(Shortcut::command(Key::Tab).shift()) {
             ui.take_key(Key::Tab);
             return Some(DocumentAction::Cycle(-1));
-        } else if ui.key_pressed(Key::F11) || ui.shortcut_pressed(Shortcut::new(Key::F11)) {
-            self.focus = !self.focus;
-            self.floating = false;
-            self.tabs.current_mut().editor.activate();
-        } else if ui.key_pressed(Key::Escape) && (self.focus || self.floating) {
-            self.focus = false;
+        } else if ui.key_pressed(Key::Escape) && self.floating {
             self.floating = false;
             self.tabs.current_mut().editor.activate();
         } else {
@@ -354,25 +317,22 @@ impl Fenlune {
     fn workspace(&mut self, ui: &mut Ui<'_>) {
         let blocked = self.blocked();
         let narrow = ui.window_size().0 < NARROW;
-        self.floating &= narrow && !self.focus;
+        self.floating &= narrow;
         let docked = self.docked(ui);
         let previous = self.tabs.current().editor.view;
         // 即时段落在本轮提交文字，CPUI 在同帧下一轮才把修改写进全文。
         // 先让输入控件接收文字，避免切换、保存或关闭读到旧内容。
         let committing = editing(ui);
         self.prepare_view(ui);
-        let mut title = None;
         let mut side = None;
-        if !self.focus {
-            let tabs = self.tabs.pages.iter().map(Tab::info).collect::<Vec<_>>();
-            let width = if docked { SIDEBAR } else { 0. };
-            title = ui
-                .column()
-                .w_fill()
-                .h(41)
-                .disabled(blocked)
-                .children(|ui| chrome::title_bar(ui, &tabs, self.tabs.current().id, width));
-        }
+        let tabs = self.tabs.pages.iter().map(Tab::info).collect::<Vec<_>>();
+        let width = if docked { SIDEBAR } else { 0. };
+        let title = ui
+            .column()
+            .w_fill()
+            .h(41)
+            .disabled(blocked)
+            .children(|ui| chrome::title_bar(ui, &tabs, self.tabs.current().id, width));
         ui.key("workspace", |ui| {
             ui.stack().fill().children(|ui| {
                 ui.row().fill().children(|ui| {
