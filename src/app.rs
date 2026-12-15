@@ -12,6 +12,25 @@ use crate::workflow::{self, Command, Flow};
 const SIDEBAR: f32 = 210.0;
 const NARROW: f32 = 700.0;
 
+enum DocumentAction {
+    View(View),
+    Quit,
+    Cycle(isize),
+    Title(TitleAction),
+    Sidebar(SideAction),
+}
+
+fn editing(ui: &Ui<'_>) -> bool {
+    let input = ui.input();
+    !input.text.is_empty()
+        || input.keys.iter().any(|k| {
+            matches!(
+                k,
+                Key::Enter | Key::Cut | Key::Backspace | Key::Delete | Key::Undo | Key::Redo
+            )
+        })
+}
+
 pub(crate) struct Fenlune {
     pub(crate) tabs: Tabs,
     pub(crate) flow: Flow,
@@ -20,6 +39,7 @@ pub(crate) struct Fenlune {
     floating: bool,
     focus: bool,
     composing: bool,
+    pending: Option<DocumentAction>,
     font_size: i32,
 }
 
@@ -33,6 +53,7 @@ impl Default for Fenlune {
             floating: false,
             focus: false,
             composing: false,
+            pending: None,
             font_size: 16,
         }
     }
@@ -207,21 +228,18 @@ impl Fenlune {
             });
     }
 
-    fn writing_area(&mut self, ui: &mut Ui<'_>) {
+    fn writing_area(&mut self, ui: &mut Ui<'_>, previous: View) {
         let blocked = self.blocked();
-        let previous = self.tabs.current().editor.view;
-        if !blocked && ui.shortcut_pressed(Shortcut::command('e')) {
-            self.tabs.current_mut().editor.view = match previous {
-                View::Source | View::Live => View::Read,
-                View::Read => View::Source,
-            };
-        }
         let mut enter_focus = false;
         if !self.focus {
             let line = Palette::get(ui).line;
             ui.column().w_fill().h(44).disabled(blocked).children(|ui| {
                 let tab = self.tabs.current_mut();
                 enter_focus = tab.editor.toolbar(ui, &tab.document.source);
+                if tab.editor.view != previous && editing(ui) {
+                    self.pending = Some(DocumentAction::View(tab.editor.view));
+                    tab.editor.view = previous;
+                }
             });
             ui.row().w_fill().h(1).bg(line);
         }
@@ -274,13 +292,13 @@ impl Fenlune {
         }
     }
 
-    fn keyboard(&mut self, ui: &mut Ui<'_>) {
+    fn keyboard(&mut self, ui: &mut Ui<'_>) -> Option<DocumentAction> {
         if ui.shortcut_pressed(Shortcut::command(Key::Tab)) {
             ui.take_key(Key::Tab);
-            self.tabs.cycle(1);
+            return Some(DocumentAction::Cycle(1));
         } else if ui.shortcut_pressed(Shortcut::command(Key::Tab).shift()) {
             ui.take_key(Key::Tab);
-            self.tabs.cycle(-1);
+            return Some(DocumentAction::Cycle(-1));
         } else if ui.key_pressed(Key::F11) || ui.shortcut_pressed(Shortcut::new(Key::F11)) {
             self.focus = !self.focus;
             self.floating = false;
@@ -289,12 +307,48 @@ impl Fenlune {
             self.focus = false;
             self.floating = false;
             self.tabs.current_mut().editor.activate();
-        } else if let Some(command) = workflow::shortcut(ui) {
-            self.command(ui, command);
         } else {
-            return;
+            return workflow::shortcut(ui).map(|cmd| DocumentAction::Title(TitleAction::File(cmd)));
         }
         ui.request_repaint();
+        None
+    }
+
+    fn prepare_view(&mut self, ui: &mut Ui<'_>) {
+        if self.blocked() {
+            return;
+        }
+        if self.pending.is_none() && ui.shortcut_pressed(Shortcut::command('e')) {
+            self.pending = Some(DocumentAction::View(
+                match self.tabs.current().editor.view {
+                    View::Source | View::Live => View::Read,
+                    View::Read => View::Source,
+                },
+            ));
+        }
+        if !editing(ui)
+            && let Some(action) = self.pending.as_ref()
+        {
+            ui.clear_focus();
+            if let DocumentAction::View(view) = action {
+                self.tabs.current_mut().editor.view = *view;
+            }
+        }
+    }
+
+    fn dispatch(&mut self, ui: &mut Ui<'_>, action: DocumentAction) {
+        match action {
+            // 视图需在布局前切换，其他操作等编辑器写回后再执行。
+            DocumentAction::View(_) => {}
+            DocumentAction::Quit => {
+                if self.confirm_quit() {
+                    ui.close_window();
+                }
+            }
+            DocumentAction::Title(title) => self.navigation(ui, title),
+            DocumentAction::Sidebar(side) => self.sidebar_action(ui, side),
+            DocumentAction::Cycle(step) => self.tabs.cycle(step),
+        }
     }
 
     fn workspace(&mut self, ui: &mut Ui<'_>) {
@@ -302,6 +356,11 @@ impl Fenlune {
         let narrow = ui.window_size().0 < NARROW;
         self.floating &= narrow && !self.focus;
         let docked = self.docked(ui);
+        let previous = self.tabs.current().editor.view;
+        // 即时段落在本轮提交文字，CPUI 在同帧下一轮才把修改写进全文。
+        // 先让输入控件接收文字，避免切换、保存或关闭读到旧内容。
+        let committing = editing(ui);
+        self.prepare_view(ui);
         let mut title = None;
         let mut side = None;
         if !self.focus {
@@ -321,7 +380,9 @@ impl Fenlune {
                         side = self.sidebar_panel(ui);
                     }
                     ui.key("writing", |ui| {
-                        ui.column().fill().children(|ui| self.writing_area(ui));
+                        ui.column()
+                            .fill()
+                            .children(|ui| self.writing_area(ui, previous));
                     });
                 });
                 if self.floating {
@@ -341,16 +402,20 @@ impl Fenlune {
                 }
             });
         });
-        if !blocked {
-            if let Some(action) = title {
-                self.navigation(ui, action);
-                ui.request_repaint();
-            } else if let Some(action) = side {
-                self.sidebar_action(ui, action);
-                ui.request_repaint();
+        if !blocked
+            && let Some(action) = self
+                .pending
+                .take()
+                .or_else(|| title.map(DocumentAction::Title))
+                .or_else(|| side.map(DocumentAction::Sidebar))
+                .or_else(|| self.keyboard(ui))
+        {
+            if committing {
+                self.pending = Some(action);
             } else {
-                self.keyboard(ui);
+                self.dispatch(ui, action);
             }
+            ui.request_repaint();
         }
         let tab = self.tabs.current();
         let mark = if tab.document.dirty() { "● " } else { "" };
@@ -393,6 +458,10 @@ impl App for Fenlune {
     }
 
     fn close_requested(&mut self, _: Window) -> bool {
-        !self.composing && self.confirm_quit()
+        // Windows 可能先发关闭请求再重绘。留到编辑器消费完本轮输入后判断是否需要保存。
+        if !self.blocked() && self.pending.is_none() {
+            self.pending = Some(DocumentAction::Quit);
+        }
+        false
     }
 }

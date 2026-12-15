@@ -171,7 +171,9 @@ fn mixed_endings_need_explicit_confirmation_and_undo_clears_dirty() {
     let saved = fs::read_to_string(path).unwrap();
     assert!(!saved.contains('\r') && saved.contains('丙'));
     assert_eq!(saved, h.app.tabs.current().document.source);
-    assert!(h.app.close_requested(Window::MAIN));
+    assert!(!h.app.close_requested(Window::MAIN));
+    h.frame();
+    assert!(h.output().close_window);
 }
 
 #[test]

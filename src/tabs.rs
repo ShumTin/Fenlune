@@ -164,13 +164,21 @@ impl Tabs {
     }
 
     fn owner(&self, path: &Path) -> Option<u64> {
-        let target = file::resolve(path).ok();
+        if let Some(tab) = self
+            .pages
+            .iter()
+            .find(|tab| tab.document.path.as_deref() == Some(path))
+        {
+            return Some(tab.id);
+        }
+        // 首次打开文件时没有磁盘基线，直接交给文档读取，避免重复解析路径。
+        if self.pages.iter().all(|tab| tab.document.target().is_none()) {
+            return None;
+        }
+        let target = file::resolve(path).ok()?;
         self.pages
             .iter()
-            .find(|tab| {
-                tab.document.path.as_deref() == Some(path)
-                    || target.is_some() && tab.document.target() == target.as_deref()
-            })
+            .find(|tab| tab.document.target() == Some(target.as_path()))
             .map(|tab| tab.id)
     }
 

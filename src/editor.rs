@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use cpui::{Key, Response, Ui};
+use cpui::{Key, Response, Shortcut, Ui};
 
 use crate::reader::Reader;
 
@@ -14,6 +14,8 @@ mod toolbar;
 
 #[cfg(test)]
 mod tests;
+
+const BLOCK_PADDING: f32 = 8.;
 
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum View {
@@ -37,7 +39,7 @@ pub(crate) struct Editor {
     page_scroll: Option<(usize, f32)>,
     active: Option<live::ActiveParagraph>,
     focus_pending: bool,
-    jump_to: Option<usize>,
+    jump_to: Option<Range<usize>>,
     history: History,
     history_action: Option<HistoryAction>,
     snapshot: Option<String>,
@@ -55,8 +57,12 @@ impl Editor {
     }
 
     pub fn jump(&mut self, offset: usize) {
+        self.reveal(offset..offset);
+    }
+
+    fn reveal(&mut self, selection: Range<usize>) {
         self.activate();
-        self.jump_to = Some(offset);
+        self.jump_to = Some(selection);
         self.scroll = None;
         self.page_scroll = None;
     }
@@ -76,6 +82,32 @@ impl Editor {
             View::Source => self.input,
             View::Live => self.active.map(|paragraph| paragraph.input),
             View::Read => None,
+        }
+    }
+
+    fn document_boundary(&mut self, ui: &mut Ui<'_>, len: usize) {
+        let Some(field) = self.editing_field() else {
+            return;
+        };
+        for (key, end) in [(Key::Home, 0), (Key::End, len)] {
+            // 原生输入框只处理行首和行尾，从原始组合键区分整篇跳转。
+            let shortcut = Shortcut::command(key);
+            let extend = ui.input().shortcuts.contains(&shortcut.shift());
+            if !ui.key_pressed_on(&field, key)
+                || !extend && !ui.input().shortcuts.contains(&shortcut)
+            {
+                continue;
+            }
+            ui.take_key(key);
+            if !ui.input().preedit.is_empty() || !ui.input().text.is_empty() {
+                return;
+            }
+            let anchor = if extend {
+                self.selection(ui).start
+            } else {
+                end
+            };
+            self.reveal(anchor..end);
         }
     }
 
@@ -148,19 +180,26 @@ impl Editor {
     }
 
     pub fn show(&mut self, ui: &mut Ui<'_>, source: &mut String, previous: View) -> bool {
-        // 点击禁用的导航控件也会让输入框失焦，组词时保留原来的输入目标。
-        if !ui.input().preedit.is_empty()
-            && let Some(input) = self.editing_field()
+        // 点击导航控件可能早于本帧文字写回，保留组词或刚上屏时的输入目标。
+        if let Some(input) = self.editing_field()
+            && (!ui.input().preedit.is_empty() || !ui.input().text.is_empty() && input.focused())
         {
             ui.focus(&input);
         }
         if previous != self.view {
             self.activate();
         }
+        self.document_boundary(ui, source.len());
         let replayed = self.replay(ui, source);
         let jump = self.jump_to.take();
-        if let (Some(offset), Some(input)) = (jump, self.input) {
-            ui.select_text(&input, offset..offset);
+        if let (Some(selection), Some(input)) = (&jump, self.input) {
+            ui.select_text(&input, selection.clone());
+            // 光标已在端点但视口滚离时，重复跳转也要显示该端点。
+            if selection.end == 0 {
+                ui.set_scroll_offset(&input, 0);
+            } else if selection.end == source.len() {
+                ui.scroll_to_end(&input);
+            }
         }
         let focus = std::mem::take(&mut self.focus_pending);
         if focus && self.view != View::Source {
@@ -178,8 +217,7 @@ impl Editor {
         ui.stack().fill().overflow_hidden().children(|ui| {
             let input = self.source_field(ui, source);
             if self.input.is_none() && !source.is_empty() {
-                let first = jump.unwrap_or(0);
-                ui.select_text(&input, first..first);
+                ui.select_text(&input, jump.clone().unwrap_or(0..0));
             }
             self.input = Some(input);
             if input.changed() {
@@ -205,10 +243,18 @@ impl Editor {
             let Some((list, index)) = self.preview(ui, source, &input) else {
                 return changed;
             };
-            if previous != self.view || jump.is_some() {
+            if jump.as_ref().is_some_and(|range| range.end == source.len()) {
+                ui.scroll_to_end(&list);
+            } else if previous != self.view || jump.is_some() {
                 ui.set_top_row(&list, index, 0);
             } else if forward || changed {
-                ui.scroll_to_row(&list, index);
+                // 高于视口的段落由输入框自行跟随光标，滚动整段会强制回到段首。
+                if self
+                    .active
+                    .is_none_or(|p| p.input.rect().h <= list.rect().h)
+                {
+                    ui.scroll_to_row(&list, index);
+                }
             } else if focus && let Some((row, offset)) = self.page_scroll {
                 ui.set_top_row(&list, row, offset);
             }
@@ -292,8 +338,8 @@ fn page(ui: &mut Ui<'_>, reader: &Reader, mut show: impl FnMut(&mut Ui<'_>, usiz
                     .w_fill()
                     .max_w(688)
                     .px(24)
-                    .pt(if row == 0 { 32 } else { 8 })
-                    .pb(8)
+                    .pt(if row == 0 { 32. } else { BLOCK_PADDING })
+                    .pb(BLOCK_PADDING)
                     .children(|ui| show(ui, row));
             });
         })

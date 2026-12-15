@@ -230,6 +230,157 @@ fn composition_blocks_every_document_switch_and_close() {
     assert_eq!(h.app.tabs.current().document.source, "月光");
 }
 
+fn commit_with_shortcut(h: &mut Harness<Fenlune>, shortcut: Shortcut) {
+    h.compose("yueguang");
+    // Windows 可能在下一次重绘前连续送达上屏文字和快捷键。
+    h.ctx.input.preedit.clear();
+    h.ctx.input.text.push_str("月光");
+    h.shortcut(shortcut);
+}
+
+#[test]
+fn live_commit_and_save_in_one_frame_write_the_new_text_once() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("同时保存.md");
+    fs::write(&path, "# 夜色\r\n\r\n正文🌙").unwrap();
+    let mut h = Harness::new(Fenlune::start(Some(path.clone())));
+    h.key(Key::End);
+    h.click(Role::RadioButton, "即时");
+    commit_with_shortcut(&mut h, Shortcut::command('s'));
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "# 夜色月光\r\n\r\n正文🌙"
+    );
+    assert_eq!(h.app.tabs.current().document.source, "# 夜色月光\n\n正文🌙");
+    assert!(!h.app.tabs.current().document.dirty());
+    h.key(Key::Undo);
+    assert_eq!(h.app.tabs.current().document.source, "# 夜色\n\n正文🌙");
+}
+
+#[test]
+fn live_commit_and_close_in_one_frame_keep_the_draft_until_confirmed() {
+    let mut h = Harness::new(Fenlune::default());
+    h.click(Role::RadioButton, "即时");
+    let id = h.app.tabs.current().id;
+    commit_with_shortcut(&mut h, Shortcut::command('w'));
+    h.settle();
+    assert!(matches!(h.app.flow, Flow::Unsaved(_)));
+    h.click(Role::Button, "取消");
+    h.type_text("🌙");
+    assert_eq!(h.app.tabs.current().id, id);
+    assert_eq!(h.app.tabs.current().document.source, "月光🌙");
+}
+
+#[test]
+fn live_commit_and_switch_in_one_frame_keep_history_in_the_original_tab() {
+    let mut h = Harness::new(Fenlune::default());
+    h.type_text("另一篇");
+    h.shortcut(Shortcut::command('n'));
+    h.click(Role::RadioButton, "即时");
+    commit_with_shortcut(&mut h, Shortcut::command(Key::Tab));
+    assert_eq!(h.app.tabs.current().document.source, "另一篇");
+    h.shortcut(Shortcut::command(Key::Tab));
+    assert_eq!(h.app.tabs.current().document.source, "月光");
+    assert_eq!(h.app.tabs.current().characters, 2);
+    h.key(Key::Undo);
+    assert!(h.app.tabs.current().document.source.is_empty());
+}
+
+#[test]
+fn live_commit_and_read_in_one_frame_render_the_new_text() {
+    let mut h = Harness::new(Fenlune::default());
+    h.click(Role::RadioButton, "即时");
+    commit_with_shortcut(&mut h, Shortcut::command('e'));
+    assert_eq!(h.app.tabs.current().editor.view, View::Read);
+    assert_eq!(h.app.tabs.current().document.source, "月光");
+    h.get(Role::Label, "月光");
+}
+
+#[test]
+fn live_commit_and_mouse_press_in_one_frame_keep_text_in_the_original_tab() {
+    let mut h = Harness::new(Fenlune::default());
+    h.type_text("另一篇");
+    h.shortcut(Shortcut::command('n'));
+    h.click(Role::RadioButton, "即时");
+    let id = h.app.tabs.current().id;
+    h.compose("yueguang");
+    h.ctx.input.preedit.clear();
+    h.ctx.input.text.push_str("月光");
+    h.click(Role::Tab, "未命名");
+    assert_eq!(h.app.tabs.get(id).unwrap().document.source, "月光");
+    assert_eq!(h.app.tabs.pages[0].document.source, "另一篇");
+}
+
+#[test]
+fn live_commit_and_read_button_in_one_frame_render_the_new_text() {
+    let mut h = Harness::new(Fenlune::default());
+    h.click(Role::RadioButton, "即时");
+    let target = h.get(Role::RadioButton, "阅读").center();
+    h.ctx.input.text.push_str("月光");
+    h.ctx.input.pointer = Some(target);
+    h.ctx.input.pressed = true;
+    h.ctx.input.released = true;
+    h.frame();
+    h.settle();
+    assert_eq!(h.app.tabs.current().document.source, "月光");
+    assert_eq!(h.app.tabs.current().editor.view, View::Read);
+    h.get(Role::Label, "月光");
+}
+
+#[test]
+fn live_commit_and_save_as_in_one_frame_keep_text_after_cancelling() {
+    let mut h = Harness::new(Fenlune::default());
+    h.click(Role::RadioButton, "即时");
+    commit_with_shortcut(&mut h, Shortcut::command('s').shift());
+    assert!(matches!(h.app.flow, Flow::Picking(_)));
+    choose_path(&mut h, vec![]);
+    h.settle();
+    assert!(h.app.tabs.current().document.path.is_none());
+    assert!(h.app.tabs.current().document.dirty());
+    h.type_text("🌙");
+    assert_eq!(h.app.tabs.current().document.source, "月光🌙");
+}
+
+#[test]
+fn window_close_checks_the_text_still_waiting_for_the_next_redraw() {
+    let mut h = Harness::new(Fenlune::default());
+    h.click(Role::RadioButton, "即时");
+    h.ctx.input.text.push_str("月光");
+    assert!(!h.app.close_requested(Window::MAIN));
+    h.settle();
+    assert!(!h.output().close_window);
+    assert!(matches!(h.app.flow, Flow::Unsaved(_)));
+    h.click(Role::Button, "取消");
+    assert_eq!(h.app.tabs.current().document.source, "月光");
+}
+
+#[test]
+fn backspace_before_the_read_shortcut_is_applied_to_the_draft() {
+    let mut h = Harness::new(Fenlune::default());
+    h.type_text("月光");
+    h.ctx.input.push_key(Key::Backspace);
+    h.shortcut(Shortcut::command('e'));
+    h.settle();
+    assert_eq!(h.app.tabs.current().document.source, "月");
+    h.get(Role::Label, "月");
+}
+
+#[test]
+fn live_save_waits_for_text_after_a_line_break() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("换行.md");
+    fs::write(&path, "前文").unwrap();
+    let mut h = Harness::new(Fenlune::start(Some(path.clone())));
+    h.key(Key::End);
+    h.click(Role::RadioButton, "即时");
+    h.ctx.input.push_key(Key::Enter);
+    h.ctx.input.text.push_str("月光");
+    h.shortcut(Shortcut::command('s'));
+    h.settle();
+    assert_eq!(h.app.tabs.current().document.source, "前文\n月光");
+    assert_eq!(fs::read_to_string(path).unwrap(), "前文\n月光");
+}
+
 #[test]
 fn focus_and_narrow_navigation_preserve_the_selection_and_document_history() {
     let mut h = Harness::new(Fenlune::default());

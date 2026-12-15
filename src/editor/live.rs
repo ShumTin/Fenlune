@@ -4,6 +4,7 @@ use cpui::{Key, Response, TextSelection, Ui};
 
 use crate::reader::{Block, Reader};
 
+use super::BLOCK_PADDING;
 use super::history::replacement;
 
 #[derive(Clone, Copy)]
@@ -100,15 +101,16 @@ impl<'a> Paragraph<'a> {
             if area.clicked() {
                 clicked = Some(block);
             }
-            if ui
-                .pointer()
-                .is_some_and(|(x, y)| area.rect().contains(x, y))
-            {
+            // 拖到相邻段落的上下留白也算进入该段，单击仍只命中正文。
+            let mut target = area.rect();
+            target.y -= BLOCK_PADDING;
+            target.h += 2. * BLOCK_PADDING;
+            if ui.pointer().is_some_and(|(x, y)| target.contains(x, y)) {
                 under_pointer = Some(block);
             }
         });
         let mut selection = None;
-        if ui.input().preedit.is_empty() {
+        if ui.input().preedit.is_empty() && !ui.input().cancel {
             let destination = if released { under_pointer } else { clicked };
             if let Some(block) = destination {
                 let start = block.range.start;
