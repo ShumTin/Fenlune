@@ -1,0 +1,16 @@
+# 本地开发文档与工作记录
+/docs/
+AGENTS.md
+PLAN.md
+TODO.md
+.codex/
+
+# Rust 构建产物
+/target/
+
+# 本地配置与密钥
+.env
+.env.*
+!.env.example
+.idea/
+.vscode/
