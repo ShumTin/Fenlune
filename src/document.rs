@@ -52,6 +52,14 @@ impl Document {
         self.format.ending == file::Ending::Mixed
     }
 
+    pub fn rename(&mut self, path: PathBuf) -> Result<(), FileError> {
+        let from = self.path.as_ref().ok_or(FileError::Conflict)?;
+        let disk = self.disk.as_mut().ok_or(FileError::Conflict)?;
+        disk.rename(from, &path)?;
+        self.path = Some(path);
+        Ok(())
+    }
+
     // 混合换行由界面在调用前确认，成功保存后才更新文档基线。
     pub fn save(&mut self, path: &Path) -> Result<(), FileError> {
         let path = absolute(path)?;

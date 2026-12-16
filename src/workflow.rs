@@ -287,13 +287,10 @@ impl Fenlune {
         let mut picker = match request {
             Picker::Open => FileDialog::open_file().title("打开文档"),
             Picker::Folder => FileDialog::open_folder().title("打开文件夹"),
-            Picker::ExportPdf(_) => {
-                let stem = Path::new(tab.name()).file_stem().unwrap_or_default();
-                FileDialog::save_file()
-                    .title("导出为 PDF")
-                    .file_name(format!("{}.pdf", stem.to_string_lossy()))
-                    .filter("PDF", &["pdf"])
-            }
+            Picker::ExportPdf(_) => FileDialog::save_file()
+                .title("导出为 PDF")
+                .file_name(format!("{}.pdf", tab.title()))
+                .filter("PDF", &["pdf"]),
             Picker::Save(_) => {
                 let name = if tab.document.path.is_none() {
                     format!("{}.md", tab.name())
@@ -443,7 +440,11 @@ impl Fenlune {
                 };
                 (
                     title,
-                    format!("{}\n\n不保存将丢失以上文稿的更改。", names.join("\n")),
+                    format!(
+                        "{}\n\n不保存将丢失以上 {} 个文档的更改。",
+                        names.join("\n"),
+                        names.len()
+                    ),
                     confirm,
                 )
             }
@@ -478,16 +479,16 @@ impl Fenlune {
                     ui.text(&message);
                 });
                 ui.row().w_fill().gap(8).children(|ui| {
-                    if matches!(self.flow, Flow::Unsaved(_))
-                        && ui.button("不保存").ghost().clicked()
-                    {
-                        return Some(Choice::Discard);
-                    }
                     ui.spacer();
                     if !matches!(self.flow, Flow::Notice(_))
                         && ui.button("取消").outline().clicked()
                     {
                         return Some(Choice::Cancel);
+                    }
+                    if matches!(self.flow, Flow::Unsaved(_))
+                        && ui.button("不保存").outline().clicked()
+                    {
+                        return Some(Choice::Discard);
                     }
                     ui.button(confirm)
                         .primary()

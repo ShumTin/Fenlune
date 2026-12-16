@@ -15,6 +15,7 @@ mod history;
 mod inline;
 mod live;
 mod search;
+pub(crate) mod title;
 mod toolbar;
 
 #[cfg(test)]
@@ -284,9 +285,17 @@ impl Editor {
         self.reader = None;
     }
 
-    pub fn show(&mut self, ui: &mut Ui<'_>, source: &mut String, previous: View) -> bool {
+    pub fn show(
+        &mut self,
+        ui: &mut Ui<'_>,
+        source: &mut String,
+        previous: View,
+        title: &mut title::FileTitle,
+    ) -> bool {
+        let naming = title.state == title::TitleState::Blur;
         // 点击导航控件可能早于本帧文字写回，保留组词或刚上屏时的输入目标。
-        if !self.search.focused
+        if !naming
+            && !self.search.focused
             && let Some(input) = self.editing_field()
             && (!ui.input().preedit.is_empty() || !ui.input().text.is_empty() && input.focused())
         {
@@ -297,7 +306,7 @@ impl Editor {
         }
         self.edit_key(ui, source);
         self.document_boundary(ui, source.len());
-        let replayed = self.replay(ui, source);
+        let replayed = !naming && self.replay(ui, source);
         let jump = self.jump_to.take();
         if let (Some(selection), Some(input)) = (&jump, self.input) {
             ui.select_text(&input, selection.clone());
@@ -323,7 +332,7 @@ impl Editor {
         self.snapshot.get_or_insert_with(|| source.clone());
         // 分栏时源码与阅读列表平分空间，其他视图仍复用相同的全文输入框。
         ui.row().fill().overflow_hidden().children(|ui| {
-            let input = self.source_field(ui, source);
+            let input = self.source_field(ui, source, title);
             self.history.observe(ui, &input);
             let opening = self.input.is_none() && !source.is_empty();
             if opening {
@@ -364,7 +373,7 @@ impl Editor {
                 return changed;
             }
             let positioning = self.active.is_some_and(|p| p.positioning);
-            let Some((list, index)) = self.preview(ui, source, &input) else {
+            let Some((list, index)) = self.preview(ui, source, &input, title) else {
                 return changed;
             };
             let moved = (self.view == View::Split || input.focused() || self.search.focused)
@@ -422,12 +431,18 @@ impl Editor {
         ui: &mut Ui<'_>,
         source: &str,
         input: &Response,
+        title: &mut title::FileTitle,
     ) -> Option<(Response, usize)> {
         let selection = ui.text_selection(input)?;
         let reader = self.reader.get_or_insert_with(|| Reader::parse(source));
         if matches!(self.view, View::Read | View::Split) {
             let index = reader.block_at(selection.caret);
-            let list = page(ui, reader, |ui, row| reader.blocks[row].show(ui));
+            let list = page(ui, reader, |ui, row| {
+                if row == 0 && self.view == View::Read {
+                    title.show(ui);
+                }
+                reader.blocks[row].show(ui)
+            });
             return Some((list, index));
         }
         let paragraph = Paragraph::from_selection(
@@ -438,7 +453,7 @@ impl Editor {
             &self.search,
         )?;
         let index = paragraph.index;
-        let result = paragraph.show(ui, input, self.active, &mut self.drag);
+        let result = paragraph.show(ui, input, self.active, &mut self.drag, title);
         if let Some(active) = result.active {
             self.history.observe(ui, &active.input);
         }
@@ -459,7 +474,12 @@ impl Editor {
         Some((result.list, index))
     }
 
-    fn source_field(&mut self, ui: &mut Ui<'_>, source: &mut String) -> Response {
+    fn source_field(
+        &mut self,
+        ui: &mut Ui<'_>,
+        source: &mut String,
+        title: &mut title::FileTitle,
+    ) -> Response {
         let width = ui.window_size().0;
         let pane = ui.column().fill();
         let pane = if self.view.shows_source() {
@@ -469,6 +489,9 @@ impl Editor {
         };
         let (input, area) = pane.children_with_response(|ui| {
             source_area(ui, |ui| {
+                if self.view.shows_source() {
+                    title.show(ui);
+                }
                 let selection = ui.theme().selection;
                 let field = ui
                     .textarea(source)
@@ -533,7 +556,7 @@ fn source_area<T>(ui: &mut Ui<'_>, build: impl FnOnce(&mut Ui<'_>) -> T) -> T {
         .self_center()
         .max_w(MAX_TEXT_WIDTH + 2. * PAGE_PADDING_X)
         .px(PAGE_PADDING_X)
-        .pt(36)
+        .pt(28)
         .pb(18)
         .children(build)
 }
@@ -547,7 +570,7 @@ fn page(ui: &mut Ui<'_>, reader: &Reader, mut show: impl FnMut(&mut Ui<'_>, usiz
                 .w_fill()
                 .items_center()
                 .px(PAGE_PADDING_X)
-                .pt(if row == 0 { 32. } else { BLOCK_PADDING })
+                .pt(if row == 0 { 28. } else { BLOCK_PADDING })
                 .pb(BLOCK_PADDING)
                 .children(|ui| {
                     ui.column()

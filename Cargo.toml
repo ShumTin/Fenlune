@@ -1,6 +1,6 @@
 [package]
 name = "fenlune"
-version = "0.4.0-alpha.22"
+version = "0.4.0-alpha.23"
 edition = "2024"
 
 [dependencies]
@@ -16,7 +16,7 @@ unicode-segmentation = "1.14.0"
 winc-syntax = { git = "https://github.com/DEEIX-AI/Winc", rev = "d92e169e1ad59ee0512ce444d9adfd29a1ac541d" }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_System_Com", "Win32_UI_Shell_Common"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem", "Win32_System_Com", "Win32_UI_Shell_Common"] }
 
 [dev-dependencies]
 cpui-test = "0.3.0"

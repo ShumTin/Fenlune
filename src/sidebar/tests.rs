@@ -71,6 +71,49 @@ fn folder_contents_appear_only_after_selection_and_subfolders_load_on_demand() {
 }
 
 #[test]
+fn hovered_folders_create_distinct_files_without_toggling_or_overwriting() {
+    let dir = tempdir().unwrap();
+    let root = dir.path().join("笔记");
+    let child = root.join("随记");
+    fs::create_dir_all(&child).unwrap();
+    fs::write(child.join("未命名.md"), "已有文件").unwrap();
+    let mut h = Harness::new(Fenlune::start(None));
+    h.resize(960, 600);
+    h.app.sidebar.add_folder(root.clone()).unwrap();
+    h.settle();
+    let create = "在随记中新建文件";
+    assert!(h.find(Role::Button, create).is_none());
+    h.hover(Role::Link, "随记");
+    h.settle();
+    let button = h.get(Role::Button, create).rect();
+    assert!(button.x > h.get(Role::Link, "随记").center().0);
+    h.click(Role::Button, create);
+    h.settle();
+    let path = child.join("未命名 2.md");
+    assert_eq!(h.app.tabs.current().document.path.as_ref(), Some(&path));
+    assert!(fs::read(&path).unwrap().is_empty());
+    assert_eq!(
+        fs::read_to_string(child.join("未命名.md")).unwrap(),
+        "已有文件"
+    );
+    assert_eq!(h.app.tabs.pages.len(), 1);
+    h.get(Role::Link, "未命名 2.md");
+    h.type_text("新文档");
+    h.shortcut(Shortcut::command('s'));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "新文档");
+    h.hover(Role::Link, "未命名 2.md");
+    h.settle();
+    assert!(h.find(Role::Button, create).is_none());
+    h.hover(Role::Link, "笔记");
+    h.settle();
+    h.click(Role::Button, "在笔记中新建文件");
+    h.settle();
+    assert!(root.join("未命名.md").is_file());
+    assert_eq!(h.app.tabs.pages.len(), 2);
+    h.get(Role::Link, "未命名 2.md");
+}
+
+#[test]
 fn outline_follows_document_and_edits_and_jumps_by_utf8_byte_offset() {
     let first = "# 夜航🌙\n\n正文\n\n## 港口";
     let mut h = Harness::new(Fenlune::with_draft());
@@ -114,31 +157,36 @@ fn composing_prevents_sidebar_navigation() {
 }
 
 #[test]
-fn drafts_enter_the_file_list_only_after_a_successful_save() {
+fn drafts_stay_in_the_file_list_before_during_and_after_first_save() {
     let dir = tempdir().unwrap();
     let mut h = Harness::new(Fenlune::start(None));
     h.resize(960, 600);
+    assert!(h.all(Role::Link).is_empty());
     h.click(Role::Button, "新建文件");
+    h.get(Role::Link, "未命名");
     h.type_text("随手记");
     h.get(Role::Tab, "未命名");
-    assert!(h.find(Role::Link, "未命名").is_none());
+    h.get(Role::Link, "未命名");
     h.shortcut(Shortcut::command('s'));
     choose_path(&mut h, vec![]);
     h.settle();
-    assert!(h.all(Role::Link).is_empty());
+    h.get(Role::Link, "未命名");
     h.shortcut(Shortcut::command('s'));
     choose_path(&mut h, vec![dir.path().join("不存在").join("笔记.md")]);
     h.settle();
     h.click(Role::Button, "知道了");
     h.settle();
-    assert!(h.all(Role::Link).is_empty());
+    h.get(Role::Link, "未命名");
     h.shortcut(Shortcut::command('s'));
     choose_path(&mut h, vec![dir.path().join("笔记.md")]);
     h.settle();
+    assert!(h.find(Role::Link, "未命名").is_none());
+    assert_eq!(h.all(Role::Link).len(), 1);
     h.type_text("。");
     h.shortcut(Shortcut::command('n'));
     h.settle();
-    assert_eq!(h.all(Role::Link).len(), 1);
+    assert_eq!(h.all(Role::Link).len(), 2);
+    h.get(Role::Link, "未命名");
     h.click(Role::Link, "笔记.md");
     assert_eq!(h.app.tabs.current().document.source, "随手记。");
 }

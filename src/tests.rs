@@ -10,6 +10,7 @@ use crate::editor::View;
 use crate::workflow::Flow;
 
 mod tabs;
+mod titles;
 mod views;
 mod welcome;
 

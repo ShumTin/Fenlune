@@ -1,4 +1,6 @@
-use std::path::{Path, absolute};
+use std::fs::File;
+use std::io;
+use std::path::{Path, PathBuf, absolute};
 
 use crate::chrome::TabInfo;
 use crate::document::Document;
@@ -6,6 +8,36 @@ use crate::editor::Editor;
 use crate::file::{self, FileError};
 
 pub(crate) const NEW_TAB: &str = "新标签页";
+const UNTITLED: &str = "未命名";
+
+fn untitled(number: usize) -> String {
+    match number {
+        1 => UNTITLED.into(),
+        _ => format!("{UNTITLED} {number}"),
+    }
+}
+
+fn valid_stem(name: &str) -> bool {
+    if name.is_empty()
+        || name.ends_with('.')
+        || name
+            .chars()
+            .any(|c| c.is_control() || r#"\/:*?"<>|"#.contains(c))
+    {
+        return false;
+    }
+    let base = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .to_ascii_uppercase();
+    !matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        && !matches!(
+            base.as_bytes(),
+            [b'C', b'O', b'M', b'1'..=b'9'] | [b'L', b'P', b'T', b'1'..=b'9']
+        )
+}
 
 pub(crate) struct Tab {
     pub id: u64,
@@ -42,9 +74,18 @@ impl Tab {
             Some(path) => path
                 .file_name()
                 .and_then(|s| s.to_str())
-                .unwrap_or("未命名"),
+                .unwrap_or(UNTITLED),
             None => self.draft.as_deref().unwrap_or(NEW_TAB),
         }
+    }
+
+    pub fn title(&self) -> &str {
+        self.document
+            .path
+            .as_deref()
+            .and_then(Path::file_stem)
+            .and_then(|name| name.to_str())
+            .unwrap_or_else(|| self.name())
     }
 
     pub fn info(&self) -> TabInfo<'_> {
@@ -168,11 +209,11 @@ impl Tabs {
     }
 
     pub fn new_draft(&mut self) {
-        let mut name = String::from("未命名");
         let mut number = 1;
+        let mut name = untitled(number);
         while self.pages.iter().any(|tab| tab.name() == name) {
             number += 1;
-            name = format!("未命名 {number}");
+            name = untitled(number);
         }
         if !self.current().is_start() {
             self.new_tab();
@@ -180,6 +221,74 @@ impl Tabs {
         let tab = self.current_mut();
         tab.draft = Some(name);
         tab.editor.activate();
+    }
+
+    pub fn create_in(&mut self, folder: &Path) -> Result<PathBuf, FileError> {
+        let mut number = 1;
+        loop {
+            let path = folder.join(format!("{}.md", untitled(number)));
+            number += 1;
+            // 即使文件已被移走，也要避开其他标签仍在使用的路径。
+            if self.owner(&path).is_some() {
+                continue;
+            }
+            match File::create_new(&path) {
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(err) => return Err(err.into()),
+                Ok(_) => {
+                    self.open(&path)?;
+                    return Ok(path);
+                }
+            }
+        }
+    }
+
+    pub fn rename_current(&mut self, text: &str) -> Result<(), FileError> {
+        let tab = self.current();
+        let text = text.trim();
+        if tab.is_start() || text == tab.title() {
+            return Ok(());
+        }
+        let extension = match &tab.document.path {
+            Some(path) => path.extension().and_then(|suffix| suffix.to_str()),
+            None => Some("md"),
+        };
+        // 粘贴带原后缀的文件名时，避免再追加一次后缀。
+        let name = match text.rsplit_once('.') {
+            Some((stem, ext))
+                if extension.is_some_and(|suffix| suffix.eq_ignore_ascii_case(ext)) =>
+            {
+                stem.trim_end()
+            }
+            _ => text,
+        };
+        if !valid_stem(name) {
+            return Err(FileError::InvalidName);
+        }
+        if name == tab.title() {
+            return Ok(());
+        }
+        let Some(path) = &tab.document.path else {
+            if self.pages.iter().any(|other| {
+                other.id != tab.id
+                    && other.draft.is_some()
+                    && other.document.path.is_none()
+                    && other.name().eq_ignore_ascii_case(name)
+            }) {
+                return Err(FileError::NameTaken);
+            }
+            self.current_mut().draft = Some(name.to_owned());
+            return Ok(());
+        };
+        let file = match extension {
+            Some(ext) => format!("{name}.{ext}"),
+            None => name.to_owned(),
+        };
+        let to = path.with_file_name(file);
+        if self.owner(&to).is_some_and(|id| id != tab.id) {
+            return Err(FileError::AlreadyOpen);
+        }
+        self.current_mut().document.rename(to)
     }
 
     pub(crate) fn owner(&self, path: &Path) -> Option<u64> {
@@ -209,9 +318,10 @@ impl Tabs {
             return Ok(None);
         }
         let document = Document::open(&path)?;
-        // 读取成功后才替换起始页或唯一的全新草稿。换用新标识，避免沿用旧选区和大纲。
+        // 只复用起始页或从未编辑的默认草稿，保留已经命名的空白文稿。
         let empty_draft = self.pages.len() == 1
             && self.current().revision == 0
+            && self.current().draft.as_deref() == Some(UNTITLED)
             && self.current().document.path.is_none();
         self.serial += 1;
         let tab = Tab::new(self.serial, document);

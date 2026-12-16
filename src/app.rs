@@ -4,6 +4,7 @@ use cpui::{App, Appearance, IconName, Key, Shortcut, Ui, Window};
 
 use crate::chrome::{self, TitleAction};
 use crate::editor::View;
+use crate::editor::title::{FileTitle, TitleState};
 use crate::sidebar::{SideAction, Sidebar};
 use crate::style::Palette;
 use crate::tabs::{Tab, Tabs};
@@ -41,6 +42,7 @@ pub(crate) struct Fenlune {
     floating: bool,
     composing: bool,
     pending: Option<DocumentAction>,
+    title: FileTitle,
     font_size: i32,
 }
 
@@ -54,6 +56,7 @@ impl Default for Fenlune {
             floating: false,
             composing: false,
             pending: None,
+            title: FileTitle::default(),
             font_size: 16,
         }
     }
@@ -105,6 +108,14 @@ impl Fenlune {
         match action {
             SideAction::Activate(id) => self.tabs.activate(id),
             SideAction::Open(path) => self.open(path),
+            SideAction::Create(folder) => match self.tabs.create_in(&folder) {
+                Ok(path) => {
+                    if let Err(err) = self.sidebar.created(&path) {
+                        self.flow = Flow::Notice(format!("文件已创建，无法刷新文件夹。\n{err}"));
+                    }
+                }
+                Err(err) => self.flow = Flow::Notice(format!("无法在该文件夹中新建文件。\n{err}")),
+            },
             SideAction::Jump(offset) => self.tabs.current_mut().editor.jump(offset),
             SideAction::Error(message) => self.flow = Flow::Notice(message),
         }
@@ -251,6 +262,7 @@ impl Fenlune {
 
     fn writing_area(&mut self, ui: &mut Ui<'_>, previous: View) {
         let start = self.tabs.current().is_start();
+        self.title.prepare(self.tabs.current().title());
         if !start {
             self.editor_controls(ui, previous);
         }
@@ -266,7 +278,12 @@ impl Fenlune {
                     for tab in self.tabs.pages.iter_mut().filter(|tab| !tab.is_start()) {
                         ui.key(tab.id, |ui| {
                             if tab.id == active {
-                                if tab.editor.show(ui, &mut tab.document.source, previous) {
+                                if tab.editor.show(
+                                    ui,
+                                    &mut tab.document.source,
+                                    previous,
+                                    &mut self.title,
+                                ) {
                                     tab.edited();
                                 }
                             } else {
@@ -332,6 +349,27 @@ impl Fenlune {
         }
     }
 
+    fn finish_title(&mut self, ui: &mut Ui<'_>) {
+        let state = std::mem::take(&mut self.title.state);
+        if state == TitleState::Idle {
+            return;
+        }
+        if state != TitleState::Blur {
+            ui.clear_focus();
+            self.tabs.current_mut().editor.activate();
+        }
+        ui.request_repaint();
+        if state == TitleState::Cancel || self.title.text == self.tabs.current().title() {
+            return;
+        }
+        let before = self.tabs.current().document.path.clone();
+        if let Err(err) = self.tabs.rename_current(&self.title.text) {
+            self.flow = Flow::Notice(format!("无法修改文件名。\n{err}"));
+        } else if let (Some(from), Some(to)) = (before, &self.tabs.current().document.path) {
+            self.sidebar.renamed(&from, to);
+        }
+    }
+
     fn workspace(&mut self, ui: &mut Ui<'_>) {
         let blocked = self.blocked();
         let narrow = ui.window_size().0 < NARROW;
@@ -380,20 +418,27 @@ impl Fenlune {
                 }
             });
         });
-        if !blocked
-            && let Some(action) = self
+        if !blocked {
+            let action = self
                 .pending
                 .take()
                 .or_else(|| title.map(DocumentAction::Title))
                 .or_else(|| side.map(DocumentAction::Sidebar))
-                .or_else(|| self.keyboard(ui))
-        {
-            if committing {
-                self.pending = Some(action);
-            } else {
-                self.dispatch(ui, action);
+                .or_else(|| self.keyboard(ui));
+            // 先处理旧标签的名称，再切页或用新名称打开保存对话框。
+            if self.title.state != TitleState::Editing || action.is_some() {
+                self.finish_title(ui);
             }
-            ui.request_repaint();
+            if !self.blocked()
+                && let Some(action) = action
+            {
+                if committing {
+                    self.pending = Some(action);
+                } else {
+                    self.dispatch(ui, action);
+                }
+                ui.request_repaint();
+            }
         }
         let tab = self.tabs.current();
         let mark = if tab.document.dirty() { "● " } else { "" };

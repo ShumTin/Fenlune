@@ -1,13 +1,19 @@
 use std::fmt;
 use std::fs;
 use std::io::{self, Write};
+#[cfg(windows)]
+use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use tempfile::NamedTempFile;
+#[cfg(windows)]
+use windows_sys::Win32::Storage::FileSystem::MoveFileW;
 
 #[derive(Debug)]
 pub(crate) enum FileError {
     InvalidUtf8,
     AlreadyOpen,
+    InvalidName,
+    NameTaken,
     Conflict,
     Io(io::Error),
 }
@@ -29,6 +35,8 @@ impl fmt::Display for FileError {
         match self {
             Self::InvalidUtf8 => f.write_str("无法打开此文件，请先将文件转换为 UTF-8 编码。"),
             Self::AlreadyOpen => f.write_str("目标文件已在另一个标签中打开，请选择其他路径。"),
+            Self::InvalidName => f.write_str("请输入有效的文件名，不能包含路径或文件名禁用字符。"),
+            Self::NameTaken => f.write_str("该名称已被使用，请换一个名称。"),
             Self::Conflict => {
                 f.write_str("原文件已被其他程序修改、移动或删除。为避免覆盖，请另存为其他文件。")
             }
@@ -79,6 +87,24 @@ impl Snapshot {
         Ok(Self { target, bytes })
     }
 
+    pub fn rename(&mut self, from: &Path, to: &Path) -> Result<(), FileError> {
+        let target = resolve(from)?;
+        verify(&target, self)?;
+        // 打开的是符号链接时只移动链接本身，保存仍需指向原目标。
+        let linked = fs::symlink_metadata(from)?.is_symlink();
+        let renamed = target.with_file_name(to.file_name().ok_or(FileError::InvalidName)?);
+        match rename_file(from, to) {
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+                return Err(FileError::NameTaken);
+            }
+            result => result?,
+        }
+        if !linked {
+            self.target = renamed;
+        }
+        Ok(())
+    }
+
     pub fn decode(&self) -> Result<(String, Format), FileError> {
         let text = str::from_utf8(&self.bytes).map_err(|_| FileError::InvalidUtf8)?;
         let body = text.strip_prefix('\u{feff}');
@@ -97,6 +123,26 @@ impl Snapshot {
             Ending::Mixed => text.replace("\r\n", "\n").replace('\r', "\n"),
         };
         Ok((source, Format { bom, ending }))
+    }
+}
+
+#[cfg(windows)]
+fn rename_file(from: &Path, to: &Path) -> io::Result<()> {
+    let from: Vec<_> = from.as_os_str().encode_wide().chain([0]).collect();
+    let to: Vec<_> = to.as_os_str().encode_wide().chain([0]).collect();
+    // 两个路径均以零结尾，调用期间保持有效。由系统保证重命名不会替换已有文件。
+    if unsafe { MoveFileW(from.as_ptr(), to.as_ptr()) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn rename_file(from: &Path, to: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(to) {
+        Ok(_) => Err(io::ErrorKind::AlreadyExists.into()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => fs::rename(from, to),
+        Err(err) => Err(err),
     }
 }
 

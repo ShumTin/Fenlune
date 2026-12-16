@@ -8,6 +8,7 @@ use crate::style::{CODE_SCALE, code_line_height};
 
 use super::inline::{self, Projection};
 use super::search::Search;
+use super::title::FileTitle;
 use super::{MAX_TEXT_WIDTH, PAGE_PADDING_X};
 
 mod bullet;
@@ -444,6 +445,7 @@ impl<'a> Paragraph<'a> {
         full: &Response,
         previous: Option<ActiveParagraph>,
         drag: &mut Option<Drag>,
+        title: &mut FileTitle,
     ) -> LivePage {
         let mut active = None;
         let mut target = None;
@@ -499,7 +501,7 @@ impl<'a> Paragraph<'a> {
                     Some(b) => theme.with_font_size(b.live_size(base)),
                     None => theme,
                 };
-                let top = if index == 0 { 36. + pad } else { 0. };
+                let top = if index == 0 { 28. } else { 0. };
                 let bullet = block.and_then(|b| b.bullet);
                 let highlight =
                     (across && selected.start <= row.range.end && selected.end > row.range.start)
@@ -554,7 +556,13 @@ impl<'a> Paragraph<'a> {
                     .items_center()
                     .px(PAGE_PADDING_X)
                     .pt(top)
-                    .children_with_response(|ui| ui.with_theme(style, show));
+                    .children_with_response(|ui| {
+                        if index == 0 {
+                            title.show(ui);
+                            ui.column().h(pad);
+                        }
+                        ui.with_theme(style, show)
+                    });
                 let field = field.map(|Field { input, caret }| {
                     active = Some(ActiveParagraph {
                         start: row.range.start,

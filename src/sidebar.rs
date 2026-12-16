@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf, absolute};
@@ -14,6 +15,7 @@ mod tests;
 pub(crate) enum SideAction {
     Activate(u64),
     Open(PathBuf),
+    Create(PathBuf),
     Jump(usize),
     Error(String),
 }
@@ -32,6 +34,11 @@ enum EntryKind {
     File,
 }
 
+enum ItemAction {
+    Open,
+    Create,
+}
+
 struct Entry {
     path: PathBuf,
     depth: usize,
@@ -39,6 +46,16 @@ struct Entry {
 }
 
 impl Entry {
+    fn sort_key(&self) -> (bool, OsString) {
+        (
+            self.kind == EntryKind::File,
+            self.path
+                .file_name()
+                .unwrap_or_default()
+                .to_ascii_lowercase(),
+        )
+    }
+
     fn children(&self) -> io::Result<Vec<Self>> {
         let mut entries = Vec::new();
         // 只读取用户展开的一层，不沿符号链接递归访问其他目录。
@@ -59,12 +76,7 @@ impl Entry {
                 kind,
             });
         }
-        entries.sort_by_cached_key(|e| {
-            (
-                e.kind == EntryKind::File,
-                e.path.file_name().map(|s| s.to_ascii_lowercase()),
-            )
-        });
+        entries.sort_by_cached_key(Entry::sort_key);
         Ok(entries)
     }
 }
@@ -106,7 +118,7 @@ impl Sidebar {
         Ok(())
     }
 
-    // 只在目录展开或收起后重建索引，避免每帧为每个标签遍历整个文件夹。
+    // 只在目录内容变化时重建索引，避免每帧为每个标签遍历整个文件夹。
     fn index_files(&mut self) {
         self.files_by_path.clear();
         self.files_by_path
@@ -119,6 +131,55 @@ impl Sidebar {
         self.files_by_path
             .binary_search_by(|&i| self.entries[i].path.as_path().cmp(path))
             .is_ok()
+    }
+
+    fn parent_index(&self, path: &Path) -> Option<usize> {
+        let parent = path.parent()?;
+        self.entries.iter().position(|entry| entry.path == parent)
+    }
+
+    pub fn created(&mut self, path: &Path) -> io::Result<()> {
+        let Some(index) = self.parent_index(path) else {
+            return Ok(());
+        };
+        if self.entries[index].kind == EntryKind::Collapsed {
+            self.expand(index)?;
+        } else if !self.contains_file(path) {
+            self.insert_file(index, path);
+        }
+        self.index_files();
+        Ok(())
+    }
+
+    pub fn renamed(&mut self, from: &Path, to: &Path) {
+        if from != to
+            && let Some(index) = self.entries.iter().position(|entry| entry.path == from)
+        {
+            let listed = self.contains_file(to);
+            self.entries.remove(index);
+            if !listed && let Some(parent) = self.parent_index(to) {
+                self.insert_file(parent, to);
+            }
+            self.index_files();
+        }
+    }
+
+    // 只插入变动的文件，保留同一目录下其他文件夹的展开状态。
+    fn insert_file(&mut self, parent: usize, path: &Path) {
+        let file = Entry {
+            path: path.to_owned(),
+            depth: self.entries[parent].depth + 1,
+            kind: EntryKind::File,
+        };
+        let key = file.sort_key();
+        let mut pos = parent + 1;
+        while let Some(next) = self.entries.get(pos) {
+            if next.depth < file.depth || next.depth == file.depth && next.sort_key() > key {
+                break;
+            }
+            pos += 1;
+        }
+        self.entries.insert(pos, file);
     }
 
     fn collapse(&mut self, index: usize) {
@@ -228,7 +289,7 @@ impl Sidebar {
                     selected: Some(index) == current,
                     dirty: false,
                 };
-                if item.show(ui) {
+                if item.show(ui).is_some() {
                     action = Some(SideAction::Jump(heading.offset));
                 }
             });
@@ -236,10 +297,10 @@ impl Sidebar {
     }
 
     fn files(&mut self, ui: &mut Ui<'_>, tabs: &[TabInfo<'_>], active: u64) -> Option<SideAction> {
-        // 起始页和未落盘的草稿只显示在标签栏，目录中的文件也不在顶部重复列出。
+        // 草稿从新建起就可切换，起始页和目录中已有的文件不列入顶部。
         let loose: Vec<_> = tabs
             .iter()
-            .filter(|tab| tab.path.is_some_and(|path| !self.contains_file(path)))
+            .filter(|tab| !tab.start && !tab.path.is_some_and(|path| self.contains_file(path)))
             .collect();
         let mut action = None;
         let mut toggle = None;
@@ -256,7 +317,7 @@ impl Sidebar {
                         selected: tab.id == active,
                         dirty: tab.dirty,
                     };
-                    if item.show(ui) {
+                    if item.show(ui).is_some() {
                         action = Some(SideAction::Activate(tab.id));
                     }
                     return;
@@ -277,8 +338,10 @@ impl Sidebar {
                     selected: tab.is_some_and(|t| t.id == active),
                     dirty: tab.is_some_and(|t| t.dirty),
                 };
-                if item.show(ui) {
-                    if let Some(tab) = tab {
+                if let Some(clicked) = item.show(ui) {
+                    if matches!(clicked, ItemAction::Create) {
+                        action = Some(SideAction::Create(entry.path.clone()));
+                    } else if let Some(tab) = tab {
                         action = Some(SideAction::Activate(tab.id));
                     } else if entry.kind == EntryKind::File {
                         action = Some(SideAction::Open(entry.path.clone()));
@@ -310,7 +373,7 @@ struct Item<'a> {
 }
 
 impl Item<'_> {
-    fn show(&self, ui: &mut Ui<'_>) -> bool {
+    fn show(&self, ui: &mut Ui<'_>) -> Option<ItemAction> {
         let colors = Palette::get(ui);
         let theme = Theme {
             foreground: if self.selected {
@@ -328,6 +391,7 @@ impl Item<'_> {
             ..ui.theme()
         };
         let composing = !ui.input().preedit.is_empty();
+        let folder = matches!(self.kind, Some(EntryKind::Expanded | EntryKind::Collapsed));
         let (clicked, row) = ui
             .row()
             .disabled(composing)
@@ -339,6 +403,7 @@ impl Item<'_> {
             .when(self.selected, |row| row.bg(colors.select))
             .when(!self.selected, |row| row.hover(|s| s.bg(colors.mist)))
             .pl(self.indent)
+            .when(folder, |row| row.pr(28))
             .items_center()
             .children_with_response(|ui| {
                 if self.indent > 0 && self.kind.is_some() {
@@ -364,7 +429,38 @@ impl Item<'_> {
                 }
                 ui.with_theme(theme, |ui| self.link(ui))
             });
-        clicked || row.clicked()
+        if folder
+            && !composing
+            && ui.pointer().is_some_and(|(x, y)| row.rect().contains(x, y))
+            && self.create_button(ui)
+        {
+            return Some(ItemAction::Create);
+        }
+        (clicked || row.clicked()).then_some(ItemAction::Open)
+    }
+
+    fn create_button(&self, ui: &mut Ui<'_>) -> bool {
+        let colors = Palette::get(ui);
+        let theme = Theme {
+            foreground: colors.muted,
+            muted: colors.select,
+            control_height_sm: 24.,
+            font_size_sm: 14.,
+            ..ui.theme()
+        };
+        ui.with_theme(theme, |ui| {
+            ui.button("新建文件")
+                .icon(IconName::FilePlus)
+                .icon_only()
+                .small()
+                .ghost()
+                .tooltip("新建文件")
+                .aria_label(format_args!("在{}中新建文件", self.label))
+                .absolute()
+                .right(14)
+                .top(5)
+                .clicked()
+        })
     }
 
     fn link(&self, ui: &mut Ui<'_>) -> bool {

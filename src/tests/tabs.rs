@@ -27,6 +27,35 @@ fn close_all(h: &mut Harness<Fenlune>) {
     h.settle();
 }
 
+#[test]
+fn close_prompt_counts_only_affected_documents_and_groups_the_actions_in_order() {
+    let mut h = Harness::new(Fenlune::with_draft());
+    h.type_text("甲");
+    h.shortcut(Shortcut::command('n'));
+    h.type_text("乙");
+    h.shortcut(Shortcut::command('w'));
+    h.settle();
+    h.get(Role::Label, "未命名 2\n\n不保存将丢失以上 1 个文档的更改。");
+    for save in ["保存", "全部保存"] {
+        if save == "全部保存" {
+            h.shortcut(Shortcut::command('n'));
+            close_all(&mut h);
+            h.get(
+                Role::Label,
+                "未命名\n未命名 2\n\n不保存将丢失以上 2 个文档的更改。",
+            );
+        }
+        let cancel = h.get(Role::Button, "取消").rect();
+        let discard = h.get(Role::Button, "不保存").rect();
+        let confirm = h.get(Role::Button, save).rect();
+        assert!(cancel.right() < discard.x && discard.right() < confirm.x);
+        assert_eq!(cancel.y, confirm.y);
+        h.click(Role::Button, "取消");
+        h.settle();
+    }
+    assert_eq!(h.app.tabs.pages.len(), 3);
+}
+
 fn tab_point(h: &Harness<Fenlune>, name: &str) -> (f32, f32) {
     let rect = h.get(Role::Tab, name).rect();
     (rect.x + 16., rect.y + rect.h * 0.5)
