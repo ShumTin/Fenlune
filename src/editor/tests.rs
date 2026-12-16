@@ -263,6 +263,106 @@ fn active_paragraph(h: &mut Harness<Fenlune>, start: usize, text: &str) -> Rect 
 }
 
 #[test]
+fn live_margin_click_below_an_empty_draft_keeps_typing_on_the_first_line() {
+    let mut h = Harness::new(Fenlune::default());
+    let field = active_paragraph(&mut h, 0, "");
+    h.click_at((field.x + field.w / 2., field.bottom() + 3. * field.h));
+    active_paragraph(&mut h, 0, "");
+    assert!(!h.app.tabs.current().document.dirty());
+    h.type_text("新稿🌙");
+    assert_eq!(h.app.tabs.current().document.source, "新稿🌙");
+}
+
+#[test]
+fn live_margin_click_below_the_last_paragraph_respects_the_final_newline() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("多段.md");
+    for ending in ["", "\n"] {
+        let source = format!("首段\n\n中间段\n\n尾段🌙{ending}");
+        fs::write(&path, &source).unwrap();
+        let mut h = Harness::new(Fenlune::start(Some(path.clone())));
+        active_paragraph(&mut h, 0, "首段");
+        let last = h.get(Role::Label, "尾段🌙").rect();
+        h.click_at((last.x + last.w / 2., last.bottom() + 3. * last.h));
+        let line = source.rsplit('\n').next().unwrap();
+        active_paragraph(&mut h, source.len() - line.len(), line);
+        assert!(!h.app.tabs.current().document.dirty());
+        h.type_text("续写");
+        assert_eq!(
+            h.app.tabs.current().document.source,
+            format!("{source}续写")
+        );
+    }
+}
+
+#[test]
+fn live_margin_clicks_reposition_the_caret_within_the_same_paragraph() {
+    let mut h = Harness::new(Fenlune::default());
+    h.type_text("独段🌙");
+    let field = active_paragraph(&mut h, 0, "独段🌙");
+    let toolbar = h.get(Role::Button, "阅读视图").rect();
+    h.click_at((field.x + field.w / 2., (toolbar.bottom() + field.y) / 2.));
+    active_paragraph(&mut h, 0, "独段🌙");
+    h.type_text("开头");
+    let field = active_paragraph(&mut h, 0, "开头独段🌙");
+    h.click_at((field.x + field.w / 2., field.bottom() + 3. * field.h));
+    active_paragraph(&mut h, 0, "开头独段🌙");
+    h.type_text("结尾");
+    assert_eq!(h.app.tabs.current().document.source, "开头独段🌙结尾");
+}
+
+#[test]
+fn live_side_margins_and_space_after_text_return_focus_to_the_clicked_paragraph() {
+    let mut h = Harness::new(Fenlune::default());
+    h.type_text("上段🌙\n\n下段");
+    let field = active_paragraph(&mut h, "上段🌙\n\n".len(), "下段");
+    h.click_at((field.x - 12., field.y + 5.));
+    h.type_text("左");
+    h.click_at((field.right() + 10., field.y + 5.));
+    h.type_text("右");
+    assert_eq!(h.app.tabs.current().document.source, "上段🌙\n\n左下段右");
+    let above = h.get(Role::Label, "上段🌙").rect();
+    h.click_at((above.right() - 24., above.y + 5.));
+    h.type_text("续");
+    assert_eq!(h.app.tabs.current().document.source, "上段🌙续\n\n左下段右");
+}
+
+#[test]
+fn clicking_source_padding_restores_editing_in_the_source_and_split_views() {
+    for view in ["源码视图", "分栏模式"] {
+        let mut h = Harness::new(Fenlune::default());
+        h.resize(960, 680);
+        h.type_text("正文");
+        select_view(&mut h, view);
+        let input = h.get(Role::MultilineTextInput, "Markdown 源码").rect();
+        h.click_at((input.x + 12., input.y - 10.));
+        h.type_text("首");
+        h.click_at((input.x + 12., input.bottom() + 8.));
+        h.type_text("尾");
+        assert_eq!(h.app.tabs.current().document.source, "首正文尾", "{view}");
+        h.click(Role::Label, "未保存");
+        h.ctx.input.pointer = Some((input.x - 6., input.y + 4.));
+        h.ctx.input.pressed = true;
+        h.ctx.input.released = true;
+        h.frame();
+        assert!(h.output().ime, "{view}");
+    }
+}
+
+#[test]
+fn live_margin_click_on_a_multiline_paragraph_appends_to_the_clicked_line() {
+    let mut h = Harness::new(Fenlune::default());
+    h.type_text("期待无期\n去\n\n末段");
+    let first = h.get(Role::Label, "期待无期\n去").rect();
+    h.click_at((first.right() - 20., first.bottom() - 5.));
+    h.type_text("海边");
+    assert_eq!(
+        h.app.tabs.current().document.source,
+        "期待无期\n去海边\n\n末段"
+    );
+}
+
+#[test]
 fn live_blank_lines_between_paragraphs_are_independent_and_keep_neighbours_in_place() {
     let mut h = Harness::new(Fenlune::default());
     let source = "上文🌙\n\n  \n\n下文";
@@ -416,7 +516,7 @@ fn composing_or_unfocused_editor_does_not_navigate_to_the_document_end() {
     h.shortcut(Shortcut::command(Key::Home).shift());
     h.type_text("光");
     assert_eq!(h.app.tabs.current().document.source, "上月光行\n\n下行");
-    h.click_at((420., 350.));
+    h.click(Role::Label, "未保存");
     assert!(!h.output().ime);
     h.shortcut(Shortcut::command(Key::End));
     assert!(!h.output().ime);
@@ -478,7 +578,8 @@ fn cancelled_drag_and_a_single_frame_click_do_not_extend_the_selection() {
     let source = "第一段\n\n末段";
     h.type_text(source);
     let field = h.get(Role::MultilineTextInput, "当前段落").rect();
-    let target = h.get(Role::Label, "第一段").center();
+    let first = h.get(Role::Label, "第一段").rect();
+    let target = (first.x + 1., first.y + first.h / 2.);
     h.press_at((field.x + 1., field.y + 1.));
     h.ctx.input.cancel = true;
     h.release_at(target);

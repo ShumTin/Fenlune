@@ -362,7 +362,7 @@ impl Editor {
         None
     }
 
-    fn source_field(&self, ui: &mut Ui<'_>, source: &mut String) -> Response {
+    fn source_field(&mut self, ui: &mut Ui<'_>, source: &mut String) -> Response {
         let width = ui.window_size().0;
         let pane = ui.column().fill();
         let pane = if self.view.shows_source() {
@@ -370,7 +370,7 @@ impl Editor {
         } else {
             pane.absolute().inset(0).offset(-width, 0)
         };
-        pane.children(|ui| {
+        let (input, area) = pane.children_with_response(|ui| {
             source_area(ui, |ui| {
                 let selection = ui.theme().selection;
                 let field = ui
@@ -390,7 +390,30 @@ impl Editor {
                     View::Live => field.tab_stop(false).response(),
                 }
             })
-        })
+        });
+        if self.view.shows_source()
+            && area.clicked()
+            && ui.input().preedit.is_empty()
+            && let Some((_, y)) = ui.pointer()
+        {
+            let rect = input.rect();
+            let offset = if y < rect.y {
+                0
+            } else if y >= rect.bottom() {
+                source.len()
+            } else {
+                self.caret(ui)
+            };
+            // 按下和松开可能在同一帧，等全文选区生效时再聚焦。
+            self.focus_pending = true;
+            let anchor = if ui.input().shift {
+                self.selection(ui).start
+            } else {
+                offset
+            };
+            ui.select_text(&input, anchor..offset);
+        }
+        input
     }
 }
 

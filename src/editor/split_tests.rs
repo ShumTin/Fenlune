@@ -252,8 +252,7 @@ fn scrolling_an_unfocused_live_paragraph_away_does_not_capture_document_keys() {
     h.type_text(&text);
     h.shortcut(Shortcut::command(Key::Home));
     h.settle();
-    let first = h.get(Role::MultilineTextInput, "当前段落").rect();
-    h.click_at((first.x - 12., first.y + 5.));
+    h.click(Role::Label, "未保存");
     assert!(!h.output().ime);
     h.scroll_at((480., 320.), 0., 3800.);
     h.settle();

@@ -48,6 +48,36 @@ pub(super) struct Row {
 }
 
 impl Row {
+    fn click_offset(
+        &self,
+        ui: &Ui<'_>,
+        source: &str,
+        font: Font,
+        point: (f32, f32),
+        width: f32,
+        advance: f32,
+    ) -> usize {
+        let (x, y) = point;
+        if y < 0. {
+            return self.range.start;
+        }
+        // 同一段可以包含多个换行，点行尾空白时只定位到当前行末。
+        let mut start = self.range.start;
+        let row = (y / advance) as usize;
+        for (index, text) in source[self.range.clone()].split('\n').enumerate() {
+            let end = start + text.len();
+            if index == row || end == self.range.end {
+                return if x >= width || x >= ui.font_system().measure(font, text) {
+                    end
+                } else {
+                    start
+                };
+            }
+            start = end + 1;
+        }
+        self.range.end
+    }
+
     fn preview(&self, ui: &mut Ui<'_>, block: Option<&Block>, source: &str, line: f32) {
         let Some(block) = block else {
             ui.column().w_fill().h(line);
@@ -162,47 +192,66 @@ impl<'a> Paragraph<'a> {
                     Some(b) => theme.with_font_size(b.live_size(base)),
                     None => theme,
                 };
-                let render = |ui: &mut Ui<'_>| {
-                    let stack = ui.stack().w_fill().py(pad);
-                    if index == self.index {
-                        active = Some(stack.children(|ui| self.edit(ui, block, full, previous)));
-                        return;
-                    }
-                    let (_, area) = stack.children_with_response(|ui| {
-                        row.preview(ui, block, self.source, line);
-                    });
-                    if area.clicked() {
-                        clicked = Some(row);
-                    }
-                    if ui
-                        .pointer()
-                        .is_some_and(|(x, y)| area.rect().contains(x, y))
-                    {
-                        under_pointer = Some(row);
-                    }
-                };
-                ui.column()
+                let top = if index == 0 { 36. } else { 0. };
+                // 外层接住行距和页边距的点击，输入框内的点击和拖选仍由原生控件处理。
+                let (_, area) = ui
+                    .column()
                     .w_fill()
                     .px(PAGE_PADDING_X)
-                    .pt(if index == 0 { 36. } else { 0. })
-                    .children(|ui| ui.with_theme(style, render));
+                    .pt(top)
+                    .children_with_response(|ui| {
+                        ui.with_theme(style, |ui| {
+                            ui.stack().w_fill().py(pad).children(|ui| {
+                                if index == self.index {
+                                    active = Some(self.edit(ui, block, full, previous));
+                                } else {
+                                    row.preview(ui, block, self.source, line);
+                                }
+                            });
+                        });
+                    });
+                if let Some((x, y)) = ui.pointer() {
+                    let rect = area.rect();
+                    if area.clicked() {
+                        let point = (x - rect.x - PAGE_PADDING_X, y - rect.y - top);
+                        clicked = Some(row.click_offset(
+                            ui,
+                            self.source,
+                            Font::ui(style.font_size),
+                            point,
+                            rect.w - 2. * PAGE_PADDING_X,
+                            advance,
+                        ));
+                    }
+                    if index != self.index && rect.contains(x, y) {
+                        under_pointer = Some(row);
+                    }
+                }
             });
-        let released = active.is_some_and(|p| p.input.released());
         let mut selection = None;
         if ui.input().preedit.is_empty() && !ui.input().cancel {
-            let destination = if released { under_pointer } else { clicked };
-            if let Some(row) = destination {
-                let start = row.range.start;
-                if released || ui.input().shift {
-                    let end = if start < self.selection.anchor {
-                        start
-                    } else {
-                        row.range.end
-                    };
-                    selection = Some(self.selection.anchor..end);
+            if list.clicked() {
+                clicked = Some(self.source.len());
+            }
+            let released = active.is_some_and(|p| p.input.released());
+            if (released || (clicked.is_some() && ui.input().shift))
+                && let Some(row) = under_pointer
+            {
+                let end = if row.range.start < self.selection.anchor {
+                    row.range.start
                 } else {
-                    ui.select_text(full, start..start);
-                }
+                    row.range.end
+                };
+                selection = Some(self.selection.anchor..end);
+            } else if let Some(offset) = clicked {
+                let anchor = if ui.input().shift {
+                    self.selection.anchor
+                } else {
+                    offset
+                };
+                ui.select_text(full, anchor..offset);
+                // 即使仍在同一段，也要按全文选区恢复段落焦点，避免旧光标覆盖这次定位。
+                active = None;
             }
         }
         LivePage {

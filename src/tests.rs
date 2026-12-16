@@ -386,8 +386,7 @@ fn drag_to_another_block_selects_source_up_to_the_destination() {
     );
     assert_eq!(h.app.tabs.current().editor.view, View::Source);
     assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some(source));
-    let input = h.get(Role::MultilineTextInput, "Markdown 源码").rect();
-    h.click_at((input.x + 12., input.y - 10.));
+    h.click(Role::Label, "未保存");
     assert!(!h.output().ime);
     h.key(Key::Delete);
     assert_eq!(h.app.tabs.current().document.source, source);
@@ -455,7 +454,7 @@ fn live_edit_far_from_the_original_caret_returns_to_the_new_line() {
 fn unfocused_live_field_does_not_receive_destructive_keys() {
     let mut h = Harness::new(Fenlune::default());
     h.type_text("保留原稿");
-    h.click_at((300.0, 300.0));
+    h.click(Role::Label, "未保存");
     assert!(!h.output().ime);
     h.key(Key::Backspace);
     assert_eq!(h.app.tabs.current().document.source, "保留原稿");
