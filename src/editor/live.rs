@@ -1,12 +1,15 @@
 use std::ops::Range;
 
 use cpui::{Font, Key, Place, Rect, Response, TextSelection, Theme, Ui};
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::reader::{Block, Bullet, Reader, hit};
 
 use super::inline::{self, Projection};
 use super::search::Search;
 use super::{MAX_TEXT_WIDTH, PAGE_PADDING_X};
+
+mod menu;
 
 #[derive(Clone, Copy)]
 pub(super) struct ActiveParagraph {
@@ -71,17 +74,19 @@ impl ActiveParagraph {
     }
 
     pub fn reveal_caret(&self, ui: &mut Ui<'_>, list: &Response, index: usize) {
-        let Some(selection) = ui.text_selection(&self.input) else {
-            return;
-        };
-        let view = list.rect();
-        let caret = selection.caret_rect;
-        // 换行或重新聚焦后，列表可能已调整滚动位置。用同一轮布局中的段首和光标坐标定位。
-        let y = caret.y.clamp(view.y, (view.bottom() - caret.h).max(view.y));
-        let offset = view.y - self.row_top + caret.y - y;
-        if offset > 0. || caret.y != y {
-            ui.set_top_row(list, index, offset);
+        if let Some(selection) = ui.text_selection(&self.input) {
+            reveal_line(ui, list, index, self.row_top, selection.caret_rect);
         }
+    }
+}
+
+// 用同一轮布局中的段首和字间坐标定位，避免长段落回到段首。
+fn reveal_line(ui: &mut Ui<'_>, list: &Response, index: usize, top: f32, caret: Rect) {
+    let view = list.rect();
+    let y = caret.y.clamp(view.y, (view.bottom() - caret.h).max(view.y));
+    let offset = view.y - top + caret.y - y;
+    if offset > 0. || caret.y != y {
+        ui.set_top_row(list, index, offset);
     }
 }
 
@@ -297,7 +302,7 @@ impl RowLayout<'_> {
         source: &str,
         row: &Row,
         start: usize,
-    ) {
+    ) -> Rect {
         let caret = ui.with_theme(self.style, |ui| {
             hit::caret_at(
                 ui,
@@ -327,6 +332,7 @@ impl RowLayout<'_> {
                     .line_height(caret.h);
                 });
         }
+        caret
     }
 }
 
@@ -371,10 +377,6 @@ impl<'a> Paragraph<'a> {
         })
     }
 
-    pub fn row_at(&self, offset: usize) -> usize {
-        row_at(self.rows, offset)
-    }
-
     pub fn show(
         &self,
         ui: &mut Ui<'_>,
@@ -384,6 +386,8 @@ impl<'a> Paragraph<'a> {
     ) -> LivePage {
         let mut active = None;
         let mut target = None;
+        let mut ime_line = None;
+        let mut menu = menu::EditMenu::load(ui);
         if ui.input().pressed || ui.input().cancel || !ui.input().preedit.is_empty() {
             *drag = None;
         }
@@ -495,11 +499,17 @@ impl<'a> Paragraph<'a> {
                     bounds,
                     preview,
                 };
+                for surface in field.or(bounds).into_iter().chain([area]) {
+                    menu.track(surface, || {
+                        Some(layout.offset_at(ui, self.source, row, ui.pointer()?, &projection))
+                    });
+                }
                 if across
                     && full.focused()
                     && (row.range.start..=row.range.end).contains(&selected.start)
                 {
-                    layout.position_ime(ui, full, self.source, row, selected.start);
+                    let caret = layout.position_ime(ui, full, self.source, row, selected.start);
+                    ime_line = Some((index, area.rect().y, caret));
                 }
                 if let Some(point) = pointer
                     && layout.under_pointer(ui, point, *drag, pad)
@@ -507,7 +517,17 @@ impl<'a> Paragraph<'a> {
                     target = Some(layout);
                 }
             });
-        let selection = self.pointer_selection(ui, &list, drag, target, &projection);
+        if full.focused() && active.is_none() && !ui.input().preedit.is_empty() {
+            if let Some((index, top, caret)) = ime_line {
+                reveal_line(ui, &list, index, top, caret);
+            } else {
+                ui.scroll_to_row(&list, row_at(self.rows, selected.start));
+            }
+        }
+        menu.track(list, || Some(self.source.len()));
+        let selection = menu
+            .show(ui, full, self, &projection)
+            .or_else(|| self.pointer_selection(ui, &list, drag, target, &projection));
         LivePage {
             list,
             active,
@@ -621,7 +641,7 @@ impl<'a> Paragraph<'a> {
         {
             ui.select_text(&previous, expected.clone());
         }
-        let styled = projection.styled() && !inline::native_text(ui);
+        let styled = projection.styled() && ui.input().preedit.is_empty();
         let mut theme = ui.theme();
         if styled {
             theme.foreground = theme.foreground.alpha(0.);
@@ -644,6 +664,13 @@ impl<'a> Paragraph<'a> {
                 let edit = projection.edit(self.selection, &value, cursor.caret);
                 ui.replace_text(full, edit.target, &edit.text);
                 ui.select_text(full, edit.selection);
+            } else if ui.input().pressed
+                && !ui.input().shift
+                && (local.pressed() || local.clicked())
+                && cursor.anchor != cursor.caret
+                && let Some(range) = self.multi_click_selection(cursor.range(), projection)
+            {
+                ui.select_text(full, range);
             } else if cursor.anchor == cursor.caret
                 && (local.clicked() || local.pressed() && ui.input().pressed)
             {
@@ -659,6 +686,34 @@ impl<'a> Paragraph<'a> {
             }
         }
         local
+    }
+
+    // CPUI 在按下时完成多击选词或选段。只校正标记显隐造成的偏移。
+    fn multi_click_selection(
+        &self,
+        local: Range<usize>,
+        projection: &Projection<'_>,
+    ) -> Option<Range<usize>> {
+        let block = &self.reader.blocks[self.rows[self.index].block?];
+        // 三击选中当前段的完整正文，包含两端隐藏的标记，保留列表圆点。
+        if local == (0..projection.text.len()) {
+            return Some(block.content_range());
+        }
+        if local.contains(&projection.selection(self.selection).end) {
+            return None;
+        }
+        // 第一次点击会展开标记，第二次点击相同屏幕位置可能落在星号上。
+        let pos = self.selection.caret;
+        let text = block
+            .inline
+            .iter()
+            .filter(|m| m.inner.start <= pos && pos <= m.inner.end)
+            .min_by_key(|m| m.inner.len())
+            .map_or_else(|| block.content_range(), |m| m.inner.clone());
+        self.source[text.clone()]
+            .split_word_bound_indices()
+            .map(|(i, word)| text.start + i..text.start + i + word.len())
+            .find(|range| range.contains(&pos) || range.end == text.end)
     }
 
     fn textarea(

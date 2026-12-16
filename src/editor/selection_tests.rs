@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use cpui::{Font, FontSystem, Key, Rect, Shortcut};
 use cpui_test::{Harness, Role};
 
@@ -12,6 +14,119 @@ const PART: &str = "乙丙丁\n\n一二三";
 fn after(rect: Rect, prefix: &str) -> (f32, f32) {
     let fonts = FontSystem::new(&cpui_test::fonts()).unwrap();
     (rect.x + fonts.measure(Font::ui(16.), prefix), rect.y + 6.)
+}
+
+#[test]
+fn double_click_selects_the_original_word_when_markup_opens() {
+    for (source, shown, word) in [
+        ("**alpha** beta", "alpha beta", "alpha"),
+        ("- *中* 文", "中 文", "中"),
+        ("***👨‍👩‍👧‍👦*** 家", "👨‍👩‍👧‍👦 家", "👨‍👩‍👧‍👦"),
+        ("[文](a.md) 后", "文 后", "文"),
+        ("`e\u{301}cole` 尾", "e\u{301}cole 尾", "e\u{301}cole"),
+    ] {
+        for tail in ["", "\n\n末段"] {
+            let raw = format!("{source}{tail}");
+            let mut h = draft(&raw);
+            let revision = h.app.tabs.current().revision;
+            let area = if tail.is_empty() {
+                h.get(Role::MultilineTextInput, "当前段落").rect()
+            } else {
+                h.get(Role::Label, shown).rect()
+            };
+            let point = (area.x + 1., area.y + 6.);
+            h.click_at(point);
+            h.click_at(point);
+            h.settle();
+            assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some(word), "{raw:?}");
+            assert_eq!(h.app.tabs.current().revision, revision);
+            h.type_text("新");
+            assert_eq!(
+                h.app.tabs.current().document.source,
+                raw.replacen(word, "新", 1)
+            );
+            h.key(Key::Undo);
+            assert_eq!(h.app.tabs.current().document.source, raw);
+            assert_eq!(h.app.tabs.current().editor.view, View::Live);
+        }
+    }
+}
+
+#[test]
+fn repeated_clicks_do_not_cross_blank_lines_or_reuse_a_stale_word() {
+    let mut h = draft("前文\n\n*中* 文\n\n末段");
+    let area = h.get(Role::Label, "中 文").rect();
+    let (x, y) = after(area, "中");
+    let at = (x - 1., y);
+    h.click_at(at);
+    h.click_at(at);
+    assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("中"));
+    h.advance(Duration::from_secs(1));
+    h.click_at(at);
+    assert!(h.key(Key::Copy).clipboard.is_none());
+    let field = h.get(Role::MultilineTextInput, "当前段落").rect();
+    let blank = (field.x + 1., field.y - 10.);
+    for _ in 0..3 {
+        h.click_at(blank);
+    }
+    h.type_text("新");
+    assert_eq!(
+        h.app.tabs.current().document.source,
+        "前文\n新\n*中* 文\n\n末段"
+    );
+}
+
+#[test]
+fn double_click_in_a_preview_uses_the_word_before_block_markers_open() {
+    for block in [
+        "## alpha beta",
+        "> alpha beta",
+        "2) alpha beta",
+        "```rs\nalpha beta\n```",
+    ] {
+        let raw = format!("{block}\n\n末段");
+        let mut h = draft(&raw);
+        let area = h.get(Role::Label, "alpha beta").rect();
+        let point = (area.x + 1., area.y + 6.);
+        h.click_at(point);
+        h.click_at(point);
+        h.settle();
+        assert_eq!(
+            h.key(Key::Copy).clipboard.as_deref(),
+            Some("alpha"),
+            "{block}"
+        );
+        h.type_text("新");
+        assert_eq!(
+            h.app.tabs.current().document.source,
+            raw.replace("alpha", "新")
+        );
+    }
+}
+
+#[test]
+fn triple_click_selects_just_the_paragraph_body_and_keeps_the_bullet() {
+    for (prefix, body, label) in [
+        ("", "前 alpha 后\n下一行", "前 alpha 后\n下一行"),
+        ("+ ", "前 alpha **后**", "前 alpha 后"),
+    ] {
+        let raw = format!("首段\n\n{prefix}{body}\n\n末段");
+        let mut h = draft(&raw);
+        let point = after(h.get(Role::Label, label).rect(), "前 al");
+        h.click_at(point);
+        h.click_at(point);
+        assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("alpha"));
+        h.click_at(point);
+        h.settle();
+        assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some(body));
+        h.type_text("新");
+        assert_eq!(
+            h.app.tabs.current().document.source,
+            raw.replace(body, "新")
+        );
+        h.key(Key::Undo);
+        assert_eq!(h.app.tabs.current().document.source, raw);
+    }
 }
 
 #[test]

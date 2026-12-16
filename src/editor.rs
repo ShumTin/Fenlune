@@ -1,6 +1,7 @@
 use std::ops::Range;
 
-use cpui::{CursorIcon, Key, Response, Shortcut, Ui};
+use cpui::accesskit::Role;
+use cpui::{CursorIcon, Element, Key, Response, Shortcut, TextInput, Ui};
 
 use crate::reader::Reader;
 
@@ -16,6 +17,8 @@ mod live;
 mod search;
 mod toolbar;
 
+#[cfg(test)]
+mod access_tests;
 #[cfg(test)]
 mod command_tests;
 #[cfg(test)]
@@ -70,6 +73,7 @@ pub(crate) struct Editor {
     live_rows: Vec<live::Row>,
     scroll: Option<f32>,
     page_scroll: Option<(usize, f32)>,
+    page_font_size: f32,
     active: Option<live::ActiveParagraph>,
     drag: Option<live::Drag>,
     focus_pending: bool,
@@ -173,12 +177,7 @@ impl Editor {
             .children(|ui| {
                 ui.column().fill().children(|ui| {
                     source_area(ui, |ui| {
-                        ui.textarea(source)
-                            .aria_label("后台文稿")
-                            .unframed()
-                            .h_fill()
-                            .read_only()
-                            .tab_stop(false);
+                        hidden_input(ui.textarea(source).unframed().h_fill().read_only());
                     })
                 });
                 if self.view == View::Split {
@@ -315,27 +314,30 @@ impl Editor {
             };
             let moved = (self.view == View::Split || input.focused() || self.search.focused)
                 && caret != self.caret(ui);
-            // 屏外段落开始组词时，先将它滚回视口，避免输入法跟随隐藏的全文输入框。
-            let composing =
-                self.view == View::Live && input.focused() && !ui.input().preedit.is_empty();
+            let font_size = ui.theme().font_size;
+            let resized = self.page_font_size != font_size;
+            self.page_font_size = font_size;
             if jump.as_ref().is_some_and(|range| range.end == source.len()) {
                 ui.scroll_to_end(&list);
             } else if previous != self.view || jump.is_some() {
                 ui.set_top_row(&list, index, 0);
-            } else if positioning
-                && let Some(p) = self.active
-                && p.input.rect().h > list.rect().h
+            } else if let Some(p) = self.active
+                && (positioning || p.input.focused() && !ui.input().preedit.is_empty())
+                && self.drag.is_none()
             {
                 // 选区和折行高度在下一轮布局生效。只滚动到光标，避免长段落回到段首。
                 p.reveal_caret(ui, &list, index);
-            } else if (forward || changed || moved || composing) && self.drag.is_none() {
+            } else if (forward || changed || moved) && self.drag.is_none() {
                 if self
                     .active
                     .is_none_or(|p| p.input.rect().h <= list.rect().h)
                 {
                     ui.scroll_to_row(&list, index);
                 }
-            } else if focus && let Some((row, offset)) = self.page_scroll {
+            } else if (focus || resized)
+                && let Some((row, offset)) = self.page_scroll
+            {
+                // 文字缩放会重置列表的估算行高，恢复原来的首行及行内偏移。
                 ui.set_top_row(&list, row, offset);
             }
             self.page_scroll = Some(ui.top_row(&list));
@@ -380,11 +382,7 @@ impl Editor {
             selection,
             &self.search,
         )?;
-        let index = if ui.input().preedit.is_empty() {
-            paragraph.index
-        } else {
-            paragraph.row_at(selection.range().start)
-        };
+        let index = paragraph.index;
         let result = paragraph.show(ui, input, self.active, &mut self.drag);
         if let Some(active) = result.active {
             self.history.observe(ui, &active.input);
@@ -419,7 +417,6 @@ impl Editor {
                 let selection = ui.theme().selection;
                 let field = ui
                     .textarea(source)
-                    .aria_label("Markdown 源码")
                     .placeholder("开始写作…")
                     .unframed()
                     .h_fill();
@@ -429,9 +426,11 @@ impl Editor {
                     field
                 };
                 match self.view {
-                    View::Source | View::Split => field.autofocus().response(),
-                    View::Read => field.read_only().tab_stop(false).response(),
-                    View::Live => field.tab_stop(false).response(),
+                    View::Source | View::Split => {
+                        field.aria_label("Markdown 源码").autofocus().response()
+                    }
+                    View::Read => hidden_input(field.read_only()),
+                    View::Live => hidden_input(field),
                 }
             })
         });
@@ -462,6 +461,15 @@ impl Editor {
         }
         input
     }
+}
+
+// 屏外输入框只保存原文和选区。CPUI 不会将没有名称和值的标签加入读屏树。
+fn hidden_input(field: Element<'_, '_, TextInput<'_>>) -> Response {
+    field
+        .tab_stop(false)
+        .aria_role(Role::Label)
+        .aria_value("")
+        .response()
 }
 
 fn source_area<T>(ui: &mut Ui<'_>, build: impl FnOnce(&mut Ui<'_>) -> T) -> T {

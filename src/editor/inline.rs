@@ -217,7 +217,7 @@ impl<'a> Projection<'a> {
         self.splice(target, inserted)
     }
 
-    fn splice(&self, mut target: Range<usize>, inserted: &str) -> Edit {
+    pub(super) fn splice(&self, mut target: Range<usize>, inserted: &str) -> Edit {
         let mut text = String::new();
         let mut reopen = Vec::new();
         if !target.is_empty()
@@ -304,23 +304,4 @@ impl<'a> Projection<'a> {
     pub fn show_styles(&self, ui: &mut Ui<'_>) {
         draw_fragments(ui, &self.fragments()).aria_value("");
     }
-}
-
-// 输入法下划线和系统编辑菜单取自输入框的前景色，这两种情况下由原生控件绘制文字。
-pub(super) fn native_text(ui: &mut Ui<'_>) -> bool {
-    let input = ui.input();
-    let open = input.secondary;
-    let dismiss = input.pressed || input.keys.contains(&Key::Escape);
-    let composing = !input.preedit.is_empty();
-    let menu = ui.local_mut(
-        "text-menu",
-        || false,
-        |menu| {
-            if open || dismiss {
-                *menu = open;
-            }
-            *menu
-        },
-    );
-    composing || menu
 }

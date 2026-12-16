@@ -1,9 +1,153 @@
-use cpui::{Font, FontSystem, Key, Rect};
+use cpui::{Font, FontSystem, Key, Rect, Shortcut, TextScale};
 use cpui_test::{Harness, Role, Setup};
 
 use crate::app::Fenlune;
 use crate::style;
 use crate::tests::select_view;
+
+#[track_caller]
+fn assert_caret_visible(h: &Harness<Fenlune>) {
+    let caret = h.output().ime_area.expect("正文应可继续输入");
+    let top = h.get(Role::Button, "阅读视图").rect().bottom();
+    let bottom = h.get(Role::Label, "未保存").rect().y;
+    assert!(
+        caret.y > top && caret.bottom() <= bottom,
+        "{caret:?} 应在 {top} 到 {bottom} 之间"
+    );
+}
+
+#[test]
+fn composing_after_scrolling_within_one_long_paragraph_reveals_the_caret() {
+    let mut h = Harness::new(Fenlune::default());
+    h.resize(440, 300);
+    let raw = "在这个超长段落中写作。".repeat(120);
+    h.type_text(&raw);
+    h.shortcut(Shortcut::command(Key::Home));
+    h.settle();
+    assert_caret_visible(&h);
+    h.scroll_at((210., 160.), 0., 780.);
+    h.settle();
+    assert!(h.app.tabs.current().editor.page_scroll.unwrap().1 > 300.);
+    h.compose("xin");
+    h.settle();
+    assert_caret_visible(&h);
+    h.compose("");
+    h.settle();
+    assert_eq!(h.app.tabs.current().document.source, raw);
+    h.compose("xin");
+    h.type_text("新");
+    assert_eq!(h.app.tabs.current().document.source, format!("新{raw}"));
+}
+
+#[test]
+fn composing_over_a_cross_paragraph_selection_reveals_the_actual_wrapped_line() {
+    let mut h = Harness::new(Fenlune::default());
+    h.resize(440, 300);
+    let prefix = "反复折行的段落内容。".repeat(90);
+    let raw = format!("{prefix}被替换\n\n末段");
+    h.type_text(&raw);
+    h.app
+        .tabs
+        .current_mut()
+        .editor
+        .reveal(prefix.len()..raw.len());
+    h.settle();
+    h.compose("xin");
+    h.settle();
+    assert_caret_visible(&h);
+    h.type_text("新");
+    assert_eq!(h.app.tabs.current().document.source, format!("{prefix}新"));
+}
+
+#[test]
+fn scaled_layout_preserves_wrapped_selection_across_resizes_and_theme_changes() {
+    let prefix = format!(
+        "开头\n\n- **英文字样** {}",
+        "中文和英语 mixed words。".repeat(32)
+    );
+    let raw = format!("{prefix}月光继续写。\n\n后文");
+    for scale in [1., 1.25, 1.5, 2.] {
+        let setup = Setup::new()
+            .size(960, 680)
+            .scale(scale)
+            .theme(style::light());
+        let mut h = Harness::with(setup, Fenlune::default());
+        h.ctx.set_themes(style::light(), style::dark());
+        h.type_text(&raw);
+        let revision = h.app.tabs.current().revision;
+        h.app
+            .tabs
+            .current_mut()
+            .editor
+            .reveal(prefix.len()..prefix.len() + "月光".len());
+        h.settle();
+        for (width, height) in [(1920. / scale, 1080. / scale), (440., 300.), (760., 480.)] {
+            h.resize(width, height);
+            h.settle();
+            assert_caret_visible(&h);
+            assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("月光"));
+        }
+        for action in ["切换侧栏", "切换到深色", "切换侧栏", "切换到浅色"] {
+            h.click(Role::Button, action);
+            h.settle();
+            assert_caret_visible(&h);
+            assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("月光"));
+        }
+        assert_eq!(h.app.tabs.current().revision, revision);
+        h.type_text("月色");
+        assert_eq!(
+            h.app.tabs.current().document.source,
+            raw.replace("月光", "月色")
+        );
+        h.key(Key::Undo);
+        assert_eq!(h.app.tabs.current().document.source, raw);
+    }
+}
+
+#[test]
+fn reflow_keeps_the_first_visible_paragraph_when_the_cursor_is_out_of_view() {
+    let mut h = Harness::new(Fenlune::default());
+    h.ctx.set_themes(style::light(), style::dark());
+    h.resize(960, 480);
+    let raw = (0..120)
+        .map(|index| format!("第 {index} 段，{}\n\n", "这里应当产生视觉折行。".repeat(6)))
+        .collect::<String>();
+    h.type_text(&raw);
+    h.shortcut(Shortcut::command(Key::Home));
+    h.settle();
+    h.scroll_at((480., 240.), 0., 3400.);
+    h.settle();
+    let anchor = h.app.tabs.current().editor.page_scroll.unwrap();
+    assert!(anchor.0 > 10 && anchor.0 < 200);
+    let assert_anchor = |h: &Harness<Fenlune>| {
+        let current = h.app.tabs.current().editor.page_scroll.unwrap();
+        assert_eq!(current.0, anchor.0, "{anchor:?} → {current:?}");
+        assert!(
+            (current.1 - anchor.1).abs() < 1.,
+            "{anchor:?} → {current:?}"
+        );
+    };
+    for (width, height) in [(440, 300), (1920, 1080), (840, 480)] {
+        h.resize(width, height);
+        h.settle();
+        assert_anchor(&h);
+    }
+    for action in ["切换侧栏", "切换到深色", "切换侧栏"] {
+        h.click(Role::Button, action);
+        h.settle();
+        assert_anchor(&h);
+    }
+    h.ctx.set_text_scale(TextScale::Fixed(1.25));
+    h.settle();
+    assert_anchor(&h);
+    h.click(Role::Button, "写作设置");
+    h.settle();
+    h.click(Role::Button, "增大字号");
+    h.key(Key::Escape);
+    h.settle();
+    assert_anchor(&h);
+    assert_eq!(h.app.tabs.current().document.source, raw);
+}
 
 #[test]
 fn cross_paragraph_ime_follows_the_replacement_start_in_both_directions() {
@@ -108,14 +252,21 @@ fn heading_and_bold_text_keep_their_weight_and_width_after_activation() {
 
 #[test]
 fn wrapped_preview_and_editor_agree_on_the_utf8_insertion_position() {
-    for prefix in [
-        format!("**{}** e\u{301}🌙 ", "Wiilll ".repeat(13).trim_end()),
-        "甲\t乙\t丙 混排 abc שלום 我们。".repeat(5),
+    let bullet = format!("- **开头** {}", "同一位置插入，正文不变。".repeat(5));
+    for (scale, prefix) in [
+        (
+            1.,
+            format!("**{}** e\u{301}🌙 ", "Wiilll ".repeat(13).trim_end()),
+        ),
+        (1., "甲\t乙\t丙 混排 abc שלום 我们。".repeat(5)),
+        (1.25, bullet.clone()),
+        (1.5, bullet),
     ] {
         let raw = format!("{prefix}尾巴\n\n后文");
         let mut h = Harness::new(Fenlune::default());
         h.resize(440, 600);
         h.type_text(&raw);
+        h.ctx.set_text_scale(TextScale::Fixed(scale));
         h.app.tabs.current_mut().editor.jump(prefix.len());
         h.settle();
         let caret = h.output().ime_area.unwrap();
