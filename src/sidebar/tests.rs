@@ -1,6 +1,6 @@
 use std::fs;
 
-use cpui::{Key, Shortcut};
+use cpui::{CursorIcon, Key, Shortcut};
 use cpui_test::{Harness, Role, Setup};
 use tempfile::tempdir;
 
@@ -22,10 +22,147 @@ fn docked_separator_meets_the_top_edge_and_disappears_with_the_sidebar() {
         let line = row[edge];
         assert_ne!(line, row[edge + 1]);
         assert!((0..200).all(|y| image.pixels[y * width + edge] == line));
+        let bottom = h.get(Role::Tab, "文件").rect().bottom() as usize;
+        assert!(
+            image.pixels[bottom * width..bottom * width + edge]
+                .iter()
+                .all(|&pixel| pixel == line)
+        );
         h.click(Role::Button, "切换侧栏");
         h.settle();
         assert_ne!(h.snapshot().pixels[edge], line);
     }
+}
+
+#[test]
+fn hovering_each_splitter_highlights_three_pixels_without_moving_content() {
+    for theme in [style::light(), style::dark()] {
+        let setup = Setup::new().size(960, 680).scale(1.).theme(theme);
+        let mut h = Harness::with(setup, Fenlune::with_draft());
+        h.move_to((700., 400.));
+        h.settle();
+        let original = h.snapshot().pixels.to_vec();
+        for (name, step) in [("最近打开高度", 960), ("侧栏宽度", 1)] {
+            let center = h.get(Role::Splitter, name).center();
+            let offset = center.1 as usize * 960 + center.0 as usize;
+            h.move_to(center);
+            h.settle();
+            assert_eq!(center, h.get(Role::Splitter, name).center());
+            let active = h.snapshot();
+            for i in 0..7 {
+                let pos = offset - 3 * step + i * step;
+                assert_eq!(active.pixels[pos] != original[pos], (2..=4).contains(&i));
+            }
+            h.move_to((700., 400.));
+            h.settle();
+            assert_eq!(h.snapshot().pixels[offset], original[offset]);
+        }
+    }
+}
+
+#[test]
+fn splitters_follow_release_and_restore_sizes_after_a_small_window() {
+    let mut h = Harness::new(Fenlune::start(None));
+    h.resize(1024, 700);
+    h.settle();
+    let edge = h.get(Role::Splitter, "侧栏宽度").center();
+    h.press_at((edge.0 + 2., edge.1));
+    h.release_at((edge.0 + 152., edge.1));
+    h.settle();
+    let wide = h.get(Role::Splitter, "侧栏宽度").center().0;
+    assert_eq!(wide, edge.0 + 150.);
+    let bar = h.get(Role::Splitter, "最近打开高度").center();
+    h.drag_at(bar, (bar.0, bar.1 + 90.));
+    h.settle();
+    let tall = h.get(Role::Splitter, "最近打开高度").center().1;
+    assert_eq!(tall, bar.1 + 90.);
+    h.resize(700, 300);
+    h.settle();
+    assert!(h.get(Role::Splitter, "侧栏宽度").center().0 <= 260.);
+    assert!(h.get(Role::Button, "文件夹").rect().bottom() + 34. <= 300. - 32.);
+    h.resize(1024, 700);
+    h.settle();
+    assert_eq!(h.get(Role::Splitter, "侧栏宽度").center().0, wide);
+    assert_eq!(h.get(Role::Splitter, "最近打开高度").center().1, tall);
+    h.resize(440, 300);
+    h.click(Role::Button, "切换侧栏");
+    h.settle();
+    let floating = h.get(Role::Splitter, "侧栏宽度").center();
+    h.drag_at(floating, (430., floating.1));
+    h.settle();
+    assert!(h.get(Role::Splitter, "侧栏宽度").center().0 <= 392.);
+    h.get(Role::Button, "文件夹");
+}
+
+#[test]
+fn group_headers_fold_independently_and_retain_the_dragged_height() {
+    let dir = tempdir().unwrap();
+    let root = dir.path().join("文件树");
+    fs::create_dir(&root).unwrap();
+    let mut app = Fenlune::default();
+    for n in 1..=10 {
+        let path = dir.path().join(format!("{n}.md"));
+        fs::write(&path, "笔记").unwrap();
+        app.open(path);
+        app.tabs.close_all();
+    }
+    app.sidebar.add_folder(root).unwrap();
+    let mut h = Harness::new(app);
+    h.resize(960, 680);
+    h.settle();
+    let origin = h.get(Role::Splitter, "最近打开高度").center();
+    let first = h.get(Role::Link, "10.md").rect();
+    let seventh = h.get(Role::Link, "4.md").rect();
+    assert!(seventh.bottom() <= origin.1);
+    assert!(origin.1 < seventh.bottom() + first.h);
+    assert_eq!(h.move_to(origin).cursor, CursorIcon::ResizeVertical);
+    h.drag_at(origin, (origin.0, origin.1 - 80.));
+    h.settle();
+    let moved = h.get(Role::Splitter, "最近打开高度").center();
+    assert!((origin.1 - moved.1 - 80.).abs() < 1.);
+    let recent = h.get(Role::Button, "最近打开").rect();
+    h.click_at((recent.x + 11., recent.y + recent.h / 2.));
+    h.settle();
+    assert!(h.find(Role::Link, "10.md").is_none());
+    assert!(h.get(Role::Link, "文件树").rect().y < moved.1);
+    assert!(h.find(Role::Splitter, "最近打开高度").is_none());
+    h.click(Role::Button, "文件夹");
+    h.settle();
+    assert!(h.all(Role::Link).is_empty());
+    h.click(Role::Button, "最近打开");
+    h.settle();
+    assert!(h.get(Role::Link, "1.md").rect().bottom() < h.get(Role::Button, "文件夹").rect().y);
+    h.click(Role::Button, "文件夹");
+    h.settle();
+    assert_eq!(h.get(Role::Splitter, "最近打开高度").center(), moved);
+    h.get(Role::Link, "文件树");
+}
+
+#[test]
+fn resizing_the_sidebar_keeps_the_title_and_editor_aligned_and_preserves_text() {
+    let mut h = Harness::new(Fenlune::with_draft());
+    h.resize(960, 680);
+    h.type_text("已有文字");
+    h.settle();
+    let start = h.get(Role::Splitter, "侧栏宽度").center();
+    let tab = h.get(Role::Tab, "未命名").rect();
+    let body = h.get(Role::MultilineTextInput, "当前段落").rect();
+    assert_eq!(h.move_to(start).cursor, CursorIcon::ResizeHorizontal);
+    assert_eq!(h.get(Role::MultilineTextInput, "当前段落").rect(), body);
+    h.drag_at(start, (start.0 + 90., start.1));
+    h.settle();
+    let moved = h.get(Role::Splitter, "侧栏宽度").center();
+    assert!((moved.0 - start.0 - 90.).abs() < 1.);
+    assert_eq!(h.get(Role::Tab, "未命名").rect().x, tab.x + 90.);
+    assert!(h.get(Role::MultilineTextInput, "当前段落").rect().x > moved.0);
+    h.click(Role::Button, "切换侧栏");
+    h.settle();
+    assert!(h.find(Role::Splitter, "侧栏宽度").is_none());
+    h.click(Role::Button, "切换侧栏");
+    h.settle();
+    assert_eq!(h.get(Role::Splitter, "侧栏宽度").center(), moved);
+    h.type_text("。");
+    assert_eq!(h.app.tabs.current().document.source, "已有文字。");
 }
 
 #[test]
@@ -163,8 +300,8 @@ fn drafts_only_enter_recent_files_after_a_successful_first_save() {
     let mut h = Harness::new(Fenlune::start(None));
     h.resize(960, 600);
     h.settle();
-    let recent = h.get(Role::Label, "最近打开").rect();
-    let folders = h.get(Role::Label, "文件夹").rect();
+    let recent = h.get(Role::Button, "最近打开").rect();
+    let folders = h.get(Role::Button, "文件夹").rect();
     assert!(recent.bottom() < folders.y);
     assert!(h.all(Role::Link).is_empty());
     h.click(Role::Button, "新建文件");
@@ -188,7 +325,7 @@ fn drafts_only_enter_recent_files_after_a_successful_first_save() {
     assert!(h.find(Role::Link, "未命名").is_none());
     assert_eq!(h.all(Role::Link).len(), 1);
     let saved = h.get(Role::Link, "笔记.md").rect();
-    assert!(recent.bottom() <= saved.y && saved.bottom() <= h.get(Role::Label, "文件夹").rect().y);
+    assert!(recent.bottom() <= saved.y && saved.bottom() <= h.get(Role::Button, "文件夹").rect().y);
     h.type_text("。");
     h.shortcut(Shortcut::command('n'));
     h.settle();
@@ -250,7 +387,7 @@ fn first_save_updates_the_open_folder_and_keeps_same_names_distinct() {
     h.shortcut(Shortcut::command('s'));
     choose_path(&mut h, vec![folder.join("笔记.md")]);
     h.settle();
-    let top = h.get(Role::Label, "文件夹").rect().y;
+    let top = h.get(Role::Button, "文件夹").rect().y;
     let mut recent: Vec<_> = h
         .all(Role::Link)
         .into_iter()
@@ -284,8 +421,8 @@ fn long_recent_list_and_folder_tree_scroll_independently() {
     let mut h = Harness::new(app);
     h.resize(960, 480);
     h.settle();
-    let recent = h.get(Role::Label, "最近打开").rect();
-    let folders = h.get(Role::Label, "文件夹").rect();
+    let recent = h.get(Role::Button, "最近打开").rect();
+    let folders = h.get(Role::Button, "文件夹").rect();
     let first = h.get(Role::Link, "历史 24.md").rect();
     let root = h.get(Role::Link, "笔记").rect();
     assert!(recent.bottom() <= first.y && first.bottom() < folders.y && folders.bottom() <= root.y);

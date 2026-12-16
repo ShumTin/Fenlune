@@ -8,7 +8,7 @@ use cpui::{
 use crate::style::Palette;
 use crate::workflow::{Command, file_menu};
 
-const HEIGHT: f32 = 41.0;
+pub(crate) const HEIGHT: f32 = 41.0;
 const TAB_HEIGHT: f32 = 35.0;
 const FLARE: f32 = 10.0;
 const BUTTON: f32 = 30.0;

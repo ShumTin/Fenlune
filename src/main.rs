@@ -34,7 +34,7 @@ fn main() -> Result<(), cpui::Error> {
     let local_data = env::var_os("LOCALAPPDATA").map(PathBuf::from);
     let options = Options::new(tabs::NEW_TAB)
         .size(960, 680)
-        .min_size(440, 300)
+        .min_size(app::MIN_WINDOW_WIDTH, 300)
         .decorations(false)
         .locale(Locale::zh_cn())
         .fonts(style::fonts())

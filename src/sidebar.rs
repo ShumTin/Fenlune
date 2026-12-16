@@ -3,20 +3,40 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf, absolute};
 
-use cpui::{IconName, Key, Sizing, Theme, Ui};
+use cpui::{IconName, Key, Theme, Ui};
 
-use crate::chrome::TabInfo;
+use crate::chrome::{self, TabInfo};
 use crate::reader::Heading;
 use crate::style::Palette;
 
 use self::recent::Recent;
+pub(crate) use self::splitter::Splitter;
 
 mod recent;
+mod splitter;
 #[cfg(test)]
 mod tests;
 
 const ROW_HEIGHT: f32 = 34.;
 const GROUP_HEADER: f32 = 36.;
+const HEADER: f32 = 45.;
+pub(crate) const FOOTER: f32 = 32.;
+
+struct FileGroups {
+    recent_open: bool,
+    folders_open: bool,
+    height: Splitter,
+}
+
+impl Default for FileGroups {
+    fn default() -> Self {
+        Self {
+            recent_open: true,
+            folders_open: true,
+            height: Splitter::new(GROUP_HEADER + 7. * ROW_HEIGHT + 6.),
+        }
+    }
+}
 
 pub(crate) enum SideAction {
     Open(PathBuf),
@@ -97,6 +117,7 @@ fn is_markdown(path: &Path) -> bool {
 #[derive(Default)]
 pub(crate) struct Sidebar {
     section: Section,
+    groups: FileGroups,
     recent: Recent,
     entries: Vec<Entry>,
     version: Option<(u64, u64)>,
@@ -119,6 +140,7 @@ impl Sidebar {
             self.entries.extend(children);
         }
         self.section = Section::Files;
+        self.groups.folders_open = true;
         Ok(())
     }
 
@@ -208,7 +230,7 @@ impl Sidebar {
     fn header(&mut self, ui: &mut Ui<'_>) {
         let colors = Palette::get(ui);
         ui.row()
-            .h(44)
+            .h(HEADER - 1.)
             .w_fill()
             .px(12)
             .items_center()
@@ -216,7 +238,7 @@ impl Sidebar {
                 let composing = !ui.input().preedit.is_empty();
                 let theme = Theme {
                     foreground: colors.accent,
-                    control_height: 44.0,
+                    control_height: HEADER - 1.,
                     spacing: 10.0,
                     ..ui.theme()
                 };
@@ -235,7 +257,7 @@ impl Sidebar {
                     .line();
                 });
             });
-        ui.row().w_fill().mx(14).h(1).bg(colors.line);
+        ui.row().w_fill().h(1).bg(colors.line);
     }
 
     pub fn show(
@@ -304,25 +326,49 @@ impl Sidebar {
     }
 
     fn files(&mut self, ui: &mut Ui<'_>, tabs: &[TabInfo<'_>], active: u64) -> Option<SideAction> {
-        // 记录较少时让出空间，较多时两组各自滚动，两个标题始终可见。
-        let height = GROUP_HEADER + ROW_HEIGHT * self.recent.paths.len().max(1) as f32 + 6.;
-        let recent = ui
-            .column()
-            .w_fill()
-            .h(Sizing::Percent(0.44))
-            .max_h(height)
-            .pb(6)
-            .children(|ui| {
-                group_header(ui, "最近打开");
-                // 打开历史中的旧文档后回到新首项，目录树的滚动位置不受影响。
-                ui.key(self.recent.paths.first(), |ui| {
-                    self.recent_files(ui, tabs, active)
-                })
-            });
+        let room = ui.window_size().1.floor() - chrome::HEIGHT - HEADER - FOOTER - 1.;
+        let min = GROUP_HEADER + ROW_HEIGHT + 6.;
+        let limits = min..=(room - GROUP_HEADER - ROW_HEIGHT).max(min);
+        group_header(ui, "最近打开", &mut self.groups.recent_open);
+        let height = if !self.groups.recent_open {
+            GROUP_HEADER
+        } else if !self.groups.folders_open {
+            room - GROUP_HEADER
+        } else {
+            self.groups.height.shown(&limits)
+        };
+        let recent = if self.groups.recent_open {
+            // 打开历史中的旧文档后回到新首项，目录树的滚动位置不受影响。
+            ui.key(self.recent.paths.first(), |ui| {
+                ui.column()
+                    .w_fill()
+                    .h(height - GROUP_HEADER)
+                    .pb(6)
+                    .children(|ui| self.recent_files(ui, tabs, active))
+            })
+        } else {
+            None
+        };
         let line = Palette::get(ui).line;
-        ui.row().w_fill().mx(14).h(1).bg(line);
-        group_header(ui, "文件夹");
-        let folder = self.folders(ui, tabs, active);
+        ui.row().w_fill().h(1).bg(line);
+        let folder = ui.key("folders", |ui| {
+            group_header(ui, "文件夹", &mut self.groups.folders_open);
+            if self.groups.folders_open {
+                self.folders(ui, tabs, active)
+            } else {
+                None
+            }
+        });
+        if self.groups.recent_open && self.groups.folders_open {
+            let composing = !ui.input().preedit.is_empty();
+            ui.row()
+                .absolute()
+                .inset_x(0)
+                .top(height - 3.)
+                .h(7)
+                .disabled(composing)
+                .children(|ui| self.groups.height.vertical(ui, limits));
+        }
         recent.or(folder)
     }
 
@@ -381,15 +427,31 @@ impl Sidebar {
     }
 }
 
-fn group_header(ui: &mut Ui<'_>, label: &str) {
-    ui.row()
+fn group_header(ui: &mut Ui<'_>, label: &str, open: &mut bool) {
+    let colors = Palette::get(ui);
+    let theme = Theme {
+        foreground: colors.muted,
+        muted: colors.mist,
+        row_height: GROUP_HEADER - 4.,
+        ..ui.theme()
+    };
+    let was_open = *open;
+    let composing = !ui.input().preedit.is_empty();
+    ui.column()
         .w_fill()
         .h(GROUP_HEADER)
-        .px(18)
-        .items_center()
+        .px(8)
+        .py(2)
+        .disabled(composing)
         .children(|ui| {
-            ui.text(label).muted();
+            ui.with_theme(theme, |ui| {
+                // 只复用折叠控件的标题，列表单独布局以保留整行宽度和独立滚动。
+                ui.collapsible(label).open(open).children(|_| {});
+            });
         });
+    if was_open != *open {
+        ui.request_repaint();
+    }
 }
 
 fn show_path(

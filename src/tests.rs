@@ -30,7 +30,7 @@ pub(crate) fn draft(source: &str) -> Harness<Fenlune> {
 }
 
 pub(crate) fn folder_link(h: &Harness<Fenlune>, name: &str) -> Element {
-    let top = h.get(Role::Label, "文件夹").rect().bottom();
+    let top = h.get(Role::Button, "文件夹").rect().bottom();
     h.all(Role::Link)
         .into_iter()
         .find(|link| link.name() == Some(name) && link.rect().y >= top)
