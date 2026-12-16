@@ -5,7 +5,7 @@ use cpui::{App, Appearance, IconName, Key, Shortcut, Ui, Window};
 use crate::chrome::{self, TitleAction};
 use crate::editor::View;
 use crate::sidebar::{SideAction, Sidebar};
-use crate::style::{Palette, SMALL_TEXT};
+use crate::style::Palette;
 use crate::tabs::{Tab, Tabs};
 use crate::workflow::{self, Flow};
 
@@ -195,7 +195,7 @@ impl Fenlune {
             .px(12)
             .gap(10)
             .items_center()
-            .text_size(SMALL_TEXT)
+            .text_size(12)
             .text_color(colors.muted)
             .children(|ui| {
                 if !docked {
