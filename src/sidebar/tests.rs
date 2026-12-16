@@ -5,8 +5,9 @@ use cpui_test::{Harness, Role, Setup};
 use tempfile::tempdir;
 
 use crate::app::Fenlune;
+use crate::launch;
 use crate::style;
-use crate::tests::choose_path;
+use crate::tests::{choose_path, folder_link};
 
 #[test]
 fn docked_separator_meets_the_top_edge_and_disappears_with_the_sidebar() {
@@ -60,7 +61,7 @@ fn folder_contents_appear_only_after_selection_and_subfolders_load_on_demand() {
     h.settle();
     h.click(Role::Link, "新稿.markdown");
     assert_eq!(h.app.tabs.current().document.source, "内容");
-    h.click(Role::Link, "潮汐.md");
+    h.click_at(folder_link(&h, "潮汐.md").center());
     assert_eq!(h.app.tabs.current().id, original);
     assert!(h.app.tabs.current().document.dirty());
     assert_eq!(h.app.tabs.pages.len(), 3);
@@ -97,11 +98,11 @@ fn hovered_folders_create_distinct_files_without_toggling_or_overwriting() {
         "已有文件"
     );
     assert_eq!(h.app.tabs.pages.len(), 1);
-    h.get(Role::Link, "未命名 2.md");
+    folder_link(&h, "未命名 2.md");
     h.type_text("新文档");
     h.shortcut(Shortcut::command('s'));
     assert_eq!(fs::read_to_string(&path).unwrap(), "新文档");
-    h.hover(Role::Link, "未命名 2.md");
+    h.move_to(folder_link(&h, "未命名 2.md").center());
     h.settle();
     assert!(h.find(Role::Button, create).is_none());
     h.hover(Role::Link, "笔记");
@@ -110,7 +111,7 @@ fn hovered_folders_create_distinct_files_without_toggling_or_overwriting() {
     h.settle();
     assert!(root.join("未命名.md").is_file());
     assert_eq!(h.app.tabs.pages.len(), 2);
-    h.get(Role::Link, "未命名 2.md");
+    folder_link(&h, "未命名 2.md");
 }
 
 #[test]
@@ -157,36 +158,210 @@ fn composing_prevents_sidebar_navigation() {
 }
 
 #[test]
-fn drafts_stay_in_the_file_list_before_during_and_after_first_save() {
+fn drafts_only_enter_recent_files_after_a_successful_first_save() {
     let dir = tempdir().unwrap();
     let mut h = Harness::new(Fenlune::start(None));
     h.resize(960, 600);
+    h.settle();
+    let recent = h.get(Role::Label, "最近打开").rect();
+    let folders = h.get(Role::Label, "文件夹").rect();
+    assert!(recent.bottom() < folders.y);
     assert!(h.all(Role::Link).is_empty());
     h.click(Role::Button, "新建文件");
-    h.get(Role::Link, "未命名");
+    assert!(h.all(Role::Link).is_empty());
     h.type_text("随手记");
     h.get(Role::Tab, "未命名");
-    h.get(Role::Link, "未命名");
+    assert!(h.all(Role::Link).is_empty());
     h.shortcut(Shortcut::command('s'));
     choose_path(&mut h, vec![]);
     h.settle();
-    h.get(Role::Link, "未命名");
+    assert!(h.all(Role::Link).is_empty());
     h.shortcut(Shortcut::command('s'));
     choose_path(&mut h, vec![dir.path().join("不存在").join("笔记.md")]);
     h.settle();
     h.click(Role::Button, "知道了");
     h.settle();
-    h.get(Role::Link, "未命名");
+    assert!(h.all(Role::Link).is_empty());
     h.shortcut(Shortcut::command('s'));
     choose_path(&mut h, vec![dir.path().join("笔记.md")]);
     h.settle();
     assert!(h.find(Role::Link, "未命名").is_none());
     assert_eq!(h.all(Role::Link).len(), 1);
+    let saved = h.get(Role::Link, "笔记.md").rect();
+    assert!(recent.bottom() <= saved.y && saved.bottom() <= h.get(Role::Label, "文件夹").rect().y);
     h.type_text("。");
     h.shortcut(Shortcut::command('n'));
     h.settle();
-    assert_eq!(h.all(Role::Link).len(), 2);
-    h.get(Role::Link, "未命名");
+    assert_eq!(h.all(Role::Link).len(), 1);
+    assert!(h.find(Role::Link, "未命名").is_none());
     h.click(Role::Link, "笔记.md");
     assert_eq!(h.app.tabs.current().document.source, "随手记。");
+}
+
+#[test]
+fn recent_files_reopen_closed_documents_and_reuse_dirty_tabs_in_open_order() {
+    let dir = tempdir().unwrap();
+    let one = dir.path().join("甲.md");
+    let two = dir.path().join("乙.md");
+    fs::write(&one, "旧稿").unwrap();
+    fs::write(&two, "第二篇").unwrap();
+    let mut h = Harness::new(Fenlune::start(Some(one.clone())));
+    h.resize(960, 600);
+    h.type_text("编辑");
+    let id = h.app.tabs.current().id;
+    h.app.open(two.clone());
+    h.settle();
+    assert!(h.get(Role::Link, "乙.md").rect().y < h.get(Role::Link, "甲.md").rect().y);
+    h.shortcut(Shortcut::command('w'));
+    h.settle();
+    assert_eq!(h.app.tabs.current().id, id);
+    fs::write(&two, "磁盘上的新内容").unwrap();
+    h.click(Role::Link, "乙.md");
+    h.settle();
+    assert_eq!(h.app.tabs.current().document.source, "磁盘上的新内容");
+    h.click(Role::Link, "甲.md");
+    h.settle();
+    assert_eq!(h.app.tabs.current().id, id);
+    assert_eq!(h.app.tabs.current().document.source, "编辑旧稿");
+    assert_eq!(h.app.tabs.pages.len(), 2);
+    assert_eq!(h.all(Role::Link).len(), 2);
+    assert!(h.get(Role::Link, "甲.md").rect().y < h.get(Role::Link, "乙.md").rect().y);
+    h.shortcut(Shortcut::command('s').shift());
+    choose_path(&mut h, vec![dir.path().join("副本.md")]);
+    h.settle();
+    assert!(h.get(Role::Link, "副本.md").rect().y < h.get(Role::Link, "甲.md").rect().y);
+    h.click(Role::Link, "甲.md");
+    h.settle();
+    assert_eq!(h.app.tabs.current().document.source, "旧稿");
+}
+
+#[test]
+fn first_save_updates_the_open_folder_and_keeps_same_names_distinct() {
+    let dir = tempdir().unwrap();
+    let folder = dir.path().join("海边");
+    fs::create_dir(&folder).unwrap();
+    let first = dir.path().join("笔记.md");
+    fs::write(&first, "第一篇").unwrap();
+    let mut h = Harness::new(Fenlune::start(Some(first)));
+    h.resize(960, 600);
+    h.app.sidebar.add_folder(folder.clone()).unwrap();
+    h.shortcut(Shortcut::command('n'));
+    h.type_text("另一篇");
+    h.shortcut(Shortcut::command('s'));
+    choose_path(&mut h, vec![folder.join("笔记.md")]);
+    h.settle();
+    let top = h.get(Role::Label, "文件夹").rect().y;
+    let mut recent: Vec<_> = h
+        .all(Role::Link)
+        .into_iter()
+        .filter(|link| link.name() == Some("笔记.md") && link.rect().bottom() < top)
+        .collect();
+    recent.sort_by(|a, b| a.rect().y.total_cmp(&b.rect().y));
+    assert_eq!(recent.len(), 2);
+    h.click_at(recent[1].center());
+    h.settle();
+    assert_eq!(h.app.tabs.current().document.source, "第一篇");
+    h.click_at(folder_link(&h, "笔记.md").center());
+    h.settle();
+    assert_eq!(h.app.tabs.current().document.source, "另一篇");
+    assert_eq!(h.app.tabs.pages.len(), 2);
+}
+
+#[test]
+fn long_recent_list_and_folder_tree_scroll_independently() {
+    let dir = tempdir().unwrap();
+    let root = dir.path().join("笔记");
+    fs::create_dir(&root).unwrap();
+    let mut app = Fenlune::start(None);
+    for index in 1..=24 {
+        let path = dir.path().join(format!("历史 {index:02}.md"));
+        fs::write(&path, index.to_string()).unwrap();
+        app.open(path);
+        app.tabs.close_all();
+        fs::write(root.join(format!("文稿 {index:02}.md")), "内容").unwrap();
+    }
+    app.sidebar.add_folder(root).unwrap();
+    let mut h = Harness::new(app);
+    h.resize(960, 480);
+    h.settle();
+    let recent = h.get(Role::Label, "最近打开").rect();
+    let folders = h.get(Role::Label, "文件夹").rect();
+    let first = h.get(Role::Link, "历史 24.md").rect();
+    let root = h.get(Role::Link, "笔记").rect();
+    assert!(recent.bottom() <= first.y && first.bottom() < folders.y && folders.bottom() <= root.y);
+    h.scroll_at((first.x + 10., first.y + 10.), 0., 1000.);
+    h.settle();
+    let oldest = h.get(Role::Link, "历史 05.md").center();
+    assert!(oldest.1 > recent.bottom() && oldest.1 < folders.y);
+    assert_eq!(h.get(Role::Link, "笔记").rect(), root);
+    h.scroll_at((root.x + 10., root.y + 10.), 0., 1000.);
+    h.settle();
+    assert_eq!(h.get(Role::Link, "历史 05.md").center(), oldest);
+    let last = h.get(Role::Link, "文稿 24.md").rect();
+    assert!(last.y > folders.bottom() && last.bottom() <= 480.);
+    h.click_at(oldest);
+    h.settle();
+    assert_eq!(h.app.tabs.current().document.source, "5");
+    assert_eq!(h.get(Role::Link, "历史 05.md").rect().y, first.y);
+    assert_eq!(h.get(Role::Link, "文稿 24.md").rect(), last);
+}
+
+#[test]
+fn restarting_restores_twenty_paths_without_opening_tabs_or_storing_content() {
+    let dir = tempdir().unwrap();
+    let data = dir.path().join("本机数据");
+    let history = data.join("Fenlune/recent.txt");
+    let mut app = launch(None, Some(data.clone()));
+    assert!(!history.exists());
+    let mut paths = Vec::new();
+    for index in 1..=24 {
+        let path = dir.path().join(format!("文稿 {index:02}.md"));
+        fs::write(&path, "不写入历史的正文").unwrap();
+        app.open(path.clone());
+        paths.insert(0, path);
+        app.tabs.close_all();
+    }
+    drop(app);
+    paths.truncate(20);
+    let stored = fs::read_to_string(&history).unwrap();
+    assert!(stored.lines().eq(paths.iter().map(|p| p.to_str().unwrap())));
+
+    let mut h = Harness::new(launch(None, Some(data.clone())));
+    h.resize(960, 600);
+    h.settle();
+    assert!(h.app.tabs.current().is_start());
+    assert_eq!(h.app.tabs.pages.len(), 1);
+    h.click(Role::Link, "文稿 23.md");
+    h.settle();
+    assert_eq!(h.app.tabs.current().document.path.as_ref(), Some(&paths[1]));
+    paths.swap(0, 1);
+    h.shortcut(Shortcut::command('n'));
+    h.type_text("只在编辑器里的草稿");
+    drop(h);
+
+    let first = paths.remove(9);
+    let app = launch(Some(first.clone()), Some(data.clone()));
+    paths.insert(0, first);
+    assert_eq!(app.sidebar.recent.paths, paths);
+    drop(app);
+    assert_eq!(launch(None, Some(data)).sidebar.recent.paths, paths);
+    let stored = fs::read_to_string(history).unwrap();
+    assert!(stored.lines().eq(paths.iter().map(|p| p.to_str().unwrap())));
+}
+
+#[test]
+fn unavailable_history_storage_does_not_block_documents() {
+    let dir = tempdir().unwrap();
+    let blocked = dir.path().join("Fenlune");
+    fs::write(&blocked, "已有文件").unwrap();
+    let path = dir.path().join("文章.md");
+    fs::write(&path, "内容").unwrap();
+    let mut h = Harness::new(launch(Some(path.clone()), Some(dir.path().to_owned())));
+    h.resize(960, 600);
+    h.type_text("新");
+    h.shortcut(Shortcut::command('s'));
+    h.settle();
+    h.get(Role::Link, "文章.md");
+    assert_eq!(fs::read_to_string(path).unwrap(), "新内容");
+    assert_eq!(fs::read_to_string(blocked).unwrap(), "已有文件");
 }

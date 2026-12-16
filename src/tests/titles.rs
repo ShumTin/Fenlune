@@ -7,7 +7,7 @@ use tempfile::tempdir;
 use crate::app::Fenlune;
 use crate::workflow::Flow;
 
-use super::{choose_path, draft, select_view};
+use super::{choose_path, draft, folder_link, select_view};
 
 fn edit_name(h: &mut Harness<Fenlune>, text: &str) {
     h.click(Role::TextInput, "文件名");
@@ -28,7 +28,7 @@ fn draft_name_commits_on_blur_and_survives_cancelling_the_save_picker() {
     h.click(Role::MultilineTextInput, "当前段落");
     h.settle();
     h.get(Role::Tab, "六月.笔记");
-    h.get(Role::Link, "六月.笔记");
+    assert!(h.find(Role::Link, "六月.笔记").is_none());
     assert_eq!(h.app.tabs.current().document.source, "正文");
     assert!(h.app.tabs.current().document.path.is_none());
     assert!(h.output().file_dialog.is_none());
@@ -60,7 +60,8 @@ fn opening_a_file_keeps_a_named_draft_without_body_text() {
     choose_path(&mut h, vec![path]);
     h.settle();
     assert_eq!(h.app.tabs.current().document.source, "原文");
-    h.click(Role::Link, "待写的文章");
+    assert!(h.find(Role::Link, "待写的文章").is_none());
+    h.click(Role::Tab, "待写的文章");
     h.settle();
     assert!(h.app.tabs.current().document.source.is_empty());
     assert!(h.app.tabs.current().document.path.is_none());
@@ -80,7 +81,7 @@ fn renaming_a_saved_file_preserves_its_bytes_and_unsaved_edits() {
     h.shortcut(Shortcut::command('o').shift());
     choose_path(&mut h, vec![dir.path().to_owned()]);
     h.settle();
-    assert!(h.get(Role::Link, "旧名.一.MARKDOWN").rect().y > h.get(Role::Link, "新稿.md").rect().y);
+    assert!(folder_link(&h, "旧名.一.MARKDOWN").rect().y > folder_link(&h, "新稿.md").rect().y);
     h.key(Key::End);
     h.type_text("补充");
     assert_eq!(
@@ -95,7 +96,14 @@ fn renaming_a_saved_file_preserves_its_bytes_and_unsaved_edits() {
     assert_eq!(h.app.tabs.current().document.source, "正文补充\n");
     assert!(h.app.tabs.current().document.dirty());
     assert!(h.find(Role::Link, "旧名.一.MARKDOWN").is_none());
-    assert!(h.get(Role::Link, "新名.二.MARKDOWN").rect().y < h.get(Role::Link, "新稿.md").rect().y);
+    assert!(folder_link(&h, "新名.二.MARKDOWN").rect().y < folder_link(&h, "新稿.md").rect().y);
+    assert_eq!(
+        h.all(Role::Link)
+            .iter()
+            .filter(|link| link.name() == Some("新名.二.MARKDOWN"))
+            .count(),
+        2
+    );
     h.get(Role::Tab, "新名.二.MARKDOWN");
     h.shortcut(Shortcut::command('s'));
     assert_eq!(fs::read_to_string(&new).unwrap(), "\u{feff}正文补充\r\n");

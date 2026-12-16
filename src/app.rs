@@ -106,7 +106,6 @@ impl Fenlune {
     fn sidebar_action(&mut self, action: SideAction) {
         self.floating = false;
         match action {
-            SideAction::Activate(id) => self.tabs.activate(id),
             SideAction::Open(path) => self.open(path),
             SideAction::Create(folder) => match self.tabs.create_in(&folder) {
                 Ok(path) => {

@@ -20,8 +20,18 @@ mod workflow;
 #[cfg(test)]
 mod tests;
 
+fn launch(path: Option<PathBuf>, local_data: Option<PathBuf>) -> Fenlune {
+    let mut app = Fenlune::start(path);
+    if let Some(base) = local_data.filter(|dir| dir.is_absolute()) {
+        app.sidebar
+            .restore_recent(base.join("Fenlune").join("recent.txt"));
+    }
+    app
+}
+
 fn main() -> Result<(), cpui::Error> {
     let path = env::args_os().nth(1).map(PathBuf::from);
+    let local_data = env::var_os("LOCALAPPDATA").map(PathBuf::from);
     let options = Options::new(tabs::NEW_TAB)
         .size(960, 680)
         .min_size(440, 300)
@@ -29,5 +39,5 @@ fn main() -> Result<(), cpui::Error> {
         .locale(Locale::zh_cn())
         .fonts(style::fonts())
         .themes(style::light(), style::dark());
-    cpui::run(options, Fenlune::start(path))
+    cpui::run(options, launch(path, local_data))
 }

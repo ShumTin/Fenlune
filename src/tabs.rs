@@ -334,15 +334,17 @@ impl Tabs {
         Ok(Some(self.current()))
     }
 
-    pub fn save(&mut self, id: u64, path: &Path) -> Result<(), FileError> {
+    // 只在首次保存或另存到新路径时更新最近打开的顺序。
+    pub fn save(&mut self, id: u64, path: &Path) -> Result<Option<PathBuf>, FileError> {
         let path = absolute(path)?;
         if self.owner(&path).is_some_and(|other| other != id) {
             return Err(FileError::AlreadyOpen);
         }
         let index = self.index(id);
         let tab = &mut self.pages[index];
+        let changed = tab.document.path.as_ref() != Some(&path);
         tab.document.save(&path)?;
         tab.editor.saved();
-        Ok(())
+        Ok(changed.then_some(path))
     }
 }

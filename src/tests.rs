@@ -2,7 +2,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use cpui::{App, Key, Shortcut, Window};
-use cpui_test::{Harness, Role};
+use cpui_test::{Element, Harness, Role};
 use tempfile::tempdir;
 
 use super::Fenlune;
@@ -27,6 +27,14 @@ pub(crate) fn draft(source: &str) -> Harness<Fenlune> {
     h.type_text(source);
     h.settle();
     h
+}
+
+pub(crate) fn folder_link(h: &Harness<Fenlune>, name: &str) -> Element {
+    let top = h.get(Role::Label, "文件夹").rect().bottom();
+    h.all(Role::Link)
+        .into_iter()
+        .find(|link| link.name() == Some(name) && link.rect().y >= top)
+        .unwrap_or_else(|| panic!("目录中没有 {name}"))
 }
 
 pub(crate) fn select_view(h: &mut Harness<Fenlune>, label: &str) {

@@ -3,17 +3,22 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf, absolute};
 
-use cpui::{IconName, Key, Theme, Ui};
+use cpui::{IconName, Key, Sizing, Theme, Ui};
 
 use crate::chrome::TabInfo;
 use crate::reader::Heading;
 use crate::style::Palette;
 
+use self::recent::Recent;
+
+mod recent;
 #[cfg(test)]
 mod tests;
 
+const ROW_HEIGHT: f32 = 34.;
+const GROUP_HEADER: f32 = 36.;
+
 pub(crate) enum SideAction {
-    Activate(u64),
     Open(PathBuf),
     Create(PathBuf),
     Jump(usize),
@@ -92,8 +97,8 @@ fn is_markdown(path: &Path) -> bool {
 #[derive(Default)]
 pub(crate) struct Sidebar {
     section: Section,
+    recent: Recent,
     entries: Vec<Entry>,
-    files_by_path: Vec<usize>,
     version: Option<(u64, u64)>,
     headings: Vec<Heading>,
 }
@@ -113,24 +118,16 @@ impl Sidebar {
             self.entries.push(root);
             self.entries.extend(children);
         }
-        self.index_files();
         self.section = Section::Files;
         Ok(())
     }
 
-    // 只在目录内容变化时重建索引，避免每帧为每个标签遍历整个文件夹。
-    fn index_files(&mut self) {
-        self.files_by_path.clear();
-        self.files_by_path
-            .extend((0..self.entries.len()).filter(|&i| self.entries[i].kind == EntryKind::File));
-        self.files_by_path
-            .sort_unstable_by_key(|&i| &self.entries[i].path);
+    pub fn restore_recent(&mut self, file: PathBuf) {
+        self.recent.restore(file);
     }
 
-    fn contains_file(&self, path: &Path) -> bool {
-        self.files_by_path
-            .binary_search_by(|&i| self.entries[i].path.as_path().cmp(path))
-            .is_ok()
+    pub fn opened(&mut self, path: &Path) {
+        self.recent.opened(path);
     }
 
     fn parent_index(&self, path: &Path) -> Option<usize> {
@@ -138,29 +135,36 @@ impl Sidebar {
         self.entries.iter().position(|entry| entry.path == parent)
     }
 
-    pub fn created(&mut self, path: &Path) -> io::Result<()> {
-        let Some(index) = self.parent_index(path) else {
-            return Ok(());
-        };
-        if self.entries[index].kind == EntryKind::Collapsed {
-            self.expand(index)?;
-        } else if !self.contains_file(path) {
+    pub fn saved_as(&mut self, path: &Path) {
+        self.opened(path);
+        self.show_in_folder(path);
+    }
+
+    fn show_in_folder(&mut self, path: &Path) {
+        if is_markdown(path)
+            && let Some(index) = self.parent_index(path)
+            && self.entries[index].kind == EntryKind::Expanded
+            && !self.entries.iter().any(|entry| entry.path == path)
+        {
             self.insert_file(index, path);
         }
-        self.index_files();
+    }
+
+    pub fn created(&mut self, path: &Path) -> io::Result<()> {
+        self.saved_as(path);
+        if let Some(index) = self.parent_index(path)
+            && self.entries[index].kind == EntryKind::Collapsed
+        {
+            self.expand(index)?;
+        }
         Ok(())
     }
 
     pub fn renamed(&mut self, from: &Path, to: &Path) {
-        if from != to
-            && let Some(index) = self.entries.iter().position(|entry| entry.path == from)
-        {
-            let listed = self.contains_file(to);
-            self.entries.remove(index);
-            if !listed && let Some(parent) = self.parent_index(to) {
-                self.insert_file(parent, to);
-            }
-            self.index_files();
+        if from != to {
+            self.recent.renamed(from, to);
+            self.entries.retain(|entry| entry.path != from);
+            self.show_in_folder(to);
         }
     }
 
@@ -246,14 +250,17 @@ impl Sidebar {
         let colors = Palette::get(ui);
         ui.column().fill().bg(colors.chrome).children(|ui| {
             self.header(ui);
-            ui.column().fill().pt(12).children(|ui| match self.section {
+            ui.column().fill().children(|ui| match self.section {
                 Section::Files => ui.key("files", |ui| self.files(ui, tabs, active)),
                 Section::Outline => ui.key(("outline", active), |ui| {
                     if self.version != Some((active, revision)) {
                         self.headings = outline();
                         self.version = Some((active, revision));
                     }
-                    self.outline(ui, caret)
+                    ui.column()
+                        .fill()
+                        .pt(12)
+                        .children(|ui| self.outline(ui, caret))
                 }),
             })
         })
@@ -273,7 +280,7 @@ impl Sidebar {
         let mut action = None;
         ui.list(self.headings.len())
             .h_fill()
-            .row_height(34)
+            .row_height(ROW_HEIGHT)
             .show(|ui, index| {
                 let heading = &self.headings[index];
                 let title = if heading.title.trim().is_empty() {
@@ -297,57 +304,69 @@ impl Sidebar {
     }
 
     fn files(&mut self, ui: &mut Ui<'_>, tabs: &[TabInfo<'_>], active: u64) -> Option<SideAction> {
-        // 草稿从新建起就可切换，起始页和目录中已有的文件不列入顶部。
-        let loose: Vec<_> = tabs
-            .iter()
-            .filter(|tab| !tab.start && !tab.path.is_some_and(|path| self.contains_file(path)))
-            .collect();
+        // 记录较少时让出空间，较多时两组各自滚动，两个标题始终可见。
+        let height = GROUP_HEADER + ROW_HEIGHT * self.recent.paths.len().max(1) as f32 + 6.;
+        let recent = ui
+            .column()
+            .w_fill()
+            .h(Sizing::Percent(0.44))
+            .max_h(height)
+            .pb(6)
+            .children(|ui| {
+                group_header(ui, "最近打开");
+                // 打开历史中的旧文档后回到新首项，目录树的滚动位置不受影响。
+                ui.key(self.recent.paths.first(), |ui| {
+                    self.recent_files(ui, tabs, active)
+                })
+            });
+        let line = Palette::get(ui).line;
+        ui.row().w_fill().mx(14).h(1).bg(line);
+        group_header(ui, "文件夹");
+        let folder = self.folders(ui, tabs, active);
+        recent.or(folder)
+    }
+
+    fn recent_files(
+        &self,
+        ui: &mut Ui<'_>,
+        tabs: &[TabInfo<'_>],
+        active: u64,
+    ) -> Option<SideAction> {
+        let mut action = None;
+        ui.list(self.recent.paths.len())
+            .h_fill()
+            .row_height(ROW_HEIGHT)
+            .show(|ui, row| {
+                let path = &self.recent.paths[row];
+                if show_path(ui, path, 0, EntryKind::File, tabs, active).is_some() {
+                    action = Some(SideAction::Open(path.clone()));
+                }
+            });
+        action
+    }
+
+    fn folders(
+        &mut self,
+        ui: &mut Ui<'_>,
+        tabs: &[TabInfo<'_>],
+        active: u64,
+    ) -> Option<SideAction> {
         let mut action = None;
         let mut toggle = None;
-        ui.list(loose.len() + self.entries.len())
+        ui.list(self.entries.len())
             .h_fill()
-            .row_height(34)
-            .show(|ui, row| {
-                if let Some(tab) = loose.get(row) {
-                    let item = Item {
-                        label: tab.name,
-                        path: tab.path,
-                        indent: 0,
-                        kind: Some(EntryKind::File),
-                        selected: tab.id == active,
-                        dirty: tab.dirty,
-                    };
-                    if item.show(ui).is_some() {
-                        action = Some(SideAction::Activate(tab.id));
-                    }
-                    return;
-                }
-                let index = row - loose.len();
+            .row_height(ROW_HEIGHT)
+            .show(|ui, index| {
                 let entry = &self.entries[index];
-                let tab = tabs.iter().find(|t| t.path == Some(&entry.path));
-                let name = entry
-                    .path
-                    .file_name()
-                    .unwrap_or(entry.path.as_os_str())
-                    .to_string_lossy();
-                let item = Item {
-                    label: &name,
-                    path: Some(&entry.path),
-                    indent: 16 * entry.depth.min(6),
-                    kind: Some(entry.kind),
-                    selected: tab.is_some_and(|t| t.id == active),
-                    dirty: tab.is_some_and(|t| t.dirty),
-                };
-                if let Some(clicked) = item.show(ui) {
-                    if matches!(clicked, ItemAction::Create) {
-                        action = Some(SideAction::Create(entry.path.clone()));
-                    } else if let Some(tab) = tab {
-                        action = Some(SideAction::Activate(tab.id));
-                    } else if entry.kind == EntryKind::File {
-                        action = Some(SideAction::Open(entry.path.clone()));
-                    } else {
-                        toggle = Some(index);
+                match show_path(ui, &entry.path, entry.depth, entry.kind, tabs, active) {
+                    Some(ItemAction::Create) => {
+                        action = Some(SideAction::Create(entry.path.clone()))
                     }
+                    Some(ItemAction::Open) if entry.kind == EntryKind::File => {
+                        action = Some(SideAction::Open(entry.path.clone()))
+                    }
+                    Some(ItemAction::Open) => toggle = Some(index),
+                    None => {}
                 }
             });
         if let Some(index) = toggle {
@@ -356,11 +375,45 @@ impl Sidebar {
             } else if let Err(error) = self.expand(index) {
                 return Some(SideAction::Error(format!("无法读取文件夹。\n{error}")));
             }
-            self.index_files();
             ui.request_repaint();
         }
         action
     }
+}
+
+fn group_header(ui: &mut Ui<'_>, label: &str) {
+    ui.row()
+        .w_fill()
+        .h(GROUP_HEADER)
+        .px(18)
+        .items_center()
+        .children(|ui| {
+            ui.text(label).muted();
+        });
+}
+
+fn show_path(
+    ui: &mut Ui<'_>,
+    path: &Path,
+    depth: usize,
+    kind: EntryKind,
+    tabs: &[TabInfo<'_>],
+    active: u64,
+) -> Option<ItemAction> {
+    let tab = tabs.iter().find(|tab| tab.path == Some(path));
+    let name = path
+        .file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy();
+    Item {
+        label: &name,
+        path: Some(path),
+        indent: 16 * depth.min(6),
+        kind: Some(kind),
+        selected: tab.is_some_and(|tab| tab.id == active),
+        dirty: tab.is_some_and(|tab| tab.dirty),
+    }
+    .show(ui)
 }
 
 struct Item<'a> {

@@ -201,11 +201,15 @@ pub(crate) fn file_menu(ui: &mut Ui<'_>, tab: &TabInfo<'_>) -> Option<Command> {
 impl Fenlune {
     pub(crate) fn open(&mut self, path: PathBuf) {
         match self.tabs.open(&path) {
-            Ok(Some(tab)) if tab.document.mixed() => {
-                self.flow =
-                    Flow::Notice("检测到混合换行符。保存更改前将询问是否统一为 LF。".into());
+            Ok(opened) => {
+                if opened.is_some_and(|tab| tab.document.mixed()) {
+                    self.flow =
+                        Flow::Notice("检测到混合换行符。保存更改前将询问是否统一为 LF。".into());
+                }
+                if let Some(path) = &self.tabs.current().document.path {
+                    self.sidebar.opened(path);
+                }
             }
-            Ok(_) => {}
             Err(err) => self.flow = Flow::Notice(format!("无法打开文档。\n{err}")),
         }
     }
@@ -385,17 +389,22 @@ impl Fenlune {
 
     fn write(&mut self, ui: &mut Ui<'_>, path: PathBuf, task: Save) {
         match self.tabs.save(task.id, &path) {
-            Ok(()) => match task.after {
-                After::Stay => self.tabs.current_mut().editor.activate(),
-                After::CloseTab => self.tabs.remove(task.id),
-                After::CloseAll(target) => {
-                    if let Some(next) = self.next_dirty(target) {
-                        self.flow = Flow::Saving(next);
-                    } else {
-                        self.finish_close_all(ui, target);
+            Ok(new_path) => {
+                if let Some(path) = new_path {
+                    self.sidebar.saved_as(&path);
+                }
+                match task.after {
+                    After::Stay => self.tabs.current_mut().editor.activate(),
+                    After::CloseTab => self.tabs.remove(task.id),
+                    After::CloseAll(target) => {
+                        if let Some(next) = self.next_dirty(target) {
+                            self.flow = Flow::Saving(next);
+                        } else {
+                            self.finish_close_all(ui, target);
+                        }
                     }
                 }
-            },
+            }
             Err(err) if err.is_conflict() => {
                 let name = self.tabs.get(task.id).map_or("", Tab::name);
                 // 批量保存遇到外部改动时中止关闭，另存副本不继续写入其余文稿。
