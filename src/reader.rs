@@ -1,11 +1,12 @@
 use std::iter::Peekable;
 use std::ops::Range;
 
-use cpui::{Element, RichText, Ui};
+use cpui::{Element, Response, RichText, Ui};
 use pulldown_cmark::{
     CodeBlockKind, Event, HeadingLevel, OffsetIter, Options, Parser, Tag, TagEnd,
 };
 
+pub(crate) mod hit;
 #[path = "pdf.rs"]
 pub(crate) mod pdf;
 
@@ -32,6 +33,7 @@ enum Body {
 }
 
 struct Run {
+    span: Range<usize>,
     text: String,
     bold: bool,
     italic: bool,
@@ -273,11 +275,12 @@ fn prose<'a>(
             Event::Text(text) => (text.into_string(), Style::Plain),
             Event::SoftBreak | Event::HardBreak => ("\n".into(), Style::Plain),
             Event::InlineMath(_) | Event::DisplayMath(_) | Event::InlineHtml(_) => {
-                (source.get(span)?.to_owned(), Style::Plain)
+                (source.get(span.clone())?.to_owned(), Style::Plain)
             }
             _ => continue,
         };
         let run = Run {
+            span,
             text,
             bold: bold > 0,
             italic: italic > 0,
@@ -287,7 +290,11 @@ fn prose<'a>(
             && last.bold == run.bold
             && last.italic == run.italic
             && last.style == run.style
+            && last.span.end == run.span.start
+            && last.span.len() == last.text.len()
+            && run.span.len() == run.text.len()
         {
+            last.span.end = run.span.end;
             last.text.push_str(&run.text);
         } else {
             runs.push(run);
@@ -326,10 +333,15 @@ impl Block {
         }
     }
 
-    pub(crate) fn show_live(&self, ui: &mut Ui<'_>) {
+    pub(crate) fn show_live(&self, ui: &mut Ui<'_>) -> Option<Response> {
+        let mut bounds = None;
         self.layout(ui, |ui, heading, runs| {
-            prose_text(ui, heading, runs).w_fill();
+            let (_, area) = ui.column().w_fill().children_with_response(|ui| {
+                prose_text(ui, heading, runs).w_fill();
+            });
+            bounds = Some(area);
         });
+        bounds
     }
 
     pub(crate) fn measure_live(&self, ui: &mut Ui<'_>) {
@@ -338,7 +350,11 @@ impl Block {
         });
     }
 
-    fn layout(&self, ui: &mut Ui<'_>, render: fn(&mut Ui<'_>, Option<HeadingLevel>, &[Run])) {
+    fn layout(
+        &self,
+        ui: &mut Ui<'_>,
+        render: impl FnOnce(&mut Ui<'_>, Option<HeadingLevel>, &[Run]),
+    ) {
         let level = self.depth.saturating_sub(1) + self.quotes.saturating_sub(1);
         let theme = ui.theme();
         let size = theme.font_size / theme.text_scale;

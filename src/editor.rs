@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use cpui::{Key, Response, Shortcut, Ui};
+use cpui::{CursorIcon, Key, Response, Shortcut, Ui};
 
 use crate::reader::Reader;
 
@@ -235,9 +235,8 @@ impl Editor {
         if focus && !self.view.shows_source() {
             ui.clear_focus();
         }
-        let forward = self.view == View::Live
-            && self.active.is_some_and(|p| p.input.focused())
-            && live::uses_document_keys(ui);
+        let forward =
+            self.view == View::Live && self.active.is_some_and(|p| p.uses_document_keys(ui));
         if forward && let Some(input) = self.input {
             ui.focus(&input);
             self.active = None;
@@ -300,8 +299,8 @@ impl Editor {
                 && let Some(p) = self.active
                 && p.input.rect().h > list.rect().h
             {
-                // 选区在下一轮布局生效。只滚动到光标，避免长段落总是回到段首。
-                reveal_caret(ui, &list, &p.input);
+                // 选区和折行高度在下一轮布局生效。只滚动到光标，避免长段落回到段首。
+                p.reveal_caret(ui, &list, index);
             } else if forward || changed || moved || composing {
                 if self
                     .active
@@ -325,7 +324,13 @@ impl Editor {
             return;
         }
         // 分栏或缩放会改变折行位置，CPUI 仅在移动光标或输入时自动追踪。
-        reveal_caret(ui, input, input);
+        if let Some(selection) = ui.text_selection(input) {
+            let caret = selection.caret_rect;
+            let delta = (caret.y - area.y).min(0.) + (caret.bottom() - area.bottom()).max(0.);
+            if delta != 0. {
+                ui.set_scroll_offset(input, ui.scroll_offset(input) + delta);
+            }
+        }
     }
 
     fn preview(
@@ -345,7 +350,10 @@ impl Editor {
             Paragraph::from_selection(source, reader, &mut self.live_rows, selection)
         {
             let index = paragraph.index;
-            let result = paragraph.show(ui, input, self.active.map(|p| p.start));
+            let result = paragraph.show(ui, input, self.active);
+            if result.list.hovered() {
+                ui.set_cursor(CursorIcon::Text);
+            }
             if let Some(range) = result.selection {
                 ui.select_text(input, range);
             } else {
@@ -392,6 +400,9 @@ impl Editor {
                 }
             })
         });
+        if self.view.shows_source() && area.hovered() {
+            ui.set_cursor(CursorIcon::Text);
+        }
         if self.view.shows_source()
             && area.clicked()
             && ui.input().preedit.is_empty()
@@ -415,17 +426,6 @@ impl Editor {
             ui.select_text(&input, anchor..offset);
         }
         input
-    }
-}
-
-fn reveal_caret(ui: &mut Ui<'_>, area: &Response, input: &Response) {
-    if let Some(selection) = ui.text_selection(input) {
-        let rect = area.rect();
-        let caret = selection.caret_rect;
-        let delta = (caret.y - rect.y).min(0.) + (caret.bottom() - rect.bottom()).max(0.);
-        if delta != 0. {
-            ui.set_scroll_offset(area, ui.scroll_offset(area) + delta);
-        }
     }
 }
 

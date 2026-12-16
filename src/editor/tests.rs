@@ -1,6 +1,6 @@
 use std::fs;
 
-use cpui::{Key, Rect, Shortcut};
+use cpui::{CursorIcon, Key, Rect, Shortcut};
 use cpui_test::{Harness, Role};
 use tempfile::tempdir;
 
@@ -263,6 +263,106 @@ fn active_paragraph(h: &mut Harness<Fenlune>, start: usize, text: &str) -> Rect 
 }
 
 #[test]
+fn hovering_short_live_paragraphs_keeps_both_edges_clear() {
+    let mut h = Harness::new(Fenlune::default());
+    for (addition, text) in [("", ""), ("请问", "请问"), ("\n第二行", "请问\n第二行")] {
+        if !addition.is_empty() {
+            h.type_text(addition);
+        }
+        let field = active_paragraph(&mut h, 0, text);
+        h.hover(Role::MultilineTextInput, "当前段落");
+        h.settle();
+        let image = h.snapshot();
+        let left = field.x as usize;
+        let right = field.right() as usize;
+        for y in field.y.ceil() as usize..field.bottom() as usize {
+            let row = y * image.width as usize;
+            let blank = image.pixels[row + right - 24];
+            assert!(
+                image.pixels[row + left - 22..row + left - 1]
+                    .iter()
+                    .all(|pixel| *pixel == blank),
+                "当前段落左侧不应有标记 {text:?} {field:?}"
+            );
+            assert!(
+                image.pixels[row + right - 14..row + right]
+                    .iter()
+                    .all(|pixel| *pixel == blank),
+                "段落右边缘出现滚动条 {text:?} {field:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn live_text_cursor_covers_empty_drafts_paragraphs_and_page_margins() {
+    let mut h = Harness::new(Fenlune::default());
+    h.resize(1920, 720);
+    let empty = active_paragraph(&mut h, 0, "");
+    let center = empty.x + empty.w / 2.;
+    let below = (center, empty.bottom() + 3. * empty.h);
+    assert_eq!(
+        h.hover(Role::MultilineTextInput, "当前段落").cursor,
+        CursorIcon::Text
+    );
+    assert_eq!(h.move_to(below).cursor, CursorIcon::Text);
+    assert!(!h.app.tabs.current().document.dirty());
+
+    h.type_text("上一段\n\n正在编辑");
+    let current = active_paragraph(&mut h, "上一段\n\n".len(), "正在编辑");
+    let previous = h.get(Role::Label, "上一段").rect();
+    let margin = (1920. - current.right()) / 2.;
+    let y = current.y + current.h / 2.;
+    for point in [
+        (current.x + 5., y),
+        (previous.x + 5., previous.y + previous.h / 2.),
+        (center, previous.y - previous.h / 2.),
+        (center, previous.bottom() + 1.),
+        (center, (previous.bottom() + current.y) / 2.),
+        (current.x - margin, y),
+        (current.right() + margin, y),
+        (center, current.bottom() + 3. * current.h),
+    ] {
+        assert_eq!(h.move_to(point).cursor, CursorIcon::Text, "{point:?}");
+    }
+    assert_ne!(h.hover(Role::Button, "更多操作").cursor, CursorIcon::Text);
+    assert_ne!(h.hover(Role::Tab, "大纲").cursor, CursorIcon::Text);
+    assert_ne!(h.hover(Role::Label, "未保存").cursor, CursorIcon::Text);
+    select_view(&mut h, "阅读视图");
+    assert_ne!(h.hover(Role::Label, "上一段").cursor, CursorIcon::Text);
+}
+
+#[test]
+fn source_text_cursor_includes_padding_and_stops_at_the_split_preview() {
+    for view in ["源码视图", "分栏模式"] {
+        let mut h = Harness::new(Fenlune::default());
+        h.resize(960, 680);
+        h.type_text("正文");
+        select_view(&mut h, view);
+        let input = h.get(Role::MultilineTextInput, "Markdown 源码").rect();
+        let x = input.x + input.w / 2.;
+        let y = input.y + input.h / 2.;
+        for point in [
+            (x, y),
+            (x, input.y - 8.),
+            (x, input.bottom() + 8.),
+            (input.x - 12., y),
+            (input.right() + 12., y),
+        ] {
+            assert_eq!(
+                h.move_to(point).cursor,
+                CursorIcon::Text,
+                "{view} {point:?}"
+            );
+        }
+        assert_ne!(h.hover(Role::Button, "更多操作").cursor, CursorIcon::Text);
+        if view == "分栏模式" {
+            assert_ne!(h.hover(Role::Label, "正文").cursor, CursorIcon::Text);
+        }
+    }
+}
+
+#[test]
 fn live_margin_click_below_an_empty_draft_keeps_typing_on_the_first_line() {
     let mut h = Harness::new(Fenlune::default());
     let field = active_paragraph(&mut h, 0, "");
@@ -353,6 +453,72 @@ fn clicking_source_padding_restores_editing_in_the_source_and_split_views() {
 }
 
 #[test]
+fn clicking_live_preview_uses_the_same_wrapped_positions_as_typing() {
+    let mut h = Harness::new(Fenlune::default());
+    h.resize(440, 640);
+    let prefix = "中文🌙 Fenlune 走过海边。".repeat(5);
+    let source = format!("{prefix}停下\n\n下一段");
+    h.type_text(&source);
+    h.app.tabs.current_mut().editor.jump(prefix.len());
+    h.settle();
+    let expected = h.output().ime_area.unwrap();
+    let field = h.get(Role::MultilineTextInput, "当前段落").rect();
+    assert!(expected.y > field.y);
+    h.shortcut(Shortcut::command(Key::End));
+    h.settle();
+    h.click_at((expected.x, expected.y + 5.));
+    h.type_text("请");
+    assert_eq!(
+        h.app.tabs.current().document.source,
+        format!("{prefix}请停下\n\n下一段")
+    );
+    h.key(Key::Undo);
+    assert_eq!(h.app.tabs.current().document.source, source);
+}
+
+#[test]
+fn clicking_inside_a_styled_preview_preserves_markdown_and_utf8() {
+    let fonts = cpui::FontSystem::new(&cpui_test::fonts()).unwrap();
+    for (source, label, left, expected) in [
+        (
+            "甲&amp;乙",
+            "甲&乙",
+            fonts.measure(cpui::Font::ui(16.), "甲&") - 1.,
+            "甲&amp;色乙",
+        ),
+        (
+            "## 月光",
+            "月光",
+            fonts.measure(cpui::Font::ui(22.).bold(), "月"),
+            "## 月色光",
+        ),
+        (
+            "- **海风**",
+            "海风",
+            fonts.measure(cpui::Font::ui(16.).bold(), "海"),
+            "- **海色风**",
+        ),
+        (
+            "前🌙**夜空**",
+            "前🌙夜空",
+            fonts.measure(cpui::Font::ui(16.), "前🌙")
+                + fonts.measure(cpui::Font::ui(16.).bold(), "夜"),
+            "前🌙**夜色空**",
+        ),
+    ] {
+        let mut h = Harness::new(Fenlune::default());
+        h.type_text(&format!("首段\n\n{source}\n\n末段"));
+        let text = h.get(Role::Label, label).rect();
+        h.click_at((text.x + left, text.y + 5.));
+        h.type_text("色");
+        assert_eq!(
+            h.app.tabs.current().document.source,
+            format!("首段\n\n{expected}\n\n末段")
+        );
+    }
+}
+
+#[test]
 fn live_margin_click_on_a_multiline_paragraph_appends_to_the_clicked_line() {
     let mut h = Harness::new(Fenlune::default());
     h.type_text("期待无期\n去\n\n末段");
@@ -396,6 +562,30 @@ fn live_blank_lines_between_paragraphs_are_independent_and_keep_neighbours_in_pl
         active_paragraph(&mut h, "上文🌙\n\n".len(), "  ").y,
         middle.y
     );
+}
+
+#[test]
+fn clicking_past_spaces_on_an_inactive_blank_line_keeps_the_indent() {
+    let mut h = Harness::new(Fenlune::default());
+    h.type_text("甲\n\n  \n\n乙");
+    let first = h.get(Role::Label, "甲").rect();
+    let last = h.get(Role::MultilineTextInput, "当前段落").rect();
+    h.click_at((first.right() - 8., (first.bottom() + last.y) / 2.));
+    h.type_text("中");
+    assert_eq!(h.app.tabs.current().document.source, "甲\n\n  中\n\n乙");
+}
+
+#[test]
+fn repeated_backspace_in_one_frame_crosses_the_paragraph_boundary() {
+    let mut h = Harness::new(Fenlune::default());
+    h.type_text("甲\n\n乙");
+    h.ctx.input.push_key(Key::Backspace);
+    h.ctx.input.push_key(Key::Backspace);
+    h.settle();
+    assert_eq!(h.app.tabs.current().document.source, "甲\n");
+    active_paragraph(&mut h, "甲\n".len(), "");
+    h.key(Key::Undo);
+    assert_eq!(h.app.tabs.current().document.source, "甲\n\n乙");
 }
 
 #[test]
@@ -547,6 +737,37 @@ fn short_drag_released_in_the_next_paragraph_padding_selects_only_that_paragraph
 }
 
 #[test]
+fn live_arrow_keys_follow_the_visible_heading_wraps() {
+    let mut h = Harness::new(Fenlune::default());
+    h.resize(440, 600);
+    let heading = format!("# {}", "正文".repeat(32));
+    h.type_text(&format!("{heading}\n\n末段"));
+    h.shortcut(Shortcut::command(Key::Home));
+    active_paragraph(&mut h, 0, &heading);
+    let first = h.output().ime_area.unwrap();
+    h.key(Key::Down);
+    h.settle();
+    let next = h.output().ime_area.unwrap();
+    assert!(
+        (next.y - first.y - first.h).abs() < 2.,
+        "{first:?} {next:?}"
+    );
+    h.key(Key::Up);
+    h.settle();
+    assert_eq!(h.output().ime_area.unwrap(), first);
+    h.key(Key::Right);
+    h.key(Key::Right);
+    h.key(Key::Right);
+    h.key(Key::Backspace);
+    h.type_text("插入");
+    assert_eq!(
+        h.app.tabs.current().document.source,
+        format!("# 插入{}\n\n末段", &heading["# 正".len()..])
+    );
+    assert_eq!(h.app.tabs.current().editor.view, View::Live);
+}
+
+#[test]
 fn live_end_of_a_wrapped_paragraph_is_visible_in_a_short_window() {
     let mut h = Harness::new(Fenlune::default());
     h.resize(440, 300);
@@ -563,6 +784,29 @@ fn live_end_of_a_wrapped_paragraph_is_visible_in_a_short_window() {
     assert!(h.app.tabs.current().document.source.ends_with("结尾🌙"));
     let caret = h.output().ime_area.expect("输入后光标仍可见");
     assert!(caret.y > top && caret.bottom() <= bottom, "{caret:?}");
+    h.type_text(&"继续输入。".repeat(12));
+    h.settle();
+    let caret = h.output().ime_area.expect("段末输入新增折行后仍可见");
+    assert!(caret.y > top && caret.bottom() <= bottom, "{caret:?}");
+    for width in [640, 440] {
+        h.resize(width, 300);
+        h.settle();
+        let caret = h.output().ime_area.expect("窗口缩放后光标仍可见");
+        assert!(caret.y > top && caret.bottom() <= bottom, "{caret:?}");
+    }
+    h.compose("yueguang");
+    h.settle();
+    let caret = h.output().ime_area.expect("组词时输入法仍可见");
+    assert!(caret.y > top && caret.bottom() <= bottom, "{caret:?}");
+    h.type_text("月光");
+    assert!(
+        h.app
+            .tabs
+            .current()
+            .document
+            .source
+            .ends_with("继续输入。月光")
+    );
     for _ in 0..12 {
         h.key(Key::Up);
     }

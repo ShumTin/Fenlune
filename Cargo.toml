@@ -1,15 +1,17 @@
 [package]
 name = "fenlune"
-version = "0.4.0-alpha.5"
+version = "0.4.0-alpha.6"
 edition = "2024"
 
 [dependencies]
 cpui = "0.3.0"
+icu_segmenter = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
 pdf-writer = "0.16.0"
 pulldown-cmark = { version = "0.13.6", default-features = false }
 skrifa = "0.50.0"
 subsetter = { version = "0.2.6", default-features = false }
 tempfile = "3.27.0"
+unicode-segmentation = "1.14.0"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_System_Com", "Win32_UI_Shell_Common"] }
