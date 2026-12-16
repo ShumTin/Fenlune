@@ -121,7 +121,7 @@ impl Fenlune {
                         ui,
                         &tabs,
                         tab.id,
-                        &tab.document.source,
+                        || tab.editor.outline(&tab.document.source),
                         tab.revision,
                         tab.editor.caret(ui),
                     );

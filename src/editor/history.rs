@@ -70,7 +70,7 @@ impl History {
         new: &str,
         before: Range<usize>,
         after: Range<usize>,
-    ) {
+    ) -> Option<Range<usize>> {
         let typing = self.pending_typing.take();
         // 常规输入仅比较光标两侧，避免逐字符解码整篇文稿。
         let start = before.start.min(before.end).min(after.end);
@@ -85,7 +85,7 @@ impl History {
             replacement(old, new)
         };
         if &old[span.clone()] == text {
-            return;
+            return None;
         }
         self.steps.truncate(self.done);
         let consecutive = self
@@ -111,6 +111,10 @@ impl History {
                 after,
             });
         }
+        // 本次纯插入的范围不包含上一次连续输入，供排版复用。
+        let inserted = span
+            .is_empty()
+            .then_some(span.start..span.start + text.len());
         old.replace_range(span, text);
         // 超大粘贴本身仍能撤销，此时仅留最近一步。
         let mut bytes: usize = self
@@ -123,6 +127,7 @@ impl History {
             bytes -= first.removed.len() + first.inserted.len();
         }
         self.done = self.steps.len();
+        inserted
     }
 
     pub fn undo(&mut self, source: &mut String) -> Option<Range<usize>> {

@@ -9,14 +9,17 @@ use pulldown_cmark::{
 pub(crate) mod hit;
 #[path = "pdf.rs"]
 pub(crate) mod pdf;
+mod update;
 
 #[cfg(test)]
 mod tests;
 
+#[cfg_attr(test, derive(Debug, PartialEq))]
 pub(crate) struct Reader {
     pub(crate) blocks: Vec<Block>,
 }
 
+#[cfg_attr(test, derive(Debug, PartialEq))]
 pub(crate) struct Block {
     pub(crate) range: Range<usize>,
     pub(crate) bullet: Option<Bullet>,
@@ -28,6 +31,7 @@ pub(crate) struct Block {
 }
 
 #[derive(Clone, Copy)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
 pub(crate) struct Bullet {
     pub marker: usize,
     pub content: usize,
@@ -48,6 +52,7 @@ pub(crate) enum InlineStyle {
     Link,
 }
 
+#[cfg_attr(test, derive(Debug, PartialEq))]
 enum Body {
     Prose(Option<HeadingLevel>, Vec<Run>),
     Code {
@@ -59,11 +64,13 @@ enum Body {
     Rule,
 }
 
+#[cfg_attr(test, derive(Debug, PartialEq))]
 struct CodeSpan {
     visible: Range<usize>,
     source: Range<usize>,
 }
 
+#[cfg_attr(test, derive(Debug, PartialEq))]
 struct Run {
     span: Range<usize>,
     text: String,
@@ -109,16 +116,33 @@ impl Run {
 }
 
 #[derive(PartialEq)]
+#[cfg_attr(test, derive(Debug))]
 enum Style {
     Plain,
     Code,
     Destination,
 }
 
+#[cfg_attr(test, derive(Debug, PartialEq))]
 pub(crate) struct Heading {
     pub offset: usize,
     pub level: usize,
     pub title: String,
+}
+
+impl Heading {
+    fn new(offset: usize, level: HeadingLevel, runs: &[Run]) -> Self {
+        let title: String = runs
+            .iter()
+            .filter(|run| run.style != Style::Destination)
+            .map(|run| run.text.as_str())
+            .collect();
+        Self {
+            offset,
+            level: level as usize,
+            title: title.replace(['\n', '\r'], " "),
+        }
+    }
 }
 
 fn events(source: &str) -> Peekable<OffsetIter<'_>> {
@@ -140,22 +164,29 @@ pub(crate) fn outline(source: &str) -> Vec<Heading> {
             prose(source, event, &mut range, &mut events, &mut Vec::new())
             && let Some(line) = source_lines(source, range)
         {
-            let title: String = runs
-                .iter()
-                .filter(|run| run.style != Style::Destination)
-                .map(|run| run.text.as_str())
-                .collect();
-            headings.push(Heading {
-                offset: line.start,
-                level: level as usize,
-                title: title.replace(['\n', '\r'], " "),
-            });
+            headings.push(Heading::new(line.start, level, &runs));
         }
     }
     headings
 }
 
 impl Reader {
+    pub(crate) fn headings(&self) -> Option<Vec<Heading>> {
+        // 整篇以原文兜底时无法从排版块推断标题，改由大纲单独解析。
+        if let [block] = self.blocks.as_slice()
+            && matches!(block.body, Body::Literal(_))
+        {
+            return None;
+        }
+        let mut headings = Vec::new();
+        for block in &self.blocks {
+            if let Body::Prose(Some(level), runs) = &block.body {
+                headings.push(Heading::new(block.range.start, *level, runs));
+            }
+        }
+        Some(headings)
+    }
+
     pub(crate) fn parse(source: &str) -> Self {
         if let Some(blocks) = Self::parse_blocks(source)
             && !blocks.is_empty()

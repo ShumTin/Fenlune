@@ -110,6 +110,13 @@ impl Editor {
         self.selection(ui).end
     }
 
+    pub fn outline(&self, source: &str) -> Vec<crate::reader::Heading> {
+        self.reader
+            .as_ref()
+            .and_then(Reader::headings)
+            .unwrap_or_else(|| crate::reader::outline(source))
+    }
+
     fn selection(&self, ui: &Ui<'_>) -> Range<usize> {
         self.input
             .and_then(|r| ui.text_selection(&r))
@@ -214,15 +221,24 @@ impl Editor {
         let Some(range) = selected else { return false };
         ui.select_text(&input, range);
         self.snapshot = None;
+        self.reader = None;
         self.activate();
         true
     }
 
     fn record(&mut self, ui: &Ui<'_>, source: &str, before: Range<usize>) {
         let after = self.selection(ui);
-        if let Some(snapshot) = &mut self.snapshot {
-            self.history.record(snapshot, source, before, after);
+        let insertion = self
+            .snapshot
+            .as_mut()
+            .and_then(|old| self.history.record(old, source, before, after));
+        if let Some(range) = insertion
+            && let Some(reader) = self.reader.as_mut()
+            && reader.try_insert(source, range)
+        {
+            return;
         }
+        self.reader = None;
     }
 
     pub fn show(&mut self, ui: &mut Ui<'_>, source: &mut String, previous: View) -> bool {
@@ -285,7 +301,6 @@ impl Editor {
             }
             let changed = input.changed() || replayed;
             if changed {
-                self.reader = None;
                 self.live_rows.clear();
             }
             if self.view.shows_source() {

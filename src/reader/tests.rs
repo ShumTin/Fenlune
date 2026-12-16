@@ -4,10 +4,86 @@ use cpui_test::{Harness, Role};
 use super::{Body, InlineStyle, Reader, Style, outline, source_lines};
 
 #[test]
+fn inserting_plain_text_keeps_every_source_range_equal_to_a_full_parse() {
+    let mut source = concat!(
+        "# 月下手记\n\n普通文字。\n\n- **粗 *斜🌙*** 和 [文档](a(b))\n",
+        "  + ![图](a.png) 和 `代码`\n\n~~~rust\n第一行\n\n末行\n~~~\n\n",
+        "> 引用\n\n---\n\n| 表头 |\n|---|\n| 内容 |\n\n## 第 2 节\n\n结尾"
+    )
+    .to_owned();
+    let mut reader = Reader::parse(&source);
+    for (left, text) in [
+        ("手记", "光"),
+        ("# ", "新"),
+        ("月", "下"),
+        ("普通", "汉字"),
+        ("第 ", "12"),
+        ("结尾", "abc"),
+    ] {
+        let pos = source.find(left).unwrap() + left.len();
+        source.insert_str(pos, text);
+        assert!(
+            reader.try_insert(&source, pos..pos + text.len()),
+            "{source}"
+        );
+        assert_eq!(reader, Reader::parse(&source));
+        assert_eq!(reader.headings(), Some(outline(&source)));
+    }
+}
+
+#[test]
+fn uncertain_edits_leave_the_old_parse_untouched() {
+    for (left, insertion, right) in [
+        ("# 标题", "\n", "正文"),
+        ("#", "汉", " 标题"),
+        ("标题", "字", "\n---"),
+        ("甲", "乙", "\n正文"),
+        ("", "字", "  缩进"),
+        ("", "字", ""),
+        ("正文", "*", ""),
+        ("甲", "乙", " **格式**"),
+        ("*未闭合", "字", ""),
+        ("- 列表", "字", ""),
+        ("> 引用", "字", ""),
+        ("~~~\n代码", "字", "\n~~~"),
+        ("# 标题", "字", "\n\n[x]\n\n[x]: abc"),
+    ] {
+        let old = format!("{left}{right}");
+        let new = format!("{left}{insertion}{right}");
+        let mut reader = Reader::parse(&old);
+        assert!(
+            !reader.try_insert(&new, left.len()..left.len() + insertion.len()),
+            "{old}"
+        );
+        assert_eq!(reader, Reader::parse(&old));
+    }
+}
+
+#[test]
+fn plain_text_requires_the_same_unstyled_source_and_display() {
+    for text in ["普通文字。", "plain 🌙"] {
+        assert!(Reader::parse(text).blocks[0].plain_text(text));
+    }
+    for text in [
+        "# 标题",
+        "> 引用",
+        "- 列表",
+        "  缩进",
+        "a &amp; b",
+        "**粗体**",
+        "`代码`",
+        "[名称](a)",
+    ] {
+        assert!(!Reader::parse(text).blocks[0].plain_text(text), "{text}");
+    }
+}
+
+#[test]
 fn outline_uses_heading_lines_and_excludes_fenced_text_and_link_targets() {
     let source = "  # **月光**🌙\n\n~~~\n## 示例\n~~~\n\n[灯塔](a.md) 与 `船`\n----\n\n> ### 引用";
     let headings = outline(source);
     let reader = Reader::parse(source);
+    assert_eq!(reader.headings().as_deref(), Some(headings.as_slice()));
     let expected = [
         ("  #", 1, "月光🌙"),
         ("[灯塔]", 2, "灯塔 与 船"),
@@ -21,6 +97,14 @@ fn outline_uses_heading_lines_and_excludes_fenced_text_and_link_targets() {
         let block = &reader.blocks[reader.block_at(heading.offset)];
         assert_eq!(block.range.start, heading.offset);
     }
+}
+
+#[test]
+fn cached_outline_distinguishes_no_heading_from_a_literal_fallback() {
+    let simple = Reader::parse("正文\n\n> 引用");
+    assert_eq!(simple.headings(), Some(Vec::new()));
+    let raw = Reader::parse("[来源]: file.md");
+    assert_eq!(raw.headings(), None);
 }
 
 #[test]

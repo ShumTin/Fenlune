@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf, absolute};
 use cpui::{IconName, Key, Theme, Ui};
 
 use crate::chrome::TabInfo;
-use crate::reader::{self, Heading};
+use crate::reader::Heading;
 use crate::style::Palette;
 
 #[cfg(test)]
@@ -193,7 +193,7 @@ impl Sidebar {
         ui: &mut Ui<'_>,
         tabs: &[TabInfo<'_>],
         active: u64,
-        source: &str,
+        outline: impl FnOnce() -> Vec<Heading>,
         revision: u64,
         caret: usize,
     ) -> Option<SideAction> {
@@ -204,7 +204,7 @@ impl Sidebar {
                 Section::Files => ui.key("files", |ui| self.files(ui, tabs, active)),
                 Section::Outline => ui.key(("outline", active), |ui| {
                     if self.version != Some((active, revision)) {
-                        self.headings = reader::outline(source);
+                        self.headings = outline();
                         self.version = Some((active, revision));
                     }
                     self.outline(ui, caret)

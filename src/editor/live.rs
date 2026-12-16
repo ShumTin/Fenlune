@@ -138,7 +138,7 @@ impl Row {
             return Some(area);
         };
         let bounds = block.show_live(ui, source, selection);
-        if block.editable() {
+        if block.editable() && !block.plain_text(source) {
             measure_source(ui, source, block);
         }
         bounds
@@ -603,7 +603,7 @@ impl<'a> Paragraph<'a> {
         previous: Option<Response>,
         projection: &Projection<'_>,
     ) -> Response {
-        if let Some(block) = block {
+        if let Some(block) = block.filter(|b| !b.plain_text(self.source)) {
             let (line, advance) = line_metrics(ui);
             ui.column()
                 .w_fill()
