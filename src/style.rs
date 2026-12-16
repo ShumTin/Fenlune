@@ -4,8 +4,14 @@ use cpui::{Font, FontSystem};
 #[cfg(all(test, windows))]
 use cpui_test::{Harness, Setup};
 
+pub(crate) const CODE_SCALE: f32 = 0.85;
+
 pub(crate) fn code_size(size: f32) -> f32 {
-    size * 0.85
+    size * CODE_SCALE
+}
+
+pub(crate) fn code_line_height(theme: Theme) -> f32 {
+    (theme.font_size / theme.text_scale * 1.45).round() * theme.text_scale
 }
 
 // 只指定等宽字体，正文和缺字回退仍交给 CPUI。

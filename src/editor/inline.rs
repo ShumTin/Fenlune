@@ -91,11 +91,13 @@ impl<'a> Projection<'a> {
             Cow::Owned(text)
         };
         // 行内代码中没有嵌套语法，两个相邻定界符之间是可见代码。
-        let code = markers
+        let mut code = Vec::new();
+        for pair in markers
             .windows(2)
             .filter(|pair| pair[0].style == InlineStyle::Code && pair[0].edge == Edge::Open)
-            .map(|pair| pair[0].shown.end..pair[1].shown.start)
-            .collect();
+        {
+            hit::push_code(&mut code, pair[0].shown.end..pair[1].shown.start);
+        }
         Self {
             text,
             source,

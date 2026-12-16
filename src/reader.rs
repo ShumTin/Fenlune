@@ -1,11 +1,13 @@
 use std::iter::Peekable;
 use std::ops::Range;
+use std::sync::OnceLock;
 
 use cpui::{Color, Element, Font, Response, RichText, Sizing, Ui};
 use pulldown_cmark::{
     CodeBlockKind, Event, HeadingLevel, OffsetIter, Options, Parser, Tag, TagEnd,
 };
 
+mod code;
 pub(crate) mod hit;
 pub(crate) mod mixed;
 #[path = "pdf.rs"]
@@ -60,6 +62,7 @@ enum Body {
         language: String,
         text: String,
         spans: Vec<CodeSpan>,
+        syntax: OnceLock<Vec<code::Highlight>>,
     },
     Literal(String),
     Rule,
@@ -350,6 +353,7 @@ fn code_block(kind: CodeBlockKind<'_>, events: &mut Peekable<OffsetIter<'_>>) ->
         language,
         text,
         spans,
+        syntax: OnceLock::new(),
     }
 }
 
@@ -688,19 +692,17 @@ impl Block {
             let size = theme.font_size / theme.text_scale;
             match &self.body {
                 Body::Prose(heading, runs) => render(ui, *heading, runs),
-                Body::Code { language, text, .. } => ui
-                    .column()
-                    .w_fill()
-                    .p(14)
-                    .gap(6)
-                    .bg_muted()
-                    .rounded_md()
-                    .children(|ui| {
-                        if !language.is_empty() {
-                            ui.text(language).text_sm().muted().w_fill();
-                        }
-                        Some(mono_text(ui, text.strip_suffix('\n').unwrap_or(text), size))
-                    }),
+                Body::Code {
+                    language,
+                    text,
+                    syntax,
+                    ..
+                } => {
+                    let name = code::language_name(language);
+                    let text = text.strip_suffix('\n').unwrap_or(text);
+                    let colors = syntax.get_or_init(|| code::highlight(name, text));
+                    Some(code::show(ui, name, text, colors))
+                }
                 Body::Literal(text) => Some(mono_text(ui, text, size)),
                 Body::Rule => {
                     ui.separator();

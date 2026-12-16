@@ -17,6 +17,17 @@ pub(crate) enum Content<'a> {
     Inline(&'a [Range<usize>]),
 }
 
+// 选区可能把同一段代码切成几个样式片段，只有整段的首尾需要留白。
+pub(crate) fn push_code(ranges: &mut Vec<Range<usize>>, range: Range<usize>) {
+    if let Some(last) = ranges.last_mut()
+        && last.end == range.start
+    {
+        last.end = range.end;
+    } else if !range.is_empty() {
+        ranges.push(range);
+    }
+}
+
 struct Span {
     visible: Range<usize>,
     source: Range<usize>,
@@ -85,7 +96,7 @@ impl<'a> Paragraph<'a> {
                     let start = text.len();
                     text.push_str(&run.text);
                     if run.style == Style::Code {
-                        code.to_mut().push(start..text.len());
+                        push_code(code.to_mut(), start..text.len());
                     }
                     spans.push(Span {
                         visible: start..text.len(),
@@ -124,15 +135,22 @@ impl<'a> Paragraph<'a> {
             }
             let start = range.start;
             let mut end = range.end;
-            let mut font = self.font;
-            if let Some(code) = self.code.get(i) {
-                if start < code.start {
-                    end = end.min(code.start);
-                } else {
-                    end = end.min(code.end);
-                    font = Font::mono(code_size(font.size));
+            let next = self.code.get(i);
+            let code = next.filter(|r| r.start <= start);
+            let outer = x;
+            let font = if let Some(run) = code {
+                end = end.min(run.end);
+                let size = code_size(self.font.size);
+                if start == run.start {
+                    x += size * 0.4;
                 }
-            }
+                Font::mono(size)
+            } else {
+                if let Some(run) = next {
+                    end = end.min(run.start);
+                }
+                self.font
+            };
             let left = x;
             if self.text.as_bytes()[start] == b'\t' {
                 end = start + 1;
@@ -147,6 +165,10 @@ impl<'a> Paragraph<'a> {
                 }
                 x += self.fonts.measure(font, &self.text[start..end]);
             }
+            let right = x;
+            if code.is_some_and(|r| r.end == end) {
+                x += font.size * 0.4;
+            }
             range.start = end;
             while self.code.get(i).is_some_and(|r| r.end <= end) {
                 i += 1;
@@ -155,7 +177,8 @@ impl<'a> Paragraph<'a> {
                 bytes: start..end,
                 font,
                 left,
-                right: x,
+                right,
+                background: code.map(|_| outer..x),
             })
         })
     }
@@ -164,7 +187,9 @@ impl<'a> Paragraph<'a> {
         if self.code.is_empty() {
             return self.fonts.measure(self.font, &self.text[bytes]);
         }
-        self.pieces(bytes).last().map_or(0., |part| part.right)
+        self.pieces(bytes)
+            .last()
+            .map_or(0., |part| part.background.map_or(part.right, |bg| bg.end))
     }
 
     fn index_at(&self, line: Range<usize>, x: f32) -> usize {
@@ -176,6 +201,9 @@ impl<'a> Paragraph<'a> {
                     .index_at(self.font, text, TextDirection::of(text), x);
         }
         for part in self.pieces(line.clone()) {
+            if x < part.left {
+                return part.bytes.start;
+            }
             if x < part.right {
                 let text = &self.text[part.bytes.clone()];
                 let index = if text == "\t" {
@@ -198,8 +226,12 @@ impl<'a> Paragraph<'a> {
                 .fonts
                 .caret_x(self.font, text, TextDirection::of(text), index);
         }
+        let end = line.end;
         for part in self.pieces(line) {
-            if pos <= part.bytes.end {
+            // 与反引号交界时，插入点贴着代码文字，留白中没有额外的光标位置。
+            if pos < part.bytes.end
+                || (pos == part.bytes.end && (part.background.is_some() || pos == end))
+            {
                 let index = pos - part.bytes.start;
                 let text = &self.text[part.bytes];
                 if text == "\t" {
@@ -305,6 +337,7 @@ pub(super) struct Piece {
     pub(super) font: Font,
     pub(super) left: f32,
     pub(super) right: f32,
+    pub(super) background: Option<Range<f32>>,
 }
 
 impl Block {
@@ -408,13 +441,8 @@ pub(crate) fn inline_cursor(
     Paragraph::new(ui, text, 0..text.len(), Content::Inline(code)).cursor(caret, width, advance)
 }
 
-pub(super) fn inline_layout(
-    ui: &Ui<'_>,
-    text: &str,
-    code: &[Range<usize>],
-    width: f32,
-) -> Vec<Vec<Piece>> {
-    let paragraph = Paragraph::new(ui, text, 0..text.len(), Content::Inline(code));
+pub(super) fn layout(ui: &Ui<'_>, text: &str, content: Content<'_>, width: f32) -> Vec<Vec<Piece>> {
+    let paragraph = Paragraph::new(ui, text, 0..text.len(), content);
     let mut lines = Vec::new();
     let mut start = 0;
     let (_, last) = paragraph.line(width, |_, next| {

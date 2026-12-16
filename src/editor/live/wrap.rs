@@ -129,7 +129,7 @@ mod tests {
             h.settle();
             let check = |h: &Harness<Fenlune>| {
                 let area = h.get(Role::Label, code).rect();
-                assert_eq!(area.h, (size * 1.5).round(), "{body}: {area:?}");
+                assert_eq!(area.h, (size * 1.45).round(), "{body}: {area:?}");
                 assert_eq!(h.get(Role::Label, html).rect().h, body as f32 * 1.5);
                 area
             };

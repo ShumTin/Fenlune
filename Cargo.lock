@@ -765,7 +765,7 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
 name = "fenlune"
-version = "0.4.0-alpha.13"
+version = "0.4.0-alpha.14"
 dependencies = [
  "cpui",
  "cpui-test",
@@ -776,6 +776,7 @@ dependencies = [
  "subsetter",
  "tempfile",
  "unicode-segmentation",
+ "winc-syntax",
  "windows-sys 0.61.2",
 ]
 
@@ -1826,6 +1827,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ropey"
+version = "1.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "93411e420bcd1a75ddd1dc3caf18c23155eda2c090631a85af21ba19e97093b5"
+dependencies = [
+ "smallvec",
+ "str_indices",
+]
+
+[[package]]
 name = "rustc-hash"
 version = "2.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2082,6 +2093,12 @@ name = "static_assertions"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
+
+[[package]]
+name = "str_indices"
+version = "0.4.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d08889ec5408683408db66ad89e0e1f93dff55c73a4ccc71c427d5b277ee47e6"
 
 [[package]]
 name = "strict-num"
@@ -2360,6 +2377,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8d309bcbf7a8c8c9b320728bfe9b8c49c0f177e26fd5bff47528db4cb7df8ddc"
 
 [[package]]
+name = "unicode-width"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557"
+
+[[package]]
 name = "utf8_iter"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2573,6 +2596,31 @@ checksum = "5a6580f308b1fad9207618087a65c04e7a10bc77e02c8e84e9b00dd4b12fa0bb"
 dependencies = [
  "js-sys",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "winc-core"
+version = "0.0.0"
+source = "git+https://github.com/DEEIX-AI/Winc?rev=d92e169e1ad59ee0512ce444d9adfd29a1ac541d#d92e169e1ad59ee0512ce444d9adfd29a1ac541d"
+dependencies = [
+ "ropey",
+ "unicode-segmentation",
+ "unicode-width",
+ "winc-emoji",
+]
+
+[[package]]
+name = "winc-emoji"
+version = "0.0.0"
+source = "git+https://github.com/DEEIX-AI/Winc?rev=d92e169e1ad59ee0512ce444d9adfd29a1ac541d#d92e169e1ad59ee0512ce444d9adfd29a1ac541d"
+
+[[package]]
+name = "winc-syntax"
+version = "0.0.0"
+source = "git+https://github.com/DEEIX-AI/Winc?rev=d92e169e1ad59ee0512ce444d9adfd29a1ac541d#d92e169e1ad59ee0512ce444d9adfd29a1ac541d"
+dependencies = [
+ "ropey",
+ "winc-core",
 ]
 
 [[package]]

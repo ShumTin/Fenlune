@@ -1,5 +1,5 @@
 use cpui::accesskit::Role;
-use cpui::{Font, Painter, Rect, Sizing, Ui};
+use cpui::{Font, Metrics, Painter, Rect, Sizing, Ui};
 
 use super::{Fragment, hit};
 use crate::style::code_size;
@@ -9,6 +9,7 @@ use crate::style::code_size;
 pub(crate) struct Layout<'a> {
     text: String,
     spans: Vec<Span<'a>>,
+    backgrounds: Vec<Rect>,
     height: f32,
 }
 
@@ -17,6 +18,15 @@ struct Span<'a> {
     font: Font,
     rect: Rect,
     top: f32,
+}
+
+// CPUI 的画布文字按大写字母高度居中，和直接使用字体上升高度的基线不同。
+fn baseline(m: &Metrics) -> f32 {
+    if m.cap_height > 0. {
+        (m.ascent + m.descent + m.cap_height) / 2.
+    } else {
+        m.ascent
+    }
 }
 
 impl<'a> Layout<'a> {
@@ -31,24 +41,45 @@ impl<'a> Layout<'a> {
         for part in parts {
             let start = text.len();
             text.push_str(part.text);
-            if part.code && start < text.len() {
-                code.push(start..text.len());
+            if part.code {
+                hit::push_code(&mut code, start..text.len());
             }
         }
         let width = ui.available_width();
-        let rows = hit::inline_layout(ui, &text, &code, width);
+        let rows = hit::layout(ui, &text, hit::Content::Inline(&code), width);
         let fonts = ui.font_system();
         let size = ui.theme().font_size;
         let body = fonts.metrics(Font::ui(size));
-        let baseline = body.ascent - fonts.metrics(Font::mono(code_size(size))).ascent;
+        let mono = fonts.metrics(Font::mono(code_size(size)));
+        let offset = baseline(&body) - baseline(&mono);
         let line = (body.ascent + body.descent).ceil();
+        let pad = code_size(size) * 0.2;
+        let bg_height = (mono.ascent + mono.descent + 2. * pad).min(line);
+        let bg_top = (baseline(&body) - mono.ascent - pad).clamp(0., line - bg_height);
         let advance = advance.max(line);
         let height = advance * rows.len().saturating_sub(1) as f32 + line;
         let mut spans = Vec::new();
+        let mut backgrounds: Vec<Rect> = Vec::new();
         let (mut i, mut start) = (0, 0);
         for (row, pieces) in rows.into_iter().enumerate() {
             let y = row as f32 * advance;
             for piece in pieces {
+                if let Some(bg) = piece.background {
+                    // 制表位会切开测宽片段，但底色在同一行内连续。
+                    if let Some(last) = backgrounds.last_mut()
+                        && last.y == y + bg_top
+                        && (last.right() - bg.start).abs() < 0.01
+                    {
+                        last.w = bg.end - last.x;
+                    } else {
+                        backgrounds.push(Rect::new(
+                            bg.start,
+                            y + bg_top,
+                            bg.end - bg.start,
+                            bg_height,
+                        ));
+                    }
+                }
                 let mut from = piece.bytes.start;
                 let mut x = piece.left;
                 while from < piece.bytes.end {
@@ -68,7 +99,7 @@ impl<'a> Layout<'a> {
                         part,
                         font: piece.font,
                         rect: Rect::new(x, y, right - x, line),
-                        top: y + if part.code { baseline } else { 0. },
+                        top: y + if part.code { offset } else { 0. },
                     });
                     x = right;
                     from = to;
@@ -78,6 +109,7 @@ impl<'a> Layout<'a> {
         Self {
             text,
             spans,
+            backgrounds,
             height,
         }
     }
@@ -102,9 +134,14 @@ impl<'a> Layout<'a> {
 
     fn paint(&self, p: &mut Painter<'_>) {
         let theme = *p.theme();
+        let code_bg = theme
+            .foreground
+            .alpha(if theme.is_dark() { 0.12 } else { 0.08 });
+        for &rect in &self.backgrounds {
+            p.rounded(rect, 4., code_bg);
+        }
         for span in &self.spans {
-            let part = span.part;
-            if let Some(bg) = part.background.or(part.code.then_some(theme.muted)) {
+            if let Some(bg) = span.part.background {
                 p.rect(span.rect, bg);
             }
         }

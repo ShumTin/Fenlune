@@ -4,6 +4,7 @@ use cpui::{Font, Key, Place, Rect, Response, Sizing, TextSelection, Theme, Ui};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::reader::{Block, Bullet, InlineStyle, Reader, hit};
+use crate::style::{CODE_SCALE, code_line_height};
 
 use super::inline::{self, Projection};
 use super::search::Search;
@@ -131,7 +132,7 @@ impl Row {
             return Some(area);
         };
         let bounds = block.show_live(ui, source, selection);
-        if block.editable() && !block.plain_text(source) {
+        if block.is_code() || block.editable() && !block.plain_text(source) {
             measure_source(ui, source, block);
         }
         bounds
@@ -146,6 +147,19 @@ fn measure_source(ui: &mut Ui<'_>, source: &str, block: &Block) {
         .opacity(0.)
         .children(|ui| {
             let range = block.content_range();
+            if block.is_code() {
+                // 隐藏围栏时也留出原生输入框需要的高度，避免激活时推移后文。
+                let pad = ui.theme().font_size / CODE_SCALE;
+                let advance = line_metrics(ui).1 / ui.theme().text_scale;
+                ui.row().w_fill().px(pad).overflow_hidden().children(|ui| {
+                    ui.text(&source[range])
+                        .mono()
+                        .line_height(advance)
+                        .w(Sizing::Percent(1.))
+                        .aria_value("");
+                });
+                return;
+            }
             if block
                 .inline
                 .iter()
@@ -254,6 +268,14 @@ struct RowLayout<'a> {
 }
 
 impl RowLayout<'_> {
+    fn advance(&self, ui: &Ui<'_>) -> f32 {
+        if self.field.is_none() && self.preview.is_some_and(Block::is_code) {
+            code_line_height(ui.theme())
+        } else {
+            line_metrics(ui).1
+        }
+    }
+
     fn content(&self, row: &Row) -> hit::Content<'_> {
         let size = self.style.font_size;
         match self.preview {
@@ -306,7 +328,7 @@ impl RowLayout<'_> {
         }
         let bounds = self.text_rect();
         ui.with_theme(self.style, |ui| {
-            let advance = line_metrics(ui).1;
+            let advance = self.advance(ui);
             if self.field.is_some() {
                 return projection.offset_at(ui, bounds, point, advance);
             }
@@ -342,7 +364,7 @@ impl RowLayout<'_> {
                 self.content(row),
                 self.text_rect(),
                 start,
-                line_metrics(ui).1,
+                self.advance(ui),
             )
         });
         if let Some(dot) = self.dot.filter(|d| start <= d.prefix.marker) {
@@ -489,14 +511,22 @@ impl<'a> Paragraph<'a> {
                     .map(|p| p.input);
                 let content = |ui: &mut Ui<'_>| {
                     let (line, advance) = line_metrics(ui);
-                    let body = ui.stack().w_fill().max_w(MAX_TEXT_WIDTH);
+                    let code_pad = ui.theme().font_size / CODE_SCALE;
+                    let mut body = ui.stack().w_fill().max_w(MAX_TEXT_WIDTH);
+                    if preview.is_none() && block.is_some_and(Block::is_code) {
+                        body = body.px(code_pad).bg_muted().rounded(6);
+                    }
                     if index == self.index && !across {
                         let input =
                             body.children(|ui| self.edit(ui, block, full, last, &projection));
                         (Some(input), None)
                     } else {
                         let bounds = body
-                            .pb(advance - line)
+                            .pb(if preview.is_some_and(Block::is_code) {
+                                0.
+                            } else {
+                                advance - line
+                            })
                             .children(|ui| row.preview(ui, preview, self.source, line, highlight));
                         (None, bounds)
                     }
@@ -661,7 +691,7 @@ impl<'a> Paragraph<'a> {
             let (line, advance) = line_metrics(ui);
             ui.column()
                 .w_fill()
-                .pb(advance - line)
+                .pb(if block.is_code() { 0. } else { advance - line })
                 .opacity(0.)
                 .children(|ui| block.measure_live(ui));
             if projection.folded() {
@@ -672,11 +702,13 @@ impl<'a> Paragraph<'a> {
             }
         }
         let margin = block.map_or(0., Block::source_top);
+        let code_pad = ui.theme().font_size / CODE_SCALE;
         ui.key("paragraph", |ui| {
-            ui.stack()
-                .w_fill()
-                .mt(margin)
-                .children(|ui| self.input(ui, full, previous, projection))
+            let mut body = ui.stack().w_fill().mt(margin);
+            if block.is_some_and(Block::is_code) {
+                body = body.px(code_pad).bg_muted().rounded(6);
+            }
+            body.children(|ui| self.input(ui, full, previous, projection))
         })
     }
 
@@ -760,6 +792,10 @@ impl<'a> Paragraph<'a> {
         let (line, advance) = line_metrics(ui);
         let edge = wrap::line_end(ui, previous, projection, expected);
         let styled = projection.styled() && ui.input().preedit.is_empty();
+        let source = self.rows[self.index]
+            .block
+            .filter(|_| ui.input().preedit.is_empty())
+            .and_then(|i| self.reader.blocks[i].highlighted_source(self.source));
         let mixed = (!projection.code.is_empty()).then(|| projection.layout(ui, expected));
         let height = match &mixed {
             Some(layout) => Some(layout.height() + advance - line),
@@ -768,7 +804,7 @@ impl<'a> Paragraph<'a> {
                 .map(|metrics| metrics.extent.max(advance)),
         };
         let mut theme = ui.theme();
-        if styled {
+        if styled || source.is_some() {
             theme.foreground = theme.foreground.alpha(0.);
         }
         if edge.is_some() {
@@ -801,6 +837,8 @@ impl<'a> Paragraph<'a> {
                     .0,
                 );
             }
+        } else if let Some(code) = source {
+            code.overlay(ui, advance);
         } else if styled {
             projection.show_styles(ui);
         }

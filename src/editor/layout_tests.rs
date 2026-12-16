@@ -6,6 +6,93 @@ use crate::style;
 use crate::tests::select_view;
 
 #[test]
+fn inline_code_and_body_share_the_baseline_and_the_padding_is_not_text() {
+    let fonts = FontSystem::new(&style::fonts()).unwrap();
+    let setup = Setup::new()
+        .scale(1.)
+        .theme(style::light())
+        .fonts(style::fonts());
+    let mut h = Harness::with(setup, Fenlune::default());
+    let raw = "H `HHHH` H\n\n末段";
+    h.type_text(raw);
+    h.settle();
+    let area = h.get(Role::Label, "H HHHH H").rect();
+    let start = area.x + fonts.measure(Font::ui(16.), "H ");
+    let width = fonts.measure(Font::mono(13.6), "HHHH");
+    let end = start + width + 2. * 13.6 * 0.4;
+    let frame = h.snapshot();
+    let bottom = |left: f32, right: f32| {
+        (area.y as usize..area.bottom() as usize)
+            .rev()
+            .find(|y| {
+                (left.ceil() as usize..right.floor() as usize)
+                    .any(|x| frame.pixels[y * frame.width as usize + x] & 255 < 150)
+            })
+            .unwrap()
+    };
+    assert!(bottom(area.x, start).abs_diff(bottom(start, end)) <= 1);
+    let p = |x| (x, area.y + 8.);
+    h.drag_at(p(start + 1.), p(end - 1.));
+    assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("HHHH"));
+    h.type_text("B");
+    assert_eq!(h.app.tabs.current().document.source, "H `B` H\n\n末段");
+}
+
+#[test]
+fn code_label_and_highlight_keep_the_command_in_place_when_editing() {
+    let setup = Setup::new()
+        .size(1024, 520)
+        .scale(1.)
+        .theme(style::light())
+        .fonts(style::fonts());
+    let mut h = Harness::with(setup, Fenlune::default());
+    let command = r#"cargo run --release --locked -- "D:\笔记\月光 草稿.md""#;
+    let raw = format!("```PowerShell\n{command}\n```\n\n后文");
+    h.type_text(&raw);
+    h.settle();
+    let line = h.get(Role::Label, command).rect();
+    let lang = h.get(Role::Label, "powershell").rect();
+    let next = h.get(Role::MultilineTextInput, "当前段落").rect();
+    assert!(lang.x > line.x + line.w * 0.8 && lang.y < line.y && lang.h < line.h);
+    assert_eq!(line.x - next.x, 16.);
+    assert!(lang.y + lang.h > line.y, "语言名占据了独立一行");
+    let green_pixels = |h: &mut Harness<Fenlune>| {
+        let frame = h.snapshot();
+        let mut count = 0;
+        for y in line.y as usize..line.bottom() as usize {
+            for x in line.x as usize..line.right() as usize {
+                let [b, g, r, _] = frame.pixels[y * frame.width as usize + x].to_le_bytes();
+                count += usize::from(g > r.max(b).saturating_add(12));
+            }
+        }
+        count
+    };
+    let colored = green_pixels(&mut h);
+    assert!(colored > 20, "PowerShell 中文路径没有着色");
+    let fonts = FontSystem::new(&style::fonts()).unwrap();
+    let x = line.x + fonts.measure(Font::mono(13.6), "cargo ");
+    h.click_at((x, line.y + 6.));
+    h.settle();
+    assert_eq!(h.get(Role::Label, "后文").rect().y, next.y);
+    assert_eq!(h.get(Role::MultilineTextInput, "当前段落").rect().x, line.x);
+    assert!((h.output().ime_area.unwrap().x - x).abs() < 1.);
+    assert_eq!(green_pixels(&mut h), colored);
+    h.type_text("test ");
+    assert_eq!(
+        h.app.tabs.current().document.source,
+        raw.replace("cargo run", "cargo test run")
+    );
+    h.key(Key::Undo);
+    assert_eq!(h.app.tabs.current().document.source, raw);
+    h.resize(442, 620);
+    h.app.tabs.current_mut().editor.jump(raw.len());
+    h.settle();
+    let lang = h.get(Role::Label, "powershell").rect();
+    let code = h.get(Role::Label, command).rect();
+    assert!(code.h > line.h && lang.bottom() <= code.y);
+}
+
+#[test]
 fn inline_code_keeps_monospace_widths_in_preview_selection_and_composition() {
     let fonts = FontSystem::new(&style::fonts()).unwrap();
     let setup = Setup::new()
@@ -19,11 +106,11 @@ fn inline_code_keeps_monospace_widths_in_preview_selection_and_composition() {
     let code = Font::mono(13.6);
     let body = Font::ui(16.);
     let preview = h.get(Role::Label, "按 iiiiiiiiWWWW 后续 ordinary").rect();
-    let start = preview.x + fonts.measure(body, "按 ");
+    let start = preview.x + fonts.measure(body, "按 ") + code.size * 0.4;
     let narrow = fonts.measure(code, "iiiiiiii");
     h.click_at((start + narrow, preview.y + 5.));
     h.settle();
-    let x = preview.x + fonts.measure(body, "按 `");
+    let x = preview.x + fonts.measure(body, "按 `") + code.size * 0.4;
     let caret = h.output().ime_area.unwrap();
     assert!((caret.x - x - narrow).abs() < 1., "{caret:?}");
     h.shortcut(Shortcut::new(Key::Right).shift());
@@ -50,7 +137,7 @@ fn dragging_inside_active_inline_code_uses_its_visible_columns() {
     h.type_text(raw);
     h.settle();
     let field = h.get(Role::MultilineTextInput, "当前段落").rect();
-    let start = field.x + fonts.measure(Font::ui(16.), "前 ");
+    let start = field.x + fonts.measure(Font::ui(16.), "前 ") + 13.6 * 0.4;
     let col = fonts.measure(Font::mono(13.6), "W");
     let point = |n: f32| (start + col * n, field.y + 8.);
     h.drag_at(point(6.), point(10.));
