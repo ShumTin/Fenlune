@@ -1,12 +1,72 @@
 use std::fs;
+use std::time::Duration;
 
 use cpui::{Key, Shortcut};
-use cpui_test::{Harness, Role};
+use cpui_test::{Harness, Role, Setup};
 use tempfile::tempdir;
 
 use super::{Fenlune, Flow, View, choose_path, select_view};
+use crate::style;
 
 const REVEAL: &str = "在系统资源管理器中显示";
+
+#[test]
+fn view_switch_icons_share_a_center_and_visible_size() {
+    let setup = Setup::new().size(960, 540).scale(1.).theme(style::light());
+    let mut h = Harness::with(setup, Fenlune::default());
+    let mut bounds = Vec::new();
+    for label in ["阅读视图", "分栏模式", "即时模式"] {
+        h.settle();
+        let button = h.get(Role::Button, label).rect();
+        let frame = h.snapshot();
+        let mut edges = [usize::MAX, usize::MAX, 0, 0];
+        for y in button.y as usize..button.bottom() as usize {
+            for x in button.x as usize..button.right() as usize {
+                if frame.pixels[y * frame.width as usize + x] & 255 < 205 {
+                    edges = [
+                        edges[0].min(x),
+                        edges[1].min(y),
+                        edges[2].max(x),
+                        edges[3].max(y),
+                    ];
+                }
+            }
+        }
+        assert!(edges[0] < edges[2] && edges[1] < edges[3]);
+        bounds.push(edges);
+        h.shortcut(Shortcut::command('e'));
+    }
+    assert_eq!(bounds[0], bounds[1]);
+    assert_eq!(bounds[0], bounds[2]);
+}
+
+#[test]
+fn view_tooltip_explains_the_current_view_and_the_actual_click_target() {
+    let setup = Setup::new().size(440, 300).scale(1.).theme(style::dark());
+    let mut h = Harness::with(setup, Fenlune::default());
+    select_view(&mut h, "源码视图");
+    for (current, button, target, view) in [
+        ("源码视图", "阅读视图", "阅读视图", View::Read),
+        ("阅读视图", "分栏模式", "分栏模式", View::Split),
+        ("分栏模式", "即时模式", "编辑视图", View::Live),
+        ("编辑视图", "阅读视图", "阅读视图", View::Read),
+    ] {
+        h.move_to((10., 180.));
+        h.hover(Role::Button, button);
+        h.advance(Duration::from_millis(400));
+        let hint = format!("该标签页处于{current}中\n点击此处切换至{target}");
+        let trigger = h.get(Role::Button, button);
+        assert_eq!(trigger.node.description(), Some(hint.as_str()));
+        let tips = h.all(Role::Tooltip);
+        assert_eq!(tips.len(), 1);
+        let rect = tips[0].rect();
+        assert!(rect.x >= 0. && rect.right() <= 440. && rect.y >= trigger.rect().bottom());
+        assert!(rect.h >= 36. && rect.bottom() <= 300., "{rect:?}");
+        h.click(Role::Button, button);
+        h.settle();
+        assert_eq!(h.app.tabs.current().editor.view, view);
+    }
+}
 
 #[test]
 fn document_menu_fits_the_smallest_window_and_toggles_each_view() {

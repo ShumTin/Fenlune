@@ -14,7 +14,6 @@ mod tests;
 pub(crate) enum SideAction {
     Activate(u64),
     Open(PathBuf),
-    ChooseFolder,
     Jump(usize),
     Error(String),
 }
@@ -141,10 +140,9 @@ impl Sidebar {
         Ok(())
     }
 
-    fn header(&mut self, ui: &mut Ui<'_>) -> bool {
+    fn header(&mut self, ui: &mut Ui<'_>) {
         let colors = Palette::get(ui);
-        let add = ui
-            .row()
+        ui.row()
             .h(44)
             .w_fill()
             .px(12)
@@ -171,21 +169,8 @@ impl Sidebar {
                     .disabled_tabs(locked)
                     .line();
                 });
-                ui.spacer();
-                self.section == Section::Files
-                    && ui
-                        .button("添加文件夹")
-                        .disabled(composing)
-                        .icon(IconName::FolderPlus)
-                        .icon_only()
-                        .small()
-                        .ghost()
-                        .tooltip("添加文件夹…")
-                        .clicked()
             });
         ui.row().w_fill().mx(14).h(1).bg(colors.line);
-
-        add
     }
 
     pub fn show(
@@ -199,8 +184,8 @@ impl Sidebar {
     ) -> Option<SideAction> {
         let colors = Palette::get(ui);
         ui.column().fill().bg(colors.chrome).children(|ui| {
-            let add = self.header(ui);
-            let action = ui.column().fill().pt(12).children(|ui| match self.section {
+            self.header(ui);
+            ui.column().fill().pt(12).children(|ui| match self.section {
                 Section::Files => ui.key("files", |ui| self.files(ui, tabs, active)),
                 Section::Outline => ui.key(("outline", active), |ui| {
                     if self.version != Some((active, revision)) {
@@ -209,12 +194,7 @@ impl Sidebar {
                     }
                     self.outline(ui, caret)
                 }),
-            });
-            if add {
-                Some(SideAction::ChooseFolder)
-            } else {
-                action
-            }
+            })
         })
     }
 

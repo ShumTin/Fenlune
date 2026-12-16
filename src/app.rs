@@ -7,7 +7,7 @@ use crate::editor::View;
 use crate::sidebar::{SideAction, Sidebar};
 use crate::style::Palette;
 use crate::tabs::{Tab, Tabs};
-use crate::workflow::{self, Command, Flow};
+use crate::workflow::{self, Flow};
 
 const SIDEBAR: f32 = 210.0;
 const NARROW: f32 = 700.0;
@@ -96,12 +96,11 @@ impl Fenlune {
         }
     }
 
-    fn sidebar_action(&mut self, ui: &mut Ui<'_>, action: SideAction) {
+    fn sidebar_action(&mut self, action: SideAction) {
         self.floating = false;
         match action {
             SideAction::Activate(id) => self.tabs.activate(id),
             SideAction::Open(path) => self.open(path),
-            SideAction::ChooseFolder => self.command(ui, Command::Folder),
             SideAction::Jump(offset) => self.tabs.current_mut().editor.jump(offset),
             SideAction::Error(message) => self.flow = Flow::Notice(message),
         }
@@ -311,7 +310,7 @@ impl Fenlune {
                 }
             }
             DocumentAction::Title(title) => self.navigation(ui, title),
-            DocumentAction::Sidebar(side) => self.sidebar_action(ui, side),
+            DocumentAction::Sidebar(side) => self.sidebar_action(side),
             DocumentAction::Cycle(step) => self.tabs.cycle(step),
         }
     }

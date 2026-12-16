@@ -57,16 +57,16 @@ const LIGHT: Palette = Palette {
 };
 
 const DARK: Palette = Palette {
-    paper: Color::hex(0x1f1f1f),
-    chrome: Color::hex(0x191919),
-    mist: Color::hex(0x2c2c2c),
-    line: Color::hex(0x343434),
-    edge: Color::hex(0x444444),
-    ink: Color::hex(0xebebeb),
-    muted: Color::hex(0xaeaeae),
-    accent: Color::hex(0xe2e2e2),
+    paper: Color::hex(0x1c1c1c),
+    chrome: Color::hex(0x282828),
+    mist: Color::hex(0x313131),
+    line: Color::hex(0x333333),
+    edge: Color::hex(0x333333),
+    ink: Color::hex(0xdadada),
+    muted: Color::hex(0x9e9e9e),
+    accent: Color::hex(0xdadada),
     dirty: Color::hex(0xcccccc),
-    select: Color::hex(0x404040),
+    select: Color::hex(0x363636),
 };
 
 impl Palette {
@@ -85,20 +85,28 @@ impl Palette {
             border_strong: self.edge,
             secondary: self.mist,
             secondary_foreground: self.ink,
-            tooltip: self.ink,
-            tooltip_foreground: self.paper,
-            selection: self.select,
             ..base.with_accent(self.accent).with_font_size(13)
         }
     }
 }
 
 pub(crate) fn light() -> Theme {
-    LIGHT.theme(Theme::light())
+    Theme {
+        tooltip: LIGHT.ink,
+        tooltip_foreground: LIGHT.paper,
+        selection: LIGHT.select,
+        ..LIGHT.theme(Theme::light())
+    }
 }
 
 pub(crate) fn dark() -> Theme {
-    DARK.theme(Theme::dark())
+    Theme {
+        muted: Color::hex(0x2b2b2b),
+        tooltip: Color::hex(0x030303),
+        tooltip_foreground: Color::hex(0xfafafa),
+        selection: Color::hex(0x404040),
+        ..DARK.theme(Theme::dark())
+    }
 }
 
 #[test]
@@ -142,6 +150,15 @@ fn code_has_distinct_chinese_fallback_glyphs() {
     h.frame();
     // 没有中文回退时，两次绘制都会得到相同的缺字框。
     assert!(first != h.snapshot().pixels);
+}
+
+#[test]
+fn dark_workspace_has_a_lighter_sidebar_and_light_text_on_dark_tooltips() {
+    let theme = dark();
+    assert!(DARK.chrome.r > theme.background.r);
+    assert!(DARK.select.r > theme.muted.r);
+    assert!(theme.tooltip.r < theme.background.r);
+    assert!(theme.tooltip_foreground.r > theme.foreground.r);
 }
 
 #[test]

@@ -1,4 +1,6 @@
-use cpui::{Align, Color, IconName, Painter, Path, Response, Shortcut, StrokeStyle, Theme, Ui};
+use cpui::{
+    Align, Color, IconName, Painter, Path, Rect, Response, Shortcut, StrokeStyle, Theme, Ui,
+};
 
 use crate::document::Document;
 use crate::reader::Reader;
@@ -24,6 +26,33 @@ const MARKS: [(IconName, &str, Mark); 5] = [
     (IconName::List, "无序列表", Mark::Bullet),
     (IconName::Code, "行内代码", Mark::Inline("`")),
 ];
+
+impl View {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Live => "编辑视图",
+            Self::Read => "阅读视图",
+            Self::Split => "分栏模式",
+            Self::Source => "源码视图",
+        }
+    }
+
+    fn draw_icon(self, p: &mut Painter<'_>, color: Color) {
+        // CPUI 图标的外框包含留白，按可见笔画与书页对齐。
+        let area = Rect::new(5., 5., 18., 18.);
+        match self {
+            Self::Read => book(p, color),
+            Self::Live => p.icon(IconName::Edit, area, color),
+            Self::Split => {
+                let mut frame = Path::new();
+                frame.rounded_rect(Rect::new(7.6, 7.8, 12.8, 12.4), 2.5);
+                p.stroke_path(&frame, StrokeStyle::new(1.3), color);
+                p.line((14., 7.8), (14., 20.2), 1.2, color);
+            }
+            Self::Source => p.icon(IconName::Code, area, color),
+        }
+    }
+}
 
 impl Editor {
     pub fn toolbar(&mut self, ui: &mut Ui<'_>, document: &Document) -> Option<Command> {
@@ -52,6 +81,7 @@ impl Editor {
                     ui.spacer();
                     self.view_button(ui);
                     let more = drawn_button(ui, "更多操作", dots);
+                    ui.tooltip(&more, "更多操作");
                     ui.dropdown_menu(&more)
                         .align(Align::End)
                         .children(|ui| self.document_menu(ui, document))
@@ -104,26 +134,33 @@ impl Editor {
 
     fn view_button(&mut self, ui: &mut Ui<'_>) {
         let next = self.view.next();
-        let button = match next {
-            View::Read => drawn_button(ui, "阅读视图", book),
-            View::Split => icon_button(ui, IconName::SplitView, "分栏模式"),
-            View::Live => icon_button(ui, IconName::Edit, "即时模式"),
-            View::Source => icon_button(ui, IconName::Code, "源码视图"),
+        let label = match next {
+            View::Live => "即时模式",
+            _ => next.title(),
         };
+        let button = drawn_button(ui, label, |p, color| next.draw_icon(p, color));
+        ui.tooltip(
+            &button,
+            format_args!(
+                "该标签页处于{}中\n点击此处切换至{}",
+                self.view.title(),
+                next.title()
+            ),
+        );
         if button.clicked() {
             self.view = next;
         }
     }
 
     fn document_menu(&mut self, ui: &mut Ui<'_>, document: &Document) -> Option<Command> {
-        for (view, label, icon) in [
-            (View::Read, "阅读视图", IconName::Eye),
-            (View::Source, "源码视图", IconName::Code),
-            (View::Split, "分栏模式", IconName::SplitView),
+        for (view, icon) in [
+            (View::Read, IconName::Eye),
+            (View::Source, IconName::Code),
+            (View::Split, IconName::SplitView),
         ] {
             let selected = self.view == view;
             let icon = if selected { IconName::Check } else { icon };
-            if ui.menu_item(label).icon(icon).clicked() {
+            if ui.menu_item(view.title()).icon(icon).clicked() {
                 self.view = if selected { View::Live } else { view };
             }
         }
@@ -178,8 +215,12 @@ impl Editor {
     }
 }
 
-// 书页和竖向三点由 CPUI 画布绘制，悬停、按下和键盘焦点仍由原生按钮处理。
-fn drawn_button(ui: &mut Ui<'_>, label: &str, draw: fn(&mut Painter<'_>, Color)) -> Response {
+// 视图和更多操作共用画布，悬停、按下和键盘焦点仍由原生按钮处理。
+fn drawn_button(
+    ui: &mut Ui<'_>,
+    label: &str,
+    draw: impl FnOnce(&mut Painter<'_>, Color),
+) -> Response {
     ui.stack().size(28, 28).children(|ui| {
         let button = ui
             .button("")
@@ -187,7 +228,6 @@ fn drawn_button(ui: &mut Ui<'_>, label: &str, draw: fn(&mut Painter<'_>, Color))
             .ghost()
             .small()
             .w_fill()
-            .tooltip(label)
             .response();
         let color = ui.theme().foreground;
         ui.canvas(28, 28)

@@ -1,10 +1,30 @@
 use std::fs;
 
 use cpui::{Key, Shortcut};
-use cpui_test::{Harness, Role};
+use cpui_test::{Harness, Role, Setup};
 use tempfile::tempdir;
 
 use crate::app::Fenlune;
+use crate::style;
+
+#[test]
+fn docked_separator_meets_the_top_edge_and_disappears_with_the_sidebar() {
+    for theme in [style::light(), style::dark()] {
+        let setup = Setup::new().size(960, 540).scale(1.).theme(theme);
+        let mut h = Harness::with(setup, Fenlune::default());
+        h.settle();
+        let image = h.snapshot();
+        let width = image.width as usize;
+        let row = &image.pixels[200 * width..201 * width];
+        let edge = row.iter().position(|&color| color != row[0]).unwrap();
+        let line = row[edge];
+        assert_ne!(line, row[edge + 1]);
+        assert!((0..200).all(|y| image.pixels[y * width + edge] == line));
+        h.click(Role::Button, "切换侧栏");
+        h.settle();
+        assert_ne!(h.snapshot().pixels[edge], line);
+    }
+}
 
 #[test]
 fn folder_contents_appear_only_after_selection_and_subfolders_load_on_demand() {
@@ -22,7 +42,9 @@ fn folder_contents_appear_only_after_selection_and_subfolders_load_on_demand() {
     let original = h.app.tabs.current().id;
     h.type_text("改动");
     assert!(h.find(Role::Link, "岛屿.MD").is_none());
-    h.click(Role::Button, "添加文件夹");
+    assert!(h.find(Role::Button, "添加文件夹").is_none());
+    h.click(Role::Button, "文件");
+    h.click(Role::MenuItem, "打开文件夹…");
     let id = h.output().file_dialog.as_ref().unwrap().0;
     h.ctx.input.file_dialog = Some((id, vec![folder]));
     h.frame();

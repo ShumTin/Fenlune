@@ -136,7 +136,7 @@ impl<'a> Layout<'a> {
         let theme = *p.theme();
         let code_bg = theme
             .foreground
-            .alpha(if theme.is_dark() { 0.12 } else { 0.08 });
+            .alpha(if theme.is_dark() { 0.04 } else { 0.08 });
         for &rect in &self.backgrounds {
             p.rounded(rect, 4., code_bg);
         }

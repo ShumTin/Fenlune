@@ -55,6 +55,14 @@ pub(crate) fn title_bar(
             ui.column().fill().justify_end().children(|ui| {
                 ui.row().w_fill().h(1).bg(palette.edge);
             });
+            if sidebar_width > 0. {
+                ui.column()
+                    .absolute()
+                    .left(sidebar_width - 1.)
+                    .inset_y(0)
+                    .w(1)
+                    .bg(palette.line);
+            }
             ui.row().fill().items_center().drag_window().children(|ui| {
                 let action = file_controls(ui, left);
                 let selected = tabs.iter().position(|tab| tab.id == active)?;
