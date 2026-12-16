@@ -1,0 +1,166 @@
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+use cpui::{
+    Bitmap, Button, Color, Element, LineCap, LineJoin, MenuItem, Path, StrokeStyle, Theme, Ui,
+};
+use zeno::{Cap, Command, Join, Mask, PathData, Stroke, Transform};
+
+use super::Palette;
+
+mod paths;
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(crate) struct Icon(&'static [&'static str]);
+
+type Cache = HashMap<(Icon, u32, [u8; 4]), Bitmap>;
+
+// 在原图四周各留半个网格单位，让外沿笔画落在同一个像素范围内。
+const GRID: f32 = 25.;
+
+fn placement(size: f32) -> Transform {
+    let scale = size / GRID;
+    Transform::scale(scale, scale).then_translate(scale / 2., scale / 2.)
+}
+
+thread_local! {
+    static BITMAPS: RefCell<Cache> = {
+        // 单文件发布也需携带图标许可，避免链接器在发布优化时将其移除。
+        std::hint::black_box(include_str!("icon/LICENSE"));
+        RefCell::new(HashMap::new())
+    };
+}
+
+impl Icon {
+    fn commands(self) -> impl Iterator<Item = Command> {
+        // 每条路径从自己的原点开始，不能直接拼接使用相对坐标的 SVG。
+        self.0.iter().flat_map(|path| path.commands())
+    }
+
+    fn render(self, pixels: u32, ink: [u8; 4]) -> Bitmap {
+        let commands: Vec<_> = self.commands().collect();
+        let (mask, _) = Mask::new(&commands)
+            .size(pixels, pixels)
+            .transform(Some(placement(pixels as f32)))
+            .style(Stroke::new(2.).cap(Cap::Round).join(Join::Round))
+            .render();
+        let [r, g, b, a] = ink;
+        let rgba: Vec<_> = mask
+            .into_iter()
+            .flat_map(|v| [r, g, b, (u16::from(v) * u16::from(a) / 255) as u8])
+            .collect();
+        Bitmap::from_rgba(pixels, pixels, rgba).expect("图标像素尺寸与蒙版一致")
+    }
+
+    pub fn bitmap(self, ui: &Ui<'_>, color: Color) -> Bitmap {
+        // 与 CPUI 图标槽同宽，换屏时按新的物理像素重新栅格化。
+        let pixels = ((ui.theme().font_size + 2.) * ui.scale_factor())
+            .round()
+            .max(1.) as u32;
+        let ink = [color.r, color.g, color.b, color.a].map(|v| (v * 255.).round() as u8);
+        BITMAPS.with_borrow_mut(|cache| {
+            cache
+                .entry((self, pixels, ink))
+                .or_insert_with(|| self.render(pixels, ink))
+                .clone()
+        })
+    }
+
+    pub fn button<'u, 'a>(self, ui: &'u mut Ui<'a>, label: &str) -> Element<'u, 'a, Button> {
+        let image = self.bitmap(ui, Palette::get(ui).muted);
+        ui.button(label)
+            .icon(&image)
+            .icon_only()
+            .ghost()
+            .tooltip(label)
+    }
+
+    pub fn menu<'u, 'a>(self, ui: &'u mut Ui<'a>, label: &str) -> Element<'u, 'a, MenuItem> {
+        let image = self.bitmap(ui, ui.theme().foreground);
+        ui.menu_item(label).icon(&image)
+    }
+
+    pub fn show(self, ui: &mut Ui<'_>, color: Color) {
+        let size = ui.theme().font_size + 2.;
+        // 叠在按钮上的图标只绘制，不截获底层按钮的悬停和点击。
+        ui.canvas(size, size).pointer_events_none().paint(|p| {
+            let transform = placement(size);
+            let mut path = Path::new();
+            for command in self.commands() {
+                match command.transform(&transform) {
+                    Command::MoveTo(a) => path.move_to(a.x, a.y),
+                    Command::LineTo(a) => path.line_to(a.x, a.y),
+                    Command::CurveTo(a, b, c) => path.cubic_to(a.x, a.y, b.x, b.y, c.x, c.y),
+                    Command::QuadTo(a, b) => path.quad_to(a.x, a.y, b.x, b.y),
+                    Command::Close => path.close(),
+                };
+            }
+            let stroke = StrokeStyle::new(2. * size / GRID)
+                .cap(LineCap::Round)
+                .join(LineJoin::Round);
+            p.stroke_path(&path, stroke, color);
+        });
+    }
+}
+
+// 保留菜单行的键盘操作和无障碍状态，仅替换 CPUI 固定绘制的末尾符号。
+pub(crate) fn menu_row<R>(
+    ui: &mut Ui<'_>,
+    trailing: Option<Icon>,
+    row: impl FnOnce(&mut Ui<'_>) -> R,
+) -> R {
+    let theme = ui.theme();
+    ui.stack().w_fill().children(|ui| {
+        let bare = Theme {
+            accent: theme.accent.alpha(0.),
+            muted_foreground: theme.muted_foreground.alpha(0.),
+            ..theme
+        };
+        let result = ui.with_theme(bare, row);
+        if let Some(icon) = trailing {
+            ui.row()
+                .absolute()
+                .inset_y(0)
+                .right(6)
+                .items_center()
+                .children(|ui| {
+                    icon.show(ui, Palette::get(ui).muted);
+                });
+        }
+        result
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Icon;
+
+    #[test]
+    fn list_keeps_a_visible_dot_beside_each_line() {
+        let image = Icon::LIST.render(25, [60, 60, 60, 255]);
+        for y in [5, 12, 19] {
+            let alpha = |x: usize| image.rgba()[(y * 25 + x) * 4 + 3];
+            assert!(alpha(3) > 160 && alpha(5) == 0 && alpha(10) > 160);
+        }
+    }
+
+    #[test]
+    fn lucide_paths_are_valid_and_fit_their_cells_at_each_display_scale() {
+        for icon in Icon::ALL {
+            for path in icon.0 {
+                assert_eq!(zeno::validate_svg(path), Ok(()), "{path}");
+            }
+            for size in [15, 19, 23, 30] {
+                let image = icon.render(size, [60, 60, 60, 255]);
+                let (pixels, _) = image.rgba().as_chunks::<4>();
+                assert!(pixels.iter().any(|c| c[3] > 160), "{icon:?}");
+                for (i, pixel) in pixels.iter().enumerate() {
+                    let (x, y) = (i as u32 % size, i as u32 / size);
+                    if x == 0 || y == 0 || x == size - 1 || y == size - 1 {
+                        assert!(pixel[3] < 160, "{icon:?}, {size}, {x}, {y}");
+                    }
+                }
+            }
+        }
+    }
+}

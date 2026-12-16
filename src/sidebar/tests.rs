@@ -1,6 +1,8 @@
 use std::fs;
+use std::path::Path;
+use std::time::Duration;
 
-use cpui::{CursorIcon, Key, Shortcut};
+use cpui::{CursorIcon, Font, FontSystem, Key, Shortcut};
 use cpui_test::{Harness, Role, Setup};
 use tempfile::tempdir;
 
@@ -8,6 +10,41 @@ use crate::app::Fenlune;
 use crate::launch;
 use crate::style;
 use crate::tests::{choose_path, folder_link};
+
+#[test]
+fn file_tips_follow_the_appearance_and_keep_normal_size_over_compact_rows() {
+    let path = "notes/Fenlune/README.md";
+    let fonts = FontSystem::new(&style::fonts()).unwrap();
+    for theme in [style::light(), style::dark()] {
+        let setup = Setup::new()
+            .size(960, 600)
+            .scale(1.)
+            .fonts(style::fonts())
+            .theme(theme);
+        let mut app = Fenlune::start(None);
+        app.sidebar.opened(Path::new(path));
+        let mut h = Harness::with(setup, app);
+        h.settle();
+        h.hover(Role::Link, "README.md");
+        h.advance(Duration::from_millis(480));
+        h.settle();
+        let link = h.get(Role::Link, "README.md");
+        assert_eq!(link.node.description(), Some(path));
+        let tip = h.all(Role::Tooltip)[0].rect();
+        assert!(tip.y >= link.rect().bottom());
+        let width = fonts.measure(Font::ui(theme.font_size), path);
+        assert!((tip.w - 16. - width).abs() <= 2., "{tip:?}, {width}");
+        let frame = h.snapshot();
+        let y = (tip.y + tip.h / 2.) as usize;
+        let pixel = |x: usize| frame.pixels[y * frame.width as usize + x] & 255;
+        let background = pixel(tip.x as usize + 3);
+        assert_eq!(background < 50, theme.is_dark());
+        assert_eq!(background > 215, !theme.is_dark());
+        assert!(
+            (tip.x as usize..tip.right() as usize).any(|x| pixel(x).abs_diff(background) > 130)
+        );
+    }
+}
 
 #[test]
 fn docked_separator_meets_the_top_edge_and_disappears_with_the_sidebar() {

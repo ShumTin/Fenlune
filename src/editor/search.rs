@@ -1,6 +1,8 @@
 use std::ops::Range;
 
-use cpui::{IconName, Key, Response, Ui};
+use cpui::{Key, Response, Theme, Ui};
+
+use crate::style::{Icon, Palette};
 
 use super::{Editor, View};
 
@@ -63,19 +65,50 @@ impl Search {
         }
     }
 
+    fn query_field(&mut self, ui: &mut Ui<'_>) -> Response {
+        let color = Palette::get(ui).muted;
+        let search = Icon::SEARCH.bitmap(ui, color);
+        let clear = !self.query.is_empty();
+        // 用输入框的尾部图标槽为清除按钮留位，避免长查询的文字盖住按钮。
+        let slot = clear.then(|| Icon::X.bitmap(ui, color.alpha(0.)));
+        ui.stack().w_fill().children(|ui| {
+            let field = ui
+                .text_input(&mut self.query)
+                .aria_label("查找内容")
+                .placeholder("查找")
+                .icon(&search)
+                .when_some(slot.as_ref(), |field, image| field.icon_end(image))
+                .small()
+                .response();
+            if clear {
+                let theme = Theme {
+                    control_height_sm: ui.theme().control_height_sm - 4.,
+                    ..ui.theme()
+                };
+                let clicked = ui.with_theme(theme, |ui| {
+                    Icon::X
+                        .button(ui, "清除")
+                        .small()
+                        .absolute()
+                        .right(4)
+                        .top(2)
+                        .clicked()
+                });
+                if clicked {
+                    ui.replace_text(&field, 0..self.query.len(), "");
+                    ui.focus(&field);
+                }
+            }
+            field
+        })
+    }
+
     fn find_row(&mut self, ui: &mut Ui<'_>, source: &str, revision: u64, input: &Response) -> bool {
         let opening = std::mem::take(&mut self.opening);
         if opening {
             self.use_selection(ui, source, input);
         }
-        let field = ui
-            .text_input(&mut self.query)
-            .aria_label("查找内容")
-            .placeholder("查找")
-            .icon(IconName::Search)
-            .small()
-            .clearable()
-            .response();
+        let field = self.query_field(ui);
         if opening {
             ui.focus(&field);
             ui.select_text(&field, 0..self.query.len());
@@ -90,10 +123,8 @@ impl Search {
         {
             ui.select_text(input, range);
         }
-        ui.button("关闭查找")
-            .icon(IconName::Close)
-            .icon_only()
-            .ghost()
+        Icon::X
+            .button(ui, "关闭查找")
             .small()
             .tooltip("关闭查找  Esc")
             .clicked()
@@ -103,20 +134,14 @@ impl Search {
         let count = self.matches.len();
         let pos = if count == 0 { 0 } else { self.index + 1 };
         ui.text(format_args!("{pos}/{count}"));
-        let previous = ui
-            .button("上一个")
-            .icon(IconName::ChevronUp)
-            .icon_only()
-            .ghost()
+        let previous = Icon::CHEVRON_UP
+            .button(ui, "上一个")
             .small()
             .tooltip("上一个  Shift+Enter")
             .disabled(count == 0)
             .clicked();
-        let next = ui
-            .button("下一个")
-            .icon(IconName::ChevronDown)
-            .icon_only()
-            .ghost()
+        let next = Icon::CHEVRON_DOWN
+            .button(ui, "下一个")
             .small()
             .tooltip("下一个  Enter")
             .disabled(count == 0)
@@ -135,11 +160,12 @@ impl Search {
     }
 
     fn replace_row(&mut self, ui: &mut Ui<'_>, source: &str, input: &Response) -> bool {
+        let replace = Icon::REPLACE.bitmap(ui, Palette::get(ui).muted);
         let field = ui
             .text_input(&mut self.replacement)
             .aria_label("替换为")
             .placeholder("替换为")
-            .icon(IconName::Replace)
+            .icon(&replace)
             .small()
             .response();
         self.focused |= field.focused();
@@ -241,6 +267,26 @@ mod tests {
     use crate::app::Fenlune;
 
     use super::View;
+
+    #[test]
+    fn clearing_a_query_keeps_keyboard_input_in_search_and_does_not_close_it() {
+        let mut h = Harness::new(Fenlune::with_draft());
+        h.resize(440, 300);
+        h.type_text("潮汐表");
+        h.shortcut(Shortcut::command('f'));
+        h.settle();
+        h.type_text("潮");
+        h.settle();
+        let clear = h.get(Role::Button, "清除").rect();
+        assert!(clear.right() < h.get(Role::Label, "1/1").rect().x);
+        h.click(Role::Button, "清除");
+        h.settle();
+        h.get(Role::Label, "0/0");
+        assert!(h.find(Role::Button, "清除").is_none());
+        h.type_text("表");
+        h.get(Role::Label, "1/1");
+        assert_eq!(h.app.tabs.current().document.source, "潮汐表");
+    }
 
     #[test]
     fn find_keeps_composition_out_of_the_document_and_wraps_both_ways() {

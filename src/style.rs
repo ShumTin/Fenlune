@@ -4,6 +4,10 @@ use cpui::{Font, FontSystem};
 #[cfg(all(test, windows))]
 use cpui_test::{Harness, Setup};
 
+pub(crate) use self::icon::{Icon, menu_row};
+
+mod icon;
+
 pub(crate) const CODE_SCALE: f32 = 0.85;
 
 pub(crate) fn code_size(size: f32) -> f32 {
@@ -75,6 +79,7 @@ impl Palette {
     }
 
     fn theme(self, base: Theme) -> Theme {
+        let base = base.with_accent(self.accent).with_font_size(13);
         Theme {
             background: self.paper,
             foreground: self.ink,
@@ -85,15 +90,16 @@ impl Palette {
             border_strong: self.edge,
             secondary: self.mist,
             secondary_foreground: self.ink,
-            ..base.with_accent(self.accent).with_font_size(13)
+            font_size_sm: base.font_size,
+            ..base
         }
     }
 }
 
 pub(crate) fn light() -> Theme {
     Theme {
-        tooltip: LIGHT.ink,
-        tooltip_foreground: LIGHT.paper,
+        tooltip: LIGHT.mist,
+        tooltip_foreground: LIGHT.ink,
         selection: LIGHT.select,
         ..LIGHT.theme(Theme::light())
     }

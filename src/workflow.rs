@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 #[cfg(windows)]
 use std::ptr::{null, null_mut};
 
-use cpui::{FileDialog, FileDialogOutcome, IconName, Shortcut, Ui};
+use cpui::{FileDialog, FileDialogOutcome, Shortcut, Ui};
 #[cfg(windows)]
 use windows_sys::Win32::System::Com::{CoInitialize, CoTaskMemFree, CoUninitialize};
 #[cfg(windows)]
@@ -14,6 +14,7 @@ use crate::app::Fenlune;
 use crate::chrome::TabInfo;
 use crate::file::FileError;
 use crate::reader::pdf;
+use crate::style::Icon;
 use crate::tabs::Tab;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -118,44 +119,34 @@ impl Command {
     }
 }
 
-pub(crate) fn commands() -> [(Command, &'static str, IconName, Shortcut); 6] {
+pub(crate) fn commands() -> [(Command, &'static str, Icon, Shortcut); 6] {
     [
         (
             Command::New,
             "新建",
-            IconName::FilePlus,
+            Icon::FILE_PLUS,
             Shortcut::command('n'),
         ),
         (
             Command::Open,
             "打开…",
-            IconName::FolderOpen,
+            Icon::FOLDER_OPEN,
             Shortcut::command('o'),
         ),
         (
             Command::Folder,
             "打开文件夹…",
-            IconName::Folders,
+            Icon::FOLDERS,
             Shortcut::command('o').shift(),
         ),
-        (
-            Command::Save,
-            "保存",
-            IconName::Save,
-            Shortcut::command('s'),
-        ),
+        (Command::Save, "保存", Icon::SAVE, Shortcut::command('s')),
         (
             Command::SaveAs,
             "另存为…",
-            IconName::Files,
+            Icon::FILES,
             Shortcut::command('s').shift(),
         ),
-        (
-            Command::Close,
-            "关闭标签",
-            IconName::Close,
-            Shortcut::command('w'),
-        ),
+        (Command::Close, "关闭标签", Icon::X, Shortcut::command('w')),
     ]
 }
 
@@ -173,20 +164,12 @@ pub(crate) fn shortcut(ui: &Ui<'_>) -> Option<Command> {
 }
 
 pub(crate) fn file_menu(ui: &mut Ui<'_>, tab: &TabInfo<'_>) -> Option<Command> {
-    let trigger = ui
-        .button("文件")
-        .icon(IconName::Menu)
-        .icon_only()
-        .ghost()
-        .small()
-        .tooltip("文件")
-        .response();
+    let trigger = Icon::MENU.button(ui, "文件").small().response();
     let mut command = None;
     ui.dropdown_menu(&trigger).children(|ui| {
         for (action, label, icon, shortcut) in commands() {
-            if ui
-                .menu_item(label)
-                .icon(icon)
+            if icon
+                .menu(ui, label)
                 .shortcut(shortcut)
                 .disabled(!action.enabled(tab))
                 .clicked()

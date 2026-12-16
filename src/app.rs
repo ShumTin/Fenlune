@@ -1,12 +1,12 @@
 use std::path::PathBuf;
 
-use cpui::{App, Appearance, IconName, Key, Shortcut, Ui, Window};
+use cpui::{App, Appearance, Key, Shortcut, Ui, Window};
 
 use crate::chrome::{self, TitleAction};
 use crate::editor::View;
 use crate::editor::title::{FileTitle, TitleState};
 use crate::sidebar::{FOOTER, SideAction, Sidebar, Splitter};
-use crate::style::Palette;
+use crate::style::{Icon, Palette};
 use crate::tabs::{Tab, Tabs};
 use crate::workflow::{self, CloseTarget, Flow};
 
@@ -155,38 +155,23 @@ impl Fenlune {
     }
 
     fn settings(&mut self, ui: &mut Ui<'_>) {
-        let trigger = ui
-            .button("写作设置")
-            .icon(IconName::Settings)
-            .icon_only()
-            .small()
-            .ghost()
-            .tooltip("写作设置")
-            .response();
+        let trigger = Icon::SETTINGS_2.button(ui, "写作设置").small().response();
         ui.popover(&trigger).w(210).children(|ui| {
             ui.row().w_fill().items_center().gap(8).children(|ui| {
                 ui.text("正文字号");
                 ui.spacer();
-                if ui
-                    .button("减小字号")
-                    .icon(IconName::Minus)
-                    .icon_only()
+                if Icon::MINUS
+                    .button(ui, "减小字号")
                     .small()
-                    .ghost()
-                    .tooltip("减小字号")
                     .disabled(self.font_size <= 12)
                     .clicked()
                 {
                     self.font_size -= 1;
                 }
                 ui.text(self.font_size);
-                if ui
-                    .button("增大字号")
-                    .icon(IconName::Plus)
-                    .icon_only()
+                if Icon::PLUS
+                    .button(ui, "增大字号")
                     .small()
-                    .ghost()
-                    .tooltip("增大字号")
                     .disabled(self.font_size >= 24)
                     .clicked()
                 {
@@ -459,19 +444,11 @@ impl Fenlune {
 
     fn theme_button(&mut self, ui: &mut Ui<'_>) {
         let (label, icon, appearance) = if ui.theme().is_dark() {
-            ("切换到浅色", IconName::Sun, Appearance::Light)
+            ("切换到浅色", Icon::SUN, Appearance::Light)
         } else {
-            ("切换到深色", IconName::Moon, Appearance::Dark)
+            ("切换到深色", Icon::MOON, Appearance::Dark)
         };
-        if ui
-            .button(label)
-            .icon(icon)
-            .icon_only()
-            .small()
-            .ghost()
-            .tooltip(label)
-            .clicked()
-        {
+        if icon.button(ui, label).small().clicked() {
             ui.set_appearance(appearance);
             self.tabs.current_mut().editor.activate();
             ui.request_repaint();

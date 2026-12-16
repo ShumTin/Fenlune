@@ -3,11 +3,11 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf, absolute};
 
-use cpui::{IconName, Key, Theme, Ui};
+use cpui::{Key, Theme, Ui};
 
 use crate::chrome::{self, TabInfo};
 use crate::reader::Heading;
-use crate::style::Palette;
+use crate::style::{Icon, Palette};
 
 use self::recent::Recent;
 pub(crate) use self::splitter::Splitter;
@@ -433,6 +433,7 @@ fn group_header(ui: &mut Ui<'_>, label: &str, open: &mut bool) {
     let theme = Theme {
         foreground: colors.muted,
         muted: colors.mist,
+        muted_foreground: colors.muted.alpha(0.),
         row_height: GROUP_HEADER - 4.,
         ..ui.theme()
     };
@@ -449,6 +450,19 @@ fn group_header(ui: &mut Ui<'_>, label: &str, open: &mut bool) {
                 // 只复用折叠控件的标题，列表单独布局以保留整行宽度和独立滚动。
                 ui.collapsible(label).open(open).children(|_| {});
             });
+            ui.row()
+                .absolute()
+                .left(13)
+                .inset_y(0)
+                .items_center()
+                .children(|ui| {
+                    let arrow = if *open {
+                        Icon::CHEVRON_DOWN
+                    } else {
+                        Icon::CHEVRON_RIGHT
+                    };
+                    arrow.show(ui, colors.muted);
+                });
         });
     if was_open != *open {
         ui.request_repaint();
@@ -507,6 +521,7 @@ impl Item<'_> {
                 colors.mist
             },
             row_height: height - 2.,
+            font_size_sm: ui.theme().font_size_sm,
             radius_sm: 6.0,
             ..base
         };
@@ -534,18 +549,16 @@ impl Item<'_> {
                         .w(1)
                         .bg(colors.edge);
                 }
-                match self.kind {
-                    Some(EntryKind::Expanded) => {
-                        ui.icon(IconName::ChevronDown)
-                            .size(15)
-                            .text_color(colors.muted);
-                    }
-                    Some(EntryKind::Collapsed) => {
-                        ui.icon(IconName::ChevronRight)
-                            .size(15)
-                            .text_color(colors.muted);
-                    }
-                    _ => {}
+                if folder {
+                    let (arrow, icon) = if self.kind == Some(EntryKind::Expanded) {
+                        (Icon::CHEVRON_DOWN, Icon::FOLDER_OPEN)
+                    } else {
+                        (Icon::CHEVRON_RIGHT, Icon::FOLDER)
+                    };
+                    ui.row().items_center().gap(8).children(|ui| {
+                        arrow.show(ui, colors.muted);
+                        icon.show(ui, colors.muted);
+                    });
                 }
                 ui.with_theme(theme, |ui| self.link(ui))
             });
@@ -565,16 +578,12 @@ impl Item<'_> {
             foreground: colors.muted,
             muted: colors.select,
             control_height_sm: 24.,
-            font_size_sm: 14.,
             ..ui.theme()
         };
         ui.with_theme(theme, |ui| {
-            ui.button("新建文件")
-                .icon(IconName::FilePlus)
-                .icon_only()
+            Icon::FILE_PLUS
+                .button(ui, "新建文件")
                 .small()
-                .ghost()
-                .tooltip("新建文件")
                 .aria_label(format_args!("在{}中新建文件", self.label))
                 .absolute()
                 .right(14)
@@ -587,11 +596,6 @@ impl Item<'_> {
         let colors = Palette::get(ui);
         let mut selected = self.selected;
         let item = ui.sidebar_item(&mut selected, true, self.label);
-        let item = match self.kind {
-            Some(EntryKind::Expanded) => item.icon(IconName::FolderOpen),
-            Some(EntryKind::Collapsed) => item.icon(IconName::Folder),
-            Some(EntryKind::File) | None => item,
-        };
         let item = if self.dirty {
             item.badge(" ").aria_description("未保存")
         } else {

@@ -1,10 +1,8 @@
-use cpui::{
-    Align, Color, IconName, Painter, Path, Rect, Response, Shortcut, StrokeStyle, Theme, Ui,
-};
+use cpui::{Align, Shortcut, Theme, Ui};
 
 use crate::document::Document;
 use crate::reader::Reader;
-use crate::style::Palette;
+use crate::style::{Icon, Palette, menu_row};
 use crate::workflow::Command;
 
 use super::format::Mark;
@@ -19,12 +17,12 @@ const HEADINGS: [(&str, &str); 6] = [
     ("六级标题", "###### "),
 ];
 
-const MARKS: [(IconName, &str, Mark); 5] = [
-    (IconName::Bold, "加粗", Mark::Inline("**")),
-    (IconName::Italic, "斜体", Mark::Inline("*")),
-    (IconName::Quote, "引用", Mark::Quote),
-    (IconName::List, "无序列表", Mark::Bullet),
-    (IconName::Code, "行内代码", Mark::Inline("`")),
+const MARKS: [(Icon, &str, Mark); 5] = [
+    (Icon::BOLD, "加粗", Mark::Inline("**")),
+    (Icon::ITALIC, "斜体", Mark::Inline("*")),
+    (Icon::TEXT_QUOTE, "引用", Mark::Quote),
+    (Icon::LIST, "无序列表", Mark::Bullet),
+    (Icon::CODE_XML, "行内代码", Mark::Inline("`")),
 ];
 
 impl View {
@@ -37,19 +35,12 @@ impl View {
         }
     }
 
-    fn draw_icon(self, p: &mut Painter<'_>, color: Color) {
-        // CPUI 图标的外框包含留白，按可见笔画与书页对齐。
-        let area = Rect::new(5., 5., 18., 18.);
+    fn icon(self) -> Icon {
         match self {
-            Self::Read => book(p, color),
-            Self::Live => p.icon(IconName::Edit, area, color),
-            Self::Split => {
-                let mut frame = Path::new();
-                frame.rounded_rect(Rect::new(7.6, 7.8, 12.8, 12.4), 2.5);
-                p.stroke_path(&frame, StrokeStyle::new(1.3), color);
-                p.line((14., 7.8), (14., 20.2), 1.2, color);
-            }
-            Self::Source => p.icon(IconName::Code, area, color),
+            Self::Read => Icon::BOOK_OPEN,
+            Self::Live => Icon::PENCIL,
+            Self::Split => Icon::COLUMNS_2,
+            Self::Source => Icon::CODE_XML,
         }
     }
 }
@@ -60,7 +51,6 @@ impl Editor {
         let theme = Theme {
             foreground: colors.muted,
             control_height_sm: 28.,
-            font_size_sm: ui.theme().font_size,
             spacing: 2.,
             ..ui.theme()
         };
@@ -80,8 +70,10 @@ impl Editor {
                         .children(|ui| self.editing_buttons(ui, &document.source, width));
                     ui.spacer();
                     self.view_button(ui);
-                    let more = drawn_button(ui, "更多操作", dots);
-                    ui.tooltip(&more, "更多操作");
+                    let more = Icon::ELLIPSIS_VERTICAL
+                        .button(ui, "更多操作")
+                        .small()
+                        .response();
                     ui.popover(&more)
                         .align(Align::End)
                         .children(|ui| {
@@ -98,24 +90,21 @@ impl Editor {
         for (label, icon, hint, enabled, action) in [
             (
                 "撤销",
-                IconName::Undo,
+                Icon::UNDO_2,
                 "撤销  Ctrl+Z",
                 self.history.can_undo(),
                 HistoryAction::Undo,
             ),
             (
                 "重做",
-                IconName::Redo,
+                Icon::REDO_2,
                 "重做  Ctrl+Y",
                 self.history.can_redo(),
                 HistoryAction::Redo,
             ),
         ] {
-            if ui
-                .button(label)
-                .icon(icon)
-                .icon_only()
-                .ghost()
+            if icon
+                .button(ui, label)
                 .small()
                 .disabled(!enabled)
                 .tooltip(hint)
@@ -142,54 +131,47 @@ impl Editor {
             View::Live => "即时模式",
             _ => next.title(),
         };
-        let button = drawn_button(ui, label, |p, color| next.draw_icon(p, color));
-        ui.tooltip(
-            &button,
-            format_args!(
-                "该标签页处于{}中\n点击此处切换至{}",
-                self.view.title(),
-                next.title()
-            ),
+        let hint = format_args!(
+            "该标签页处于{}中\n点击此处切换至{}",
+            self.view.title(),
+            next.title()
         );
-        if button.clicked() {
+        if next
+            .icon()
+            .button(ui, label)
+            .small()
+            .tooltip(hint)
+            .clicked()
+        {
             self.view = next;
         }
     }
 
     fn document_menu(&mut self, ui: &mut Ui<'_>, document: &Document) -> Option<Command> {
-        for (view, icon) in [
-            (View::Read, IconName::Eye),
-            (View::Source, IconName::Code),
-            (View::Split, IconName::SplitView),
-        ] {
+        for view in [View::Read, View::Source, View::Split] {
             let selected = self.view == view;
-            if ui
-                .menu_item(view.title())
-                .icon(icon)
-                .checked(selected)
-                .clicked()
-            {
+            if menu_row(ui, selected.then_some(Icon::CHECK), |ui| {
+                view.icon()
+                    .menu(ui, view.title())
+                    .checked(selected)
+                    .clicked()
+            }) {
                 self.view = if selected { View::Live } else { view };
                 ui.close_popover();
             }
         }
         ui.menu_separator();
         let mut action = None;
-        if ui
-            .menu_item("导出为 PDF")
-            .icon(IconName::Download)
-            .clicked()
-        {
+        if Icon::FILE_DOWN.menu(ui, "导出为 PDF").clicked() {
             action = Some(Command::ExportPdf);
         }
         ui.menu_separator();
         for (cmd, label, icon, key) in [
-            (Command::Find, "查找", IconName::Search, 'f'),
-            (Command::Replace, "替换", IconName::Replace, 'h'),
+            (Command::Find, "查找", Icon::SEARCH, 'f'),
+            (Command::Replace, "替换", Icon::REPLACE, 'h'),
         ] {
-            if ui
-                .menu_item(label)
-                .icon(icon)
+            if icon
+                .menu(ui, label)
                 .shortcut(Shortcut::command(key))
                 .clicked()
             {
@@ -197,9 +179,8 @@ impl Editor {
             }
         }
         ui.menu_separator();
-        if ui
-            .menu_item("在系统资源管理器中显示")
-            .icon(IconName::FolderOpen)
+        if Icon::FOLDER_OPEN
+            .menu(ui, "在系统资源管理器中显示")
             .disabled(document.path.is_none())
             .clicked()
         {
@@ -224,59 +205,6 @@ impl Editor {
     }
 }
 
-// 视图和更多操作共用画布，悬停、按下和键盘焦点仍由原生按钮处理。
-fn drawn_button(
-    ui: &mut Ui<'_>,
-    label: &str,
-    draw: impl FnOnce(&mut Painter<'_>, Color),
-) -> Response {
-    ui.stack().size(28, 28).children(|ui| {
-        let button = ui
-            .button("")
-            .aria_label(label)
-            .ghost()
-            .small()
-            .w_fill()
-            .response();
-        let color = ui.theme().foreground;
-        ui.canvas(28, 28)
-            .pointer_events_none()
-            .paint(|p| draw(p, color));
-        button
-    })
-}
-
-fn dots(p: &mut Painter<'_>, color: Color) {
-    for y in [9., 14., 19.] {
-        p.circle((14., y), 0.7, 1.4, color);
-    }
-}
-
-fn book(p: &mut Painter<'_>, color: Color) {
-    let mut outline = Path::new();
-    outline
-        .move_to(14., 20.)
-        .cubic_to(12., 18., 10., 18., 7.5, 18.5)
-        .line_to(7.5, 8.)
-        .cubic_to(10., 7.5, 12., 7.5, 14., 9.)
-        .cubic_to(16., 7.5, 18., 7.5, 20.5, 8.)
-        .line_to(20.5, 18.5)
-        .cubic_to(18., 18., 16., 18., 14., 20.)
-        .close();
-    p.stroke_path(&outline, StrokeStyle::new(1.3), color);
-    p.line((14., 9.), (14., 20.), 1.2, color);
-}
-
-fn icon_button(ui: &mut Ui<'_>, icon: IconName, label: &str) -> Response {
-    ui.button(label)
-        .icon(icon)
-        .icon_only()
-        .ghost()
-        .small()
-        .tooltip(label)
-        .response()
-}
-
 fn headings(ui: &mut Ui<'_>) -> Option<Mark> {
     let mut chosen = None;
     for (label, prefix) in HEADINGS {
@@ -288,10 +216,10 @@ fn headings(ui: &mut Ui<'_>) -> Option<Mark> {
 }
 
 fn marks(ui: &mut Ui<'_>) -> Option<Mark> {
-    let button = icon_button(ui, IconName::Heading1, "标题");
+    let button = Icon::HEADING_1.button(ui, "标题").small().response();
     let mut chosen = ui.dropdown_menu(&button).children(headings).flatten();
     for (icon, label, mark) in MARKS {
-        if icon_button(ui, icon, label).clicked() {
+        if icon.button(ui, label).small().clicked() {
             chosen = Some(mark);
         }
     }
@@ -299,16 +227,15 @@ fn marks(ui: &mut Ui<'_>) -> Option<Mark> {
 }
 
 fn narrow_marks(ui: &mut Ui<'_>) -> Option<Mark> {
-    let button = icon_button(ui, IconName::More, "更多格式");
+    let button = Icon::ELLIPSIS.button(ui, "更多格式").small().response();
     ui.dropdown_menu(&button)
         .children(|ui| {
-            let mut chosen = ui
-                .submenu("标题")
-                .icon(IconName::Heading1)
-                .children(headings)
-                .flatten();
+            let mut chosen = menu_row(ui, Some(Icon::CHEVRON_RIGHT), |ui| {
+                let image = Icon::HEADING_1.bitmap(ui, ui.theme().foreground);
+                ui.submenu("标题").icon(&image).children(headings).flatten()
+            });
             for (icon, label, mark) in MARKS {
-                if ui.menu_item(label).icon(icon).clicked() {
+                if icon.menu(ui, label).clicked() {
                     chosen = Some(mark);
                 }
             }

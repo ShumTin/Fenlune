@@ -1,6 +1,6 @@
 [package]
 name = "fenlune"
-version = "0.4.0-alpha.26"
+version = "0.4.0-alpha.27"
 edition = "2024"
 
 [dependencies]
@@ -12,6 +12,7 @@ skrifa = "0.50.0"
 subsetter = { version = "0.2.6", default-features = false }
 tempfile = "3.27.0"
 unicode-segmentation = "1.14.0"
+zeno = "0.3.3"
 # 与 Antheia 对齐，固定到 Winc 的 Apache-2.0 版本。
 winc-syntax = { git = "https://github.com/DEEIX-AI/Winc", rev = "d92e169e1ad59ee0512ce444d9adfd29a1ac541d" }
 

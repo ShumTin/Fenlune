@@ -1,11 +1,11 @@
 use std::path::Path;
 
 use cpui::{
-    Align, Button, Element, FillRule, IconName, Painter, Path as Curve, Response, Scrollbar,
-    StrokeStyle, Theme, Ui, accesskit::Role,
+    Align, FillRule, Painter, Path as Curve, Response, Scrollbar, StrokeStyle, Theme, Ui,
+    accesskit::Role,
 };
 
-use crate::style::Palette;
+use crate::style::{Icon, Palette, menu_row};
 use crate::workflow::{Command, file_menu};
 
 pub(crate) const HEIGHT: f32 = 41.0;
@@ -78,21 +78,12 @@ pub(crate) fn title_bar(
         })
 }
 
-fn icon<'u, 'a>(ui: &'u mut Ui<'a>, label: &str, icon: IconName) -> Element<'u, 'a, Button> {
-    ui.button(label)
-        .icon(icon)
-        .icon_only()
-        .ghost()
-        .tooltip(label)
-}
-
 fn controls(ui: &Ui<'_>) -> Theme {
     let palette = Palette::get(ui);
     Theme {
         foreground: palette.muted,
         muted: palette.mist,
         control_height: BUTTON,
-        font_size: 16.0,
         ..ui.theme()
     }
 }
@@ -109,13 +100,15 @@ fn file_controls(ui: &mut Ui<'_>, width: f32, tab: &TabInfo<'_>) -> Option<Title
             let mut action = file_menu(ui, tab).map(TitleAction::File);
             ui.with_theme(controls(ui), |ui| {
                 if !compact {
-                    if icon(ui, "打开  Ctrl+O", IconName::FolderOpen)
+                    if Icon::FOLDER_OPEN
+                        .button(ui, "打开  Ctrl+O")
                         .aria_label("打开文稿")
                         .clicked()
                     {
                         action = Some(TitleAction::File(Command::Open));
                     }
-                    if icon(ui, "保存  Ctrl+S", IconName::Save)
+                    if Icon::SAVE
+                        .button(ui, "保存  Ctrl+S")
                         .aria_label("保存当前文稿")
                         .disabled(tab.start)
                         .clicked()
@@ -124,7 +117,7 @@ fn file_controls(ui: &mut Ui<'_>, width: f32, tab: &TabInfo<'_>) -> Option<Title
                     }
                 }
                 ui.spacer();
-                if icon(ui, "切换侧栏", IconName::Sidebar).clicked() {
+                if Icon::PANEL_LEFT.button(ui, "切换侧栏").clicked() {
                     action = Some(TitleAction::ToggleSidebar);
                 }
             });
@@ -135,10 +128,11 @@ fn file_controls(ui: &mut Ui<'_>, width: f32, tab: &TabInfo<'_>) -> Option<Title
 fn tab_controls(ui: &mut Ui<'_>, tabs: &[TabInfo<'_>], active: u64) -> Option<TitleAction> {
     let (new, menu) = ui.with_theme(controls(ui), |ui| {
         (
-            icon(ui, "新建标签页  Ctrl+T", IconName::Plus)
+            Icon::PLUS
+                .button(ui, "新建标签页  Ctrl+T")
                 .aria_label("新建标签页")
                 .clicked(),
-            icon(ui, "所有文稿", IconName::ChevronDown).response(),
+            Icon::CHEVRON_DOWN.button(ui, "所有文稿").response(),
         )
     });
     let colors = Palette::get(ui);
@@ -162,34 +156,28 @@ fn tab_controls(ui: &mut Ui<'_>, tabs: &[TabInfo<'_>], active: u64) -> Option<Ti
 fn window_controls(ui: &mut Ui<'_>) {
     let theme = Theme {
         control_height: CAPTION,
-        font_size: 13.0,
         radius: 0.0,
         ..controls(ui)
     };
     ui.with_theme(theme, |ui| {
-        if icon(ui, "最小化", IconName::Minus)
-            .tab_stop(false)
-            .clicked()
-        {
+        if Icon::MINUS.button(ui, "最小化").tab_stop(false).clicked() {
             ui.minimize_window();
         }
         let maximized = ui.window_maximized();
         let (label, symbol) = if maximized {
-            ("还原", IconName::WindowRestore)
+            ("还原", Icon::COPY)
         } else {
-            ("最大化", IconName::WindowMaximize)
+            ("最大化", Icon::SQUARE)
         };
-        if icon(ui, label, symbol)
+        if symbol
+            .button(ui, label)
             .tab_stop(false)
             .maximize_button()
             .clicked()
         {
             ui.set_window_maximized(!maximized);
         }
-        if icon(ui, "关闭窗口", IconName::Close)
-            .tab_stop(false)
-            .clicked()
-        {
+        if Icon::X.button(ui, "关闭窗口").tab_stop(false).clicked() {
             ui.request_close();
         }
     });
@@ -360,11 +348,11 @@ impl TabInfo<'_> {
     fn close(&self, ui: &mut Ui<'_>) -> Response {
         let theme = Theme {
             control_height_sm: 22.0,
-            font_size_sm: ui.theme().font_size,
             ..controls(ui)
         };
         ui.with_theme(theme, |ui| {
-            icon(ui, "关闭文稿", IconName::Close)
+            Icon::X
+                .button(ui, "关闭文稿")
                 .aria_label(format_args!("关闭 {}", self.name))
                 .small()
                 .absolute()
@@ -375,18 +363,18 @@ impl TabInfo<'_> {
     }
 
     fn menu_item(&self, ui: &mut Ui<'_>, active: u64) -> bool {
-        ui.stack().w_fill().children(|ui| {
-            let chosen = ui
-                .menu_item("")
-                .icon(IconName::File)
-                .checked(self.id == active)
+        let selected = self.id == active;
+        menu_row(ui, selected.then_some(Icon::CHECK), |ui| {
+            let chosen = Icon::FILE
+                .menu(ui, "")
+                .checked(selected)
                 .aria_role(Role::MenuItemRadio)
                 .aria_label(self.name)
                 .when_some(self.path, |m, path| {
                     m.aria_description(path.display()).tooltip(path.display())
                 })
                 .clicked();
-            // 文件名与未保存标记共用一行，两侧为菜单自带的图标和勾选留位。
+            // 文件名与未保存标记共用一行，两侧为图标和勾选留位。
             let icon = ui.theme().font_size + 2.;
             ui.row()
                 .fill()
@@ -442,9 +430,8 @@ fn all_tabs(ui: &mut Ui<'_>, tabs: &[TabInfo<'_>], active: u64) -> Option<TitleA
         .min_w(120)
         .max_w((width - 32.).min(320.))
         .children(|ui| {
-            let mut action = ui
-                .menu_item("全部关闭")
-                .icon(IconName::Close)
+            let mut action = Icon::X
+                .menu(ui, "全部关闭")
                 .my(2)
                 .clicked()
                 .then_some(TitleAction::CloseAll);

@@ -1,6 +1,6 @@
-use cpui::{ButtonVariant, IconName, Shortcut, Theme, Ui, accesskit::Role};
+use cpui::{ButtonVariant, Shortcut, Theme, Ui, accesskit::Role};
 
-use crate::style::Palette;
+use crate::style::{Icon, Palette};
 use crate::workflow::{self, Command};
 
 use super::{DocumentAction, Fenlune, TitleAction};
@@ -55,11 +55,11 @@ fn actions(ui: &mut Ui<'_>) -> Option<Command> {
     ui.with_theme(theme, |ui| {
         ui.column().min_w(210).gap(9).children(|ui| {
             let mut chosen = None;
-            for (command, _, _, shortcut) in workflow::commands() {
-                let (label, icon) = match command {
-                    Command::New => ("新建文件", IconName::Edit),
-                    Command::Open => ("打开文件", IconName::Search),
-                    Command::Folder => ("打开文件夹", IconName::FolderOpen),
+            for (command, _, icon, shortcut) in workflow::commands() {
+                let label = match command {
+                    Command::New => "新建文件",
+                    Command::Open => "打开文件",
+                    Command::Folder => "打开文件夹",
                     _ => continue,
                 };
                 if action_button(ui, command, icon, label, shortcut) {
@@ -74,7 +74,7 @@ fn actions(ui: &mut Ui<'_>) -> Option<Command> {
 fn action_button(
     ui: &mut Ui<'_>,
     command: Command,
-    icon: IconName,
+    icon: Icon,
     label: &str,
     shortcut: Shortcut,
 ) -> bool {
@@ -106,7 +106,7 @@ fn action_button(
             .gap(8)
             .items_center()
             .children(|ui| {
-                ui.icon(icon).size(theme.font_size + 4.).text_color(ink);
+                icon.show(ui, ink);
                 ui.text(label).text_color(ink);
                 ui.spacer();
                 ui.row()
