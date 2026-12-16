@@ -1,4 +1,17 @@
-use cpui::{Color, Theme, Ui};
+use cpui::{Color, FontSet, FontSpec, Theme, Ui};
+#[cfg(test)]
+use cpui::{Font, FontSystem};
+#[cfg(all(test, windows))]
+use cpui_test::{Harness, Setup};
+
+const CODE_FONT: &[u8] = include_bytes!("../assets/fonts/CascadiaMono-Regular.ttf");
+
+// 只指定等宽字体，正文和缺字回退仍交给 CPUI。
+pub(crate) fn fonts() -> FontSet {
+    let mut set = FontSet::default();
+    set.mono.push(FontSpec::Bytes(CODE_FONT));
+    set
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct Palette {
@@ -70,6 +83,41 @@ pub(crate) fn light() -> Theme {
 
 pub(crate) fn dark() -> Theme {
     DARK.theme(Theme::dark())
+}
+
+#[test]
+fn code_uses_the_embedded_font_without_changing_body_metrics() {
+    let code = skrifa::Font::new(skrifa::font::Blob::from(CODE_FONT.to_vec()), 0).unwrap();
+    let zero = code.charmap().map_unicode('0').unwrap();
+    let width = code.glyph_metrics().scaled_f32(16.).h_advance(zero);
+    let system = FontSystem::new(&fonts()).unwrap();
+    for text in ["iiii", "WWWW", "0{};"] {
+        assert!((system.measure(Font::mono(16.), text) - 4. * width).abs() < 0.1);
+    }
+    let default = FontSystem::new(&FontSet::default()).unwrap();
+    let body = Font::ui(16.);
+    let sample = "按 Ctrl+E 切换";
+    assert_eq!(system.measure(body, sample), default.measure(body, sample));
+}
+
+#[cfg(windows)]
+#[test]
+fn code_has_distinct_chinese_fallback_glyphs() {
+    struct Glyph(&'static str);
+
+    impl cpui::App for Glyph {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            ui.text(self.0).mono().text_size(24.);
+        }
+    }
+
+    let setup = Setup::new().size(64, 48).fonts(fonts());
+    let mut h = Harness::with(setup, Glyph("中"));
+    let first = h.snapshot().pixels.to_vec();
+    h.app.0 = "文";
+    h.frame();
+    // 没有中文回退时，两次绘制都会得到相同的缺字框。
+    assert!(first != h.snapshot().pixels);
 }
 
 #[test]

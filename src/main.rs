@@ -27,6 +27,7 @@ fn main() -> Result<(), cpui::Error> {
         .min_size(440, 300)
         .decorations(false)
         .locale(Locale::zh_cn())
+        .fonts(style::fonts())
         .themes(style::light(), style::dark());
     cpui::run(options, Fenlune::start(path))
 }
