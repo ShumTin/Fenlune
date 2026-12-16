@@ -11,7 +11,6 @@ struct Span {
     source: Range<usize>,
     origin: Option<usize>,
     font: Font,
-    padding: f32,
 }
 
 impl Span {
@@ -42,7 +41,6 @@ impl<'a> Paragraph<'a> {
                 origin: Some(range.start),
                 source: range,
                 font: Font::ui(size),
-                padding: 0.,
             };
             return Self {
                 fonts,
@@ -55,10 +53,7 @@ impl<'a> Paragraph<'a> {
         for run in runs {
             let start = text.len();
             text.push_str(&run.text);
-            let (mut font, padding) = match run.style {
-                Style::Code => (Font::mono(size), 4.),
-                _ => (Font::ui(size), 0.),
-            };
+            let mut font = Font::ui(size);
             if run.bold || heading.is_some() {
                 font = font.bold();
             }
@@ -77,7 +72,6 @@ impl<'a> Paragraph<'a> {
                 source: run.span.clone(),
                 origin,
                 font,
-                padding,
             });
         }
         Self { fonts, text, spans }
@@ -98,16 +92,7 @@ impl<'a> Paragraph<'a> {
 
     fn width(&self, bytes: Range<usize>) -> f32 {
         self.fragments(bytes)
-            .map(|(span, part)| {
-                let mut width = self.fonts.measure(span.font, &self.text[part.clone()]);
-                if part.start == span.visible.start {
-                    width += span.padding;
-                }
-                if part.end == span.visible.end {
-                    width += span.padding;
-                }
-                width
-            })
+            .map(|(span, part)| self.fonts.measure(span.font, &self.text[part]))
             .sum()
     }
 
@@ -170,9 +155,6 @@ impl<'a> Paragraph<'a> {
             let text = &self.text[part.clone()];
             let width = self.width(part.clone());
             if x <= width {
-                if part.start == span.visible.start {
-                    x -= span.padding;
-                }
                 let i = self
                     .fonts
                     .index_at(span.font, text, TextDirection::of(text), x);

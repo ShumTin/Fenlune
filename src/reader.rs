@@ -1,7 +1,7 @@
 use std::iter::Peekable;
 use std::ops::Range;
 
-use cpui::{Element, Response, RichText, Ui};
+use cpui::{Element, Response, RichText, RichTextUi, TextRun, Ui};
 use pulldown_cmark::{
     CodeBlockKind, Event, HeadingLevel, OffsetIter, Options, Parser, Tag, TagEnd,
 };
@@ -19,11 +19,18 @@ pub(crate) struct Reader {
 
 pub(crate) struct Block {
     pub(crate) range: Range<usize>,
+    pub(crate) bullet: Option<Bullet>,
     pub(crate) inline: Vec<Inline>,
     body: Body,
     depth: usize,
     marker: Option<String>,
     quotes: usize,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Bullet {
+    pub marker: usize,
+    pub content: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -119,6 +126,7 @@ impl Reader {
         Self {
             blocks: vec![Block {
                 range: 0..source.len(),
+                bullet: None,
                 inline: Vec::new(),
                 body,
                 depth: 0,
@@ -133,6 +141,7 @@ impl Reader {
         let mut blocks = Vec::new();
         let mut lists = Vec::new();
         let mut marker = None;
+        let mut bullet = None;
         let mut quotes = 0;
         let mut previous_end = 0;
         while let Some((event, mut range)) = events.next() {
@@ -153,7 +162,10 @@ impl Reader {
                             *number += 1;
                             label
                         }
-                        _ => "•".into(),
+                        _ => {
+                            bullet = bullet_prefix(source, range.start);
+                            "•".into()
+                        }
                     });
                     continue;
                 }
@@ -187,6 +199,11 @@ impl Reader {
             }
             previous_end = range.end;
             blocks.push(Block {
+                bullet: bullet.take().filter(|p| {
+                    matches!(body, Body::Prose(..))
+                        && range.start <= p.marker
+                        && p.content <= range.end
+                }),
                 range,
                 inline,
                 body,
@@ -203,6 +220,19 @@ impl Reader {
             .partition_point(|block| block.range.start <= offset)
             .saturating_sub(1)
     }
+}
+
+// 只在解析器确认的无序项上折叠标记。单独输入的星号或横线仍可继续组成其他语法。
+fn bullet_prefix(source: &str, start: usize) -> Option<Bullet> {
+    let tail = source.get(start..)?;
+    let item = tail.trim_start_matches([' ', '\t']);
+    let marker = source.len() - item.len();
+    let after = item.strip_prefix(['-', '*', '+'])?;
+    let spaces = after.len() - after.trim_start_matches([' ', '\t']).len();
+    (spaces > 0).then_some(Bullet {
+        marker,
+        content: marker + 1 + spaces,
+    })
 }
 
 // 紧凑列表不产生段落事件。只扩展到所在行，保留缩进和列表标记，不吞掉子项。
@@ -390,6 +420,11 @@ fn prose<'a>(
 const QUOTE_PADDING: f32 = 6.;
 
 impl Block {
+    pub(crate) fn content_range(&self) -> Range<usize> {
+        let start = self.bullet.map_or(self.range.start, |p| p.content);
+        start..self.range.end
+    }
+
     pub(crate) fn editable(&self) -> bool {
         matches!(self.body, Body::Prose(..))
     }
@@ -406,6 +441,9 @@ impl Block {
     }
 
     pub(crate) fn source_top(&self) -> f32 {
+        if self.bullet.is_some() {
+            return 0.;
+        }
         self.heading_margin() + if self.quotes > 0 { QUOTE_PADDING } else { 0. }
     }
 
@@ -419,9 +457,9 @@ impl Block {
 
     pub(crate) fn show_live(&self, ui: &mut Ui<'_>) -> Option<Response> {
         let mut bounds = None;
-        self.layout(ui, |ui, heading, runs| {
+        self.live_body(ui, |ui, heading, runs| {
             let (_, area) = ui.column().w_fill().children_with_response(|ui| {
-                prose_text(ui, heading, runs).w_fill();
+                live_text(ui, heading, runs).w_fill();
             });
             bounds = Some(area);
         });
@@ -429,16 +467,31 @@ impl Block {
     }
 
     pub(crate) fn measure_live(&self, ui: &mut Ui<'_>) {
-        self.layout(ui, |ui, heading, runs| {
-            prose_text(ui, heading, runs).w_fill().aria_value("");
+        self.live_body(ui, |ui, heading, runs| {
+            live_text(ui, heading, runs).w_fill().aria_value("");
         });
     }
 
-    fn layout(
+    fn live_body(
         &self,
         ui: &mut Ui<'_>,
         render: impl FnOnce(&mut Ui<'_>, Option<HeadingLevel>, &[Run]),
     ) {
+        if self.bullet.is_some()
+            && let Body::Prose(heading, runs) = &self.body
+        {
+            render(ui, *heading, runs);
+        } else {
+            self.layout(ui, render);
+        }
+    }
+
+    pub(crate) fn frame<T>(
+        &self,
+        ui: &mut Ui<'_>,
+        marker_bottom: f32,
+        content: impl FnOnce(&mut Ui<'_>) -> T,
+    ) -> T {
         let level = self.depth.saturating_sub(1) + self.quotes.saturating_sub(1);
         let theme = ui.theme();
         let size = theme.font_size / theme.text_scale;
@@ -471,10 +524,23 @@ impl Block {
                     .font_semibold()
                     .text_color(theme.accent)
                     .text_size(size)
+                    .mb(marker_bottom)
                     .line_height((size * 1.9).round());
             } else if self.depth > 0 {
                 ui.column().w(8).children(|_| {});
             }
+            content(ui)
+        })
+    }
+
+    fn layout(
+        &self,
+        ui: &mut Ui<'_>,
+        render: impl FnOnce(&mut Ui<'_>, Option<HeadingLevel>, &[Run]),
+    ) {
+        self.frame(ui, 0., |ui| {
+            let theme = ui.theme();
+            let size = theme.font_size / theme.text_scale;
             match &self.body {
                 Body::Prose(heading, runs) => render(ui, *heading, runs),
                 Body::Code { language, text } => {
@@ -521,22 +587,33 @@ fn show_prose(ui: &mut Ui<'_>, heading: Option<HeadingLevel>, runs: &[Run]) {
         }
         None => (base, (base * 1.9).round()),
     };
-    prose_text(ui, heading, runs)
+    prose_text(ui, heading, runs, |line, text| line.code(text))
         .text_size(size)
         .line_height(height)
         .w_fill();
+}
+
+fn live_text<'u, 'a>(
+    ui: &'u mut Ui<'a>,
+    heading: Option<HeadingLevel>,
+    runs: &[Run],
+) -> Element<'u, 'a, RichText<()>> {
+    // 即时预览和输入框使用相同的字宽，代码底色不改变排版和命中位置。
+    let code = ui.theme().muted;
+    prose_text(ui, heading, runs, |line, text| line.text(text).bg(code))
 }
 
 fn prose_text<'u, 'a>(
     ui: &'u mut Ui<'a>,
     heading: Option<HeadingLevel>,
     runs: &[Run],
+    code: impl for<'r> Fn(&'r mut RichTextUi<'_, '_, ()>, &str) -> TextRun<'r>,
 ) -> Element<'u, 'a, RichText<()>> {
     let accent = ui.theme().accent;
     ui.rich_text::<()>(|line| {
         for run in runs {
             let mut span = match run.style {
-                Style::Code => line.code(&run.text),
+                Style::Code => code(line, &run.text),
                 Style::Plain => line.text(&run.text),
                 Style::Destination => line.text(&run.text).text_color(accent),
             };

@@ -124,7 +124,7 @@ impl<'a> Projection<'a> {
             .take_while(|m| m.source.start < pos)
             .map(|m| m.source.end.min(pos) - m.source.start)
             .sum();
-        pos - self.start - hidden
+        pos.saturating_sub(self.start) - hidden
     }
 
     pub fn selection(&self, full: TextSelection) -> Range<usize> {
@@ -214,7 +214,7 @@ impl<'a> Projection<'a> {
         };
         let target = if range.is_empty() {
             let pos = if range.start == self.visible(full.caret) {
-                full.caret
+                full.caret.max(self.start)
             } else {
                 self.caret(range.start)
             };

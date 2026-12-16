@@ -239,6 +239,9 @@ impl Editor {
         let forward =
             self.view == View::Live && self.active.is_some_and(|p| p.uses_document_keys(ui));
         if forward && let Some(input) = self.input {
+            if let Some(active) = self.active {
+                active.prepare_document_key(ui, &input);
+            }
             ui.focus(&input);
             self.active = None;
         }

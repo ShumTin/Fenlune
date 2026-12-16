@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use cpui::{Font, Key, Response, TextSelection, Ui};
 
-use crate::reader::{Block, Reader, hit};
+use crate::reader::{Block, Bullet, Reader, hit};
 
 use super::inline::{self, Projection};
 use super::{MAX_TEXT_WIDTH, PAGE_PADDING_X};
@@ -15,9 +15,28 @@ pub(super) struct ActiveParagraph {
     row_top: f32,
     len: usize,
     revealed: (usize, usize),
+    bullet: Option<Bullet>,
 }
 
 impl ActiveParagraph {
+    // 在条目正文开头按退格时一次移除项目符号及空白，向左移动直接回到上一行。
+    pub fn prepare_document_key(&self, ui: &mut Ui<'_>, full: &Response) {
+        let Some(bullet) = self.bullet else {
+            return;
+        };
+        let Some(selection) = ui.text_selection(&self.input) else {
+            return;
+        };
+        if selection.anchor != 0 || selection.caret != 0 {
+            return;
+        }
+        match ui.input().keys.as_slice() {
+            [Key::Backspace] => ui.select_text(full, bullet.marker..bullet.content),
+            [Key::Left] if !ui.input().shift => ui.select_text(full, self.start..self.start),
+            _ => {}
+        }
+    }
+
     // 段内按可见输入框的字号和折行移动，只有跨越边界时才把按键交给全文。
     pub fn uses_document_keys(&self, ui: &Ui<'_>) -> bool {
         let input = ui.input();
@@ -103,7 +122,7 @@ fn measure_source(ui: &mut Ui<'_>, source: &str, block: &Block) {
         .mt(block.source_top())
         .opacity(0.)
         .children(|ui| {
-            ui.text(&source[block.range.clone()])
+            ui.text(&source[block.content_range()])
                 .aria_value("")
                 .w_fill();
         });
@@ -178,7 +197,7 @@ fn preview_drag(
             advance,
         )
     };
-    let projection = Projection::new(source, block.range.clone(), &block.inline, 0..0);
+    let projection = Projection::new(source, block.content_range(), &block.inline, 0..0);
     let range = projection.preview_selection(offset(from), offset(point));
     (range.start != range.end).then_some(range)
 }
@@ -246,9 +265,12 @@ impl<'a> Paragraph<'a> {
         let revealed = previous
             .filter(|p| p.start == row.range.start && ui.input().down)
             .map_or((selected.start, selected.end), |p| p.revealed);
-        let inline = row
-            .block
-            .map_or(&[][..], |i| self.reader.blocks[i].inline.as_slice());
+        let block = row.block.map(|i| &self.reader.blocks[i]);
+        let inline = block.map_or(&[][..], |b| b.inline.as_slice());
+        let range = block.map_or_else(|| row.range.clone(), Block::content_range);
+        if selected.is_empty() && selected.start < range.start {
+            ui.select_text(full, range.start..range.start);
+        }
         let shown = if previous.is_some_and(|p| p.input.focused())
             && inline::selects_text(ui, inline, &selected)
         {
@@ -256,7 +278,7 @@ impl<'a> Paragraph<'a> {
         } else {
             revealed.0..revealed.1
         };
-        let projection = Projection::new(self.source, row.range.clone(), inline, shown);
+        let projection = Projection::new(self.source, range, inline, shown);
         let theme = ui.theme();
         let base = theme.font_size / theme.text_scale;
         // 与 CPUI 无边框多行输入框使用相同的首行高度和行距。
@@ -274,8 +296,11 @@ impl<'a> Paragraph<'a> {
                     None => theme,
                 };
                 let top = if index == 0 { 36. + pad } else { 0. };
+                let bullet = block.and_then(|b| b.bullet);
                 let last = previous
-                    .filter(|p| p.start == row.range.start)
+                    .filter(|p| {
+                        p.start == row.range.start && p.bullet.is_some() == bullet.is_some()
+                    })
                     .map(|p| p.input);
                 let content = |ui: &mut Ui<'_>| {
                     let (line, advance) = line_metrics(ui);
@@ -291,6 +316,19 @@ impl<'a> Paragraph<'a> {
                         (None, bounds)
                     }
                 };
+                let show = |ui: &mut Ui<'_>| {
+                    // 圆点和缩进只创建一次，文本测量、预览与输入框共享剩余宽度。
+                    if let Some(b) = block.filter(|b| b.bullet.is_some()) {
+                        // 圆点与正文各自补齐末行行距，折行时以较高的一侧为准。
+                        let (line, advance) = line_metrics(ui);
+                        ui.stack()
+                            .w_fill()
+                            .max_w(MAX_TEXT_WIDTH)
+                            .children(|ui| b.frame(ui, advance - line, content))
+                    } else {
+                        content(ui)
+                    }
+                };
                 // 外层接住行距和页边距的点击，输入框内的点击和拖选仍由原生控件处理。
                 let ((field, bounds), area) = ui
                     .column()
@@ -298,10 +336,11 @@ impl<'a> Paragraph<'a> {
                     .items_center()
                     .px(PAGE_PADDING_X)
                     .pt(top)
-                    .children_with_response(|ui| ui.with_theme(style, content));
+                    .children_with_response(|ui| ui.with_theme(style, show));
                 if let Some(input) = field {
                     active = Some(ActiveParagraph {
                         start: row.range.start,
+                        bullet,
                         input,
                         positioning: last.is_none_or(|last| last.rect().h != input.rect().h)
                             || input.focused() && !ui.input().keys.is_empty(),

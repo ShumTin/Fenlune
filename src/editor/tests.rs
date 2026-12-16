@@ -677,6 +677,163 @@ fn live_editing_only_folds_delimiters_still_recognized_by_markdown() {
 }
 
 #[test]
+fn inline_code_keeps_its_glyphs_and_surrounding_text_when_a_row_gets_focus() {
+    let mut h = Harness::new(Fenlune::default());
+    h.type_text("按 `Ctrl+E` 切换，`Wiiill` 后面是普通文字。\n\n末段");
+    h.settle();
+    let label = "按 Ctrl+E 切换，Wiiill 后面是普通文字。";
+    let area = h.get(Role::Label, label).rect();
+    // 对比正文墨迹，排除浅灰代码底色、抗锯齿边缘和行尾光标。
+    let ink = |h: &mut Harness<Fenlune>| {
+        let frame = h.snapshot();
+        let mut pixels = Vec::new();
+        for y in area.y as usize..area.bottom() as usize {
+            for x in area.x as usize..area.x as usize + 188 {
+                let pixel = frame.pixels[y * frame.width as usize + x];
+                pixels.push(pixel & 255 < 128);
+            }
+        }
+        pixels
+    };
+    let before = ink(&mut h);
+    assert!(before.iter().any(|p| *p));
+    h.click_at((area.right() - 1., area.y + 5.));
+    active_paragraph(&mut h, 0, label);
+    let after = ink(&mut h);
+    let changed = before.iter().zip(after).filter(|(a, b)| **a != *b).count();
+    assert_eq!(changed, 0, "激活段落改变了行内代码或后续文字的字形位置");
+}
+
+#[test]
+fn clicking_inline_code_in_a_preview_uses_the_same_character_widths_as_the_editor() {
+    let fonts = cpui::FontSystem::new(&cpui_test::fonts()).unwrap();
+    for part in ["Ctrl", "Wiilliii"] {
+        let mut h = Harness::new(Fenlune::default());
+        let raw = format!("按 `{part}+E` 切换\n\n末段");
+        h.type_text(&raw);
+        let area = h.get(Role::Label, &format!("按 {part}+E 切换")).rect();
+        let x = area.x + fonts.measure(cpui::Font::ui(16.), &format!("按 {part}"));
+        h.click_at((x, area.y + 6.));
+        active_paragraph(&mut h, 0, &format!("按 `{part}+E` 切换"));
+        let expected = area.x + fonts.measure(cpui::Font::ui(16.), &format!("按 `{part}"));
+        assert!((h.output().ime_area.unwrap().x - expected).abs() < 1.);
+        h.type_text("键");
+        assert_eq!(
+            h.app.tabs.current().document.source,
+            raw.replace("+E", "键+E")
+        );
+        h.key(Key::Undo);
+        assert_eq!(h.app.tabs.current().document.source, raw);
+    }
+}
+
+#[test]
+fn bullet_rows_keep_their_marker_and_text_position_while_editing() {
+    for prefix in ["- ", "+ ", "* ", "  - ", "-   ", "-\t", "> - "] {
+        let mut h = Harness::new(Fenlune::default());
+        let raw = format!("{prefix}**源码**显示完整的 Markdown。\n\n末段");
+        h.type_text(&raw);
+        h.settle();
+        let label = "源码显示完整的 Markdown。";
+        let original = h.get(Role::Label, label).rect();
+        let dot = h.get(Role::Label, "•").rect();
+        h.click_at((original.right() - 2., original.y + 5.));
+        let field = active_paragraph(&mut h, 0, label);
+        assert_eq!(
+            (original.x, original.y, original.w),
+            (field.x, field.y, field.w),
+            "{prefix:?}"
+        );
+        assert_eq!(h.get(Role::Label, "•").rect(), dot);
+        h.shortcut(Shortcut::new(Key::Left).shift());
+        assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("。"));
+        assert_eq!(h.get(Role::Label, "•").rect(), dot);
+        h.type_text("！");
+        assert_eq!(
+            h.app.tabs.current().document.source,
+            raw.replace('。', "！")
+        );
+        h.key(Key::Undo);
+        assert_eq!(h.app.tabs.current().document.source, raw);
+    }
+}
+
+#[test]
+fn bullet_prefix_is_one_step_for_navigation_backspace_and_undo() {
+    let mut h = Harness::new(Fenlune::default());
+    let raw = "- 上一项\n- 下一项";
+    h.type_text(raw);
+    h.key(Key::Home);
+    h.key(Key::Left);
+    h.type_text("末");
+    assert_eq!(h.app.tabs.current().document.source, "- 上一项末\n- 下一项");
+    h.key(Key::Undo);
+    h.key(Key::Right);
+    h.type_text("首");
+    assert_eq!(h.app.tabs.current().document.source, "- 上一项\n- 首下一项");
+    h.key(Key::Undo);
+    h.key(Key::Home);
+    h.key(Key::Backspace);
+    assert_eq!(h.app.tabs.current().document.source, "- 上一项\n下一项");
+    h.key(Key::Undo);
+    assert_eq!(h.app.tabs.current().document.source, raw);
+    h.shortcut(Shortcut::command(Key::Home));
+    h.type_text("首");
+    assert_eq!(h.app.tabs.current().document.source, "- 首上一项\n- 下一项");
+}
+
+#[test]
+fn typing_a_list_marker_keeps_focus_and_an_empty_item_can_be_removed() {
+    for marker in ["-", "*", "+"] {
+        let mut h = Harness::new(Fenlune::default());
+        h.type_text(marker);
+        active_paragraph(&mut h, 0, marker);
+        h.type_text(" ");
+        active_paragraph(&mut h, 0, "");
+        h.get(Role::Label, "•");
+        h.compose("xiang");
+        assert_eq!(h.app.tabs.current().document.source, format!("{marker} "));
+        h.type_text("项");
+        active_paragraph(&mut h, 0, "项");
+        assert_eq!(h.app.tabs.current().document.source, format!("{marker} 项"));
+        h.key(Key::Backspace);
+        h.key(Key::Backspace);
+        active_paragraph(&mut h, 0, "");
+        assert_eq!(h.app.tabs.current().document.source, "");
+        h.key(Key::Undo);
+        assert_eq!(h.app.tabs.current().document.source, format!("{marker} "));
+    }
+}
+
+#[test]
+fn dragging_code_in_a_nested_item_keeps_its_indent_and_saves_the_original_marker() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("快捷键.md");
+    let original = "- 上级\r\n  + 按 `Ctrl+E` 切换视图。\r\n\r\n后文";
+    fs::write(&path, original).unwrap();
+    let mut h = Harness::new(Fenlune::start(Some(path.clone())));
+    h.resize(440, 610);
+    h.settle();
+    let label = h.get(Role::Label, "按 Ctrl+E 切换视图。").rect();
+    let fonts = cpui::FontSystem::new(&cpui_test::fonts()).unwrap();
+    let from = label.x + fonts.measure(cpui::Font::ui(16.), "按 ");
+    let to = label.x + fonts.measure(cpui::Font::ui(16.), "按 Ctrl+E");
+    h.press_at((from, label.y + 6.));
+    h.move_to((to, label.y + 6.));
+    h.release_at((to, label.y + 6.));
+    let field = active_paragraph(&mut h, "- 上级\n".len(), "按 `Ctrl+E` 切换视图。");
+    assert_eq!((field.x, field.w), (label.x, label.w));
+    assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("Ctrl+E"));
+    assert!(!h.app.tabs.current().document.dirty());
+    h.type_text("Ctrl+K");
+    h.shortcut(Shortcut::command('s'));
+    assert_eq!(
+        fs::read_to_string(path).unwrap(),
+        original.replace("Ctrl+E", "Ctrl+K")
+    );
+}
+
+#[test]
 fn clicking_inside_italic_text_reveals_its_stars_without_selecting_a_word() {
     let mut h = Harness::new(Fenlune::default());
     let prefix = "# 测试标题\n\n";
@@ -977,6 +1134,8 @@ fn live_formatted_paragraphs_keep_their_height_when_switching_at_narrow_widths()
         h.click_at((original.x + 1., original.y + 6.));
         let visible = if raw.starts_with("**") {
             "**第一句**，第二句，第三句，第四句，第五句。"
+        } else if raw.starts_with("- ") {
+            rendered
         } else {
             raw
         };
