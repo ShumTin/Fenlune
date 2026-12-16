@@ -14,19 +14,36 @@ enum Edge {
     Close,
 }
 
+#[derive(Default)]
 struct Fragment<'a> {
     text: &'a str,
     bold: bool,
     italic: bool,
-    code: bool,
     link: bool,
+    syntax: bool,
 }
 
 struct Marker {
     source: Range<usize>,
-    at: usize,
+    shown: Range<usize>,
     edge: Edge,
     style: InlineStyle,
+}
+
+// Shift 逐字扩选时跳过格式符，跨越单侧定界符时复制正文，避免复制出半对标记。
+// CPUI 在首轮消耗按键，随后的布局再按新选区展开。
+pub(super) fn selects_text(ui: &Ui<'_>, inline: &[Inline], selection: &Range<usize>) -> bool {
+    let input = ui.input();
+    match input.keys.as_slice() {
+        [Key::Left | Key::Right] => input.shift,
+        [Key::Copy | Key::Cut] => inline.iter().any(|part| {
+            part.inner.contains(&selection.start) && selection.end >= part.outer.end
+                || selection.start <= part.outer.start
+                    && selection.end > part.inner.start
+                    && selection.end <= part.inner.end
+        }),
+        _ => false,
+    }
 }
 
 // 全文和历史始终使用源码字节位置。只有当前输入框使用隐藏标记后的局部位置。
@@ -46,22 +63,17 @@ impl<'a> Projection<'a> {
         selected: Range<usize>,
     ) -> Self {
         let mut markers = Vec::new();
-        // 只有完整选中格式文字才展开，内外标记包住相同内容时一起展开。
-        let mut covered = selected;
-        for part in inline.iter().rev() {
-            if covered.start <= part.inner.start && covered.end >= part.inner.end {
-                covered.start = covered.start.min(part.outer.start);
-                covered.end = covered.end.max(part.outer.end);
-                continue;
-            }
+        // 光标在标记内或选区与其相交就展开。停在起始标记之前或结束标记之后时收起。
+        for part in inline {
+            let active = selected.start < part.outer.end && selected.end > part.outer.start;
             for (edge, source) in [
                 (Edge::Open, part.outer.start..part.inner.start),
                 (Edge::Close, part.inner.end..part.outer.end),
             ] {
                 markers.push(Marker {
+                    shown: if active { source.clone() } else { 0..0 },
                     source,
                     edge,
-                    at: 0,
                     style: part.style,
                 });
             }
@@ -75,7 +87,11 @@ impl<'a> Projection<'a> {
             let mut from = start;
             for marker in &mut markers {
                 text.push_str(&source[from..marker.source.start]);
-                marker.at = text.len();
+                let start = text.len();
+                if !marker.shown.is_empty() {
+                    text.push_str(&source[marker.source.clone()]);
+                }
+                marker.shown = start..text.len();
                 from = marker.source.end;
             }
             text.push_str(&source[from..range.end]);
@@ -90,14 +106,21 @@ impl<'a> Projection<'a> {
         }
     }
 
-    pub fn folded(&self) -> bool {
+    pub fn styled(&self) -> bool {
         !self.markers.is_empty()
+    }
+
+    fn hidden(&self) -> impl Iterator<Item = &Marker> {
+        self.markers.iter().filter(|m| m.shown.is_empty())
+    }
+
+    pub fn folded(&self) -> bool {
+        self.hidden().next().is_some()
     }
 
     fn visible(&self, pos: usize) -> usize {
         let hidden: usize = self
-            .markers
-            .iter()
+            .hidden()
             .take_while(|m| m.source.start < pos)
             .map(|m| m.source.end.min(pos) - m.source.start)
             .sum();
@@ -113,21 +136,34 @@ impl<'a> Projection<'a> {
         self.start
             + pos
             + self
-                .markers
-                .iter()
-                .take_while(|m| m.at < pos || m.at == pos && m.edge == Edge::Close)
+                .hidden()
+                .take_while(|m| {
+                    m.shown.start < pos || m.shown.start == pos && m.edge == Edge::Close
+                })
                 .map(|m| m.source.len())
                 .sum::<usize>()
+    }
+
+    // 折叠时标记内外看起来是同一个位置。点在文字边缘时优先进入格式内部。
+    pub fn text_edge(&self, pos: usize) -> usize {
+        let mut inside = None;
+        for marker in self.hidden().filter(|m| m.shown.start == pos) {
+            match marker.edge {
+                Edge::Open => inside = Some(marker.source.end),
+                Edge::Close => return marker.source.start,
+            }
+        }
+        inside.unwrap_or_else(|| self.caret(pos))
     }
 
     fn selected(&self, range: Range<usize>) -> Range<usize> {
         let mut start = self.start + range.start;
         let mut end = self.start + range.end;
-        for marker in &self.markers {
-            if marker.at <= range.start {
+        for marker in self.hidden() {
+            if marker.shown.start <= range.start {
                 start += marker.source.len();
             }
-            if marker.at < range.end {
+            if marker.shown.start < range.end {
                 end += marker.source.len();
             }
         }
@@ -228,13 +264,20 @@ impl<'a> Projection<'a> {
         let mut styles = Vec::new();
         let mut fragments = Vec::new();
         for marker in &self.markers {
-            if marker.at > from {
+            if marker.shown.start > from {
                 fragments.push(Fragment {
-                    text: &self.text[from..marker.at],
+                    text: &self.text[from..marker.shown.start],
                     bold: styles.contains(&InlineStyle::Bold),
                     italic: styles.contains(&InlineStyle::Italic),
-                    code: styles.contains(&InlineStyle::Code),
                     link: styles.contains(&InlineStyle::Link),
+                    syntax: false,
+                });
+            }
+            if !marker.shown.is_empty() {
+                fragments.push(Fragment {
+                    text: &self.text[marker.shown.clone()],
+                    syntax: true,
+                    ..Default::default()
                 });
             }
             match marker.edge {
@@ -243,18 +286,23 @@ impl<'a> Projection<'a> {
                     styles.pop();
                 }
             }
-            from = marker.at;
+            from = marker.shown.end;
         }
         if from < self.text.len() {
             fragments.push(Fragment {
                 text: &self.text[from..],
-                bold: false,
-                italic: false,
-                code: false,
-                link: false,
+                ..Default::default()
             });
         }
         fragments
+    }
+
+    // 行内代码内部没有嵌套语法。底色由输入框绘制，始终在选区和光标下方。
+    pub fn code_ranges(&self) -> impl Iterator<Item = Range<usize>> {
+        self.markers
+            .windows(2)
+            .filter(|pair| pair[0].style == InlineStyle::Code && pair[0].edge == Edge::Open)
+            .map(|pair| pair[0].shown.end..pair[1].shown.start)
     }
 
     pub fn show_styles(&self, ui: &mut Ui<'_>) {
@@ -269,14 +317,14 @@ impl<'a> Projection<'a> {
         ui.rich_text::<()>(|line| {
             for part in &parts {
                 let mut span = line.text(part.text);
+                if part.syntax {
+                    span = span.text_color(theme.muted_foreground.alpha(0.75));
+                }
                 if part.bold && !overprint {
                     span = span.font_bold();
                 }
                 if part.italic {
                     span = span.italic();
-                }
-                if part.code {
-                    span = span.bg(theme.muted);
                 }
                 if part.link {
                     span.underline();

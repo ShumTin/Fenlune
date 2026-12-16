@@ -189,6 +189,20 @@ impl<'a> Paragraph<'a> {
     }
 }
 
+impl Block {
+    // 预览行的留白命中有时返回最外层源码边界。沿着嵌套标记向内走到文字边缘。
+    pub(crate) fn text_edge(&self, mut pos: usize) -> usize {
+        for mark in &self.inline {
+            if pos == mark.outer.start {
+                pos = mark.inner.start;
+            } else if pos == mark.outer.end {
+                pos = mark.inner.end;
+            }
+        }
+        pos
+    }
+}
+
 pub(crate) fn offset_at(
     ui: &Ui<'_>,
     source: &str,

@@ -677,6 +677,92 @@ fn live_editing_only_folds_delimiters_still_recognized_by_markdown() {
 }
 
 #[test]
+fn clicking_inside_italic_text_reveals_its_stars_without_selecting_a_word() {
+    let mut h = Harness::new(Fenlune::default());
+    let prefix = "# 测试标题\n\n";
+    let source = format!("{prefix}*请问七千万* 还有 **正文**");
+    h.type_text(&source);
+    let field = active_paragraph(&mut h, prefix.len(), "请问七千万 还有 正文");
+    let fonts = cpui::FontSystem::new(&cpui_test::fonts()).unwrap();
+    let x = field.x + fonts.measure(cpui::Font::ui(16.), "请问七");
+    h.click_at((x, field.y + 6.));
+    active_paragraph(&mut h, prefix.len(), "*请问七千万* 还有 正文");
+    let caret = h.output().ime_area.unwrap();
+    let expected_x = field.x + fonts.measure(cpui::Font::ui(16.), "*请问七");
+    assert!((caret.x - expected_x).abs() < 1., "{caret:?}");
+    h.type_text("月");
+    assert_eq!(
+        h.app.tabs.current().document.source,
+        format!("{prefix}*请问七月千万* 还有 **正文**")
+    );
+    h.key(Key::Undo);
+    assert_eq!(h.app.tabs.current().document.source, source);
+    h.key(Key::End);
+    active_paragraph(&mut h, prefix.len(), "请问七千万 还有 正文");
+}
+
+#[test]
+fn clicking_either_text_boundary_inserts_inside_the_marks_in_live_and_preview_rows() {
+    let fonts = cpui::FontSystem::new(&cpui_test::fonts()).unwrap();
+    let width = fonts.measure(cpui::Font::ui(16.), "你好");
+    for (x, edit, leave) in [
+        (1., "*新你好*", Key::Left),
+        (width + 1., "*你好新*", Key::Right),
+    ] {
+        for after in ["", "\n\n第二段"] {
+            let mut h = Harness::new(Fenlune::default());
+            h.type_text(&format!("*你好*{after}"));
+            let area = if after.is_empty() {
+                active_paragraph(&mut h, 0, "你好")
+            } else {
+                h.get(Role::Label, "你好").rect()
+            };
+            h.click_at((area.x + x, area.y + 6.));
+            active_paragraph(&mut h, 0, "*你好*");
+            h.type_text("新");
+            assert_eq!(
+                h.app.tabs.current().document.source,
+                format!("{edit}{after}")
+            );
+            h.key(Key::Undo);
+            active_paragraph(&mut h, 0, "*你好*");
+            h.key(leave);
+            active_paragraph(&mut h, 0, "你好");
+            h.type_text("外");
+            let outside = if leave == Key::Left {
+                "外*你好*"
+            } else {
+                "*你好*外"
+            };
+            assert_eq!(
+                h.app.tabs.current().document.source,
+                format!("{outside}{after}")
+            );
+        }
+    }
+}
+
+#[test]
+fn a_single_formatted_character_can_be_edited_from_either_edge() {
+    let fonts = cpui::FontSystem::new(&cpui_test::fonts()).unwrap();
+    let width = fonts.measure(cpui::Font::ui(16.), "甲");
+    for (x, expected) in [(1., "星甲"), (width - 1., "甲星")] {
+        for raw in ["*甲*", "**甲**", "***甲***", "`甲`", "[甲](a.md)"] {
+            let mut h = Harness::new(Fenlune::default());
+            h.type_text(raw);
+            let field = active_paragraph(&mut h, 0, "甲");
+            h.click_at((field.x + x, field.y + 6.));
+            active_paragraph(&mut h, 0, raw);
+            h.type_text("星");
+            assert_eq!(
+                h.app.tabs.current().document.source,
+                raw.replace('甲', expected)
+            );
+        }
+    }
+}
+
+#[test]
 fn inline_syntax_follows_the_selection_instead_of_the_active_paragraph() {
     let mut h = Harness::new(Fenlune::default());
     let source = "开头 *你好* 中间 **世界** 结尾";
@@ -684,13 +770,18 @@ fn inline_syntax_follows_the_selection_instead_of_the_active_paragraph() {
     h.type_text(source);
     active_paragraph(&mut h, 0, folded);
     h.app.tabs.current_mut().editor.jump("开头 *你".len());
-    active_paragraph(&mut h, 0, folded);
+    let expanded = "开头 *你好* 中间 世界 结尾";
+    active_paragraph(&mut h, 0, expanded);
     h.key(Key::Left);
+    active_paragraph(&mut h, 0, expanded);
     h.shortcut(Shortcut::new(Key::Right).shift());
-    active_paragraph(&mut h, 0, folded);
+    active_paragraph(&mut h, 0, expanded);
+    assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("你"));
     h.shortcut(Shortcut::new(Key::Right).shift());
     active_paragraph(&mut h, 0, "开头 *你好* 中间 世界 结尾");
     assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("你好"));
+    h.key(Key::Right);
+    active_paragraph(&mut h, 0, expanded);
     h.key(Key::Right);
     active_paragraph(&mut h, 0, folded);
     h.key(Key::End);
@@ -720,7 +811,7 @@ fn dragging_live_text_reveals_only_the_selected_markup_and_preserves_ime_edits()
     h.compose("yue");
     assert_eq!(h.app.tabs.current().document.source, source);
     h.type_text("月🌙光");
-    active_paragraph(&mut h, 0, "月🌙光和世界");
+    active_paragraph(&mut h, 0, "*月🌙光*和世界");
     assert_eq!(h.app.tabs.current().document.source, "*月🌙光*和**世界**");
     h.key(Key::Undo);
     assert_eq!(h.app.tabs.current().document.source, source);
@@ -829,7 +920,7 @@ fn live_inline_typing_collapses_the_pair_and_keeps_the_caret_outside() {
     h.key(Key::Right);
     h.type_text("真");
     assert_eq!(h.app.tabs.current().document.source, "*你真好*，世界");
-    active_paragraph(&mut h, 0, "你真好，世界");
+    active_paragraph(&mut h, 0, "*你真好*，世界");
 }
 
 #[test]
@@ -855,6 +946,12 @@ fn selecting_nested_markup_code_and_link_labels_reveals_only_their_source() {
             h.app.tabs.current().document.source,
             source.replace("你好", "早安")
         );
+        active_paragraph(
+            &mut h,
+            0,
+            &format!("{} 和 后文", raw.replace("你好", "早安")),
+        );
+        h.key(Key::End);
         active_paragraph(&mut h, 0, "早安 和 后文");
     }
 }
@@ -877,8 +974,12 @@ fn live_formatted_paragraphs_keep_their_height_when_switching_at_narrow_widths()
         h.settle();
         let next = h.get(Role::Label, "段后").rect();
         let original = h.get(Role::Label, rendered).rect();
-        h.click(Role::Label, rendered);
-        let visible = if raw.starts_with("**") { rendered } else { raw };
+        h.click_at((original.x + 1., original.y + 6.));
+        let visible = if raw.starts_with("**") {
+            "**第一句**，第二句，第三句，第四句，第五句。"
+        } else {
+            raw
+        };
         let field = active_paragraph(&mut h, "段前\n\n".len(), visible);
         assert_eq!(field.y, original.y, "{raw}");
         assert_eq!(h.get(Role::Label, "段后").rect().y, next.y, "{raw}");

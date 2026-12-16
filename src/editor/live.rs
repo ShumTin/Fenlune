@@ -249,12 +249,14 @@ impl<'a> Paragraph<'a> {
         let inline = row
             .block
             .map_or(&[][..], |i| self.reader.blocks[i].inline.as_slice());
-        let projection = Projection::new(
-            self.source,
-            row.range.clone(),
-            inline,
-            revealed.0..revealed.1,
-        );
+        let shown = if previous.is_some_and(|p| p.input.focused())
+            && inline::selects_text(ui, inline, &selected)
+        {
+            0..0
+        } else {
+            revealed.0..revealed.1
+        };
+        let projection = Projection::new(self.source, row.range.clone(), inline, shown);
         let theme = ui.theme();
         let base = theme.font_size / theme.text_scale;
         // 与 CPUI 无边框多行输入框使用相同的首行高度和行距。
@@ -329,7 +331,7 @@ impl<'a> Paragraph<'a> {
                                 return projection.offset_at(ui, input.rect(), point, advance);
                             }
                             bounds.map_or(row.range.start, |area| {
-                                hit::offset_at(
+                                let pos = hit::offset_at(
                                     ui,
                                     self.source,
                                     row.range.clone(),
@@ -337,7 +339,11 @@ impl<'a> Paragraph<'a> {
                                     area.rect(),
                                     point,
                                     advance,
-                                )
+                                );
+                                match block {
+                                    Some(b) if area.rect().contains(x, y) => b.text_edge(pos),
+                                    _ => pos,
+                                }
                             })
                         }));
                     }
@@ -428,12 +434,14 @@ impl<'a> Paragraph<'a> {
         {
             ui.select_text(&previous, expected.clone());
         }
-        let styled = projection.folded() && !inline::native_text(ui);
+        let styled = projection.styled() && !inline::native_text(ui);
         let mut theme = ui.theme();
         if styled {
             theme.foreground = theme.foreground.alpha(0.);
         }
-        let local = ui.with_theme(theme, |ui| self.textarea(ui, previous, &mut value));
+        let local = ui.with_theme(theme, |ui| {
+            self.textarea(ui, previous, &mut value, projection)
+        });
         if styled {
             projection.show_styles(ui);
         }
@@ -447,6 +455,13 @@ impl<'a> Paragraph<'a> {
                 let edit = projection.edit(self.selection, &value, cursor.caret);
                 ui.replace_text(full, edit.target, &edit.text);
                 ui.select_text(full, edit.selection);
+            } else if cursor.anchor == cursor.caret
+                && (local.clicked() || local.pressed() && ui.input().pressed)
+            {
+                let pos = projection.text_edge(cursor.caret);
+                if (self.selection.anchor, self.selection.caret) != (pos, pos) {
+                    ui.select_text(full, pos..pos);
+                }
             } else if (cursor.anchor, cursor.caret) != (expected.start, expected.end) {
                 ui.select_text(
                     full,
@@ -462,17 +477,22 @@ impl<'a> Paragraph<'a> {
         ui: &mut Ui<'_>,
         previous: Option<Response>,
         value: &mut String,
+        projection: &Projection<'_>,
     ) -> Response {
         // 末行也占完整行距，段落随内容展开，整篇只由列表滚动。
         let (_, advance) = line_metrics(ui);
         let height = previous
             .and_then(|field| ui.scroll_metrics(&field))
             .map(|metrics| metrics.extent.max(advance));
-        let field = ui
+        let code = ui.theme().muted;
+        let mut field = ui
             .textarea(value)
             .aria_label("当前段落")
             .unframed()
             .multiline(1);
+        for range in projection.code_ranges() {
+            field = field.highlight(range, code);
+        }
         let field = match height {
             Some(height) => field.h(height),
             None => field.max_rows(u32::MAX),
