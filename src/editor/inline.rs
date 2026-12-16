@@ -1,9 +1,9 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
-use cpui::{Font, Key, Rect, TextSelection, Ui};
+use cpui::{Key, Rect, TextSelection, Ui};
 
-use crate::reader::{Inline, InlineStyle, hit};
+use crate::reader::{Block, Fragment, Inline, InlineStyle, draw_fragments, hit};
 
 use super::format::Edit;
 use super::history::replacement;
@@ -12,15 +12,6 @@ use super::history::replacement;
 enum Edge {
     Open,
     Close,
-}
-
-#[derive(Default)]
-struct Fragment<'a> {
-    text: &'a str,
-    bold: bool,
-    italic: bool,
-    link: bool,
-    syntax: bool,
 }
 
 struct Marker {
@@ -52,16 +43,17 @@ pub(super) struct Projection<'a> {
     source: &'a str,
     start: usize,
     markers: Vec<Marker>,
-    inline: &'a [Inline],
+    block: Option<&'a Block>,
 }
 
 impl<'a> Projection<'a> {
     pub fn new(
         source: &'a str,
         range: Range<usize>,
-        inline: &'a [Inline],
+        block: Option<&'a Block>,
         selected: Range<usize>,
     ) -> Self {
+        let inline = block.map_or(&[][..], |b| b.inline.as_slice());
         let mut markers = Vec::new();
         // 光标在标记内或选区与其相交就展开。停在起始标记之前或结束标记之后时收起。
         for part in inline {
@@ -102,12 +94,12 @@ impl<'a> Projection<'a> {
             source,
             start,
             markers,
-            inline,
+            block,
         }
     }
 
     pub fn styled(&self) -> bool {
-        !self.markers.is_empty()
+        !self.markers.is_empty() || self.block.is_some_and(Block::is_heading)
     }
 
     fn hidden(&self) -> impl Iterator<Item = &Marker> {
@@ -228,10 +220,12 @@ impl<'a> Projection<'a> {
     fn splice(&self, mut target: Range<usize>, inserted: &str) -> Edit {
         let mut text = String::new();
         let mut reopen = Vec::new();
-        if !target.is_empty() {
+        if !target.is_empty()
+            && let Some(block) = self.block
+        {
             // 完整替换格式内的文字时保留格式，删除全部文字时一并移除定界符。
             // 选区跨过一侧标记时，先闭合左侧剩余文字，再为右侧剩余文字恢复开标记。
-            for part in self.inline.iter().rev() {
+            for part in block.inline.iter().rev() {
                 if target.start <= part.inner.start && target.end >= part.inner.end {
                     if inserted.is_empty() || target != part.inner {
                         target.start = target.start.min(part.outer.start);
@@ -260,6 +254,7 @@ impl<'a> Projection<'a> {
     }
 
     fn fragments(&self) -> Vec<Fragment<'_>> {
+        let heading = self.block.is_some_and(Block::is_heading);
         let mut from = 0;
         let mut styles = Vec::new();
         let mut fragments = Vec::new();
@@ -267,10 +262,10 @@ impl<'a> Projection<'a> {
             if marker.shown.start > from {
                 fragments.push(Fragment {
                     text: &self.text[from..marker.shown.start],
-                    bold: styles.contains(&InlineStyle::Bold),
+                    bold: heading || styles.contains(&InlineStyle::Bold),
                     italic: styles.contains(&InlineStyle::Italic),
                     link: styles.contains(&InlineStyle::Link),
-                    syntax: false,
+                    ..Default::default()
                 });
             }
             if !marker.shown.is_empty() {
@@ -291,6 +286,7 @@ impl<'a> Projection<'a> {
         if from < self.text.len() {
             fragments.push(Fragment {
                 text: &self.text[from..],
+                bold: heading,
                 ..Default::default()
             });
         }
@@ -306,49 +302,7 @@ impl<'a> Projection<'a> {
     }
 
     pub fn show_styles(&self, ui: &mut Ui<'_>) {
-        let theme = ui.theme();
-        let parts = self.fragments();
-        let fonts = ui.font_system();
-        let face = Font::ui(theme.font_size);
-        // 有些字体的粗体会变宽。此时沿用输入框的字宽，在原位重描粗体，避免光标错位。
-        let overprint = parts.iter().any(|p| {
-            p.bold && (fonts.measure(face, p.text) - fonts.measure(face.bold(), p.text)).abs() > 0.1
-        });
-        ui.rich_text::<()>(|line| {
-            for part in &parts {
-                let mut span = line.text(part.text);
-                if part.syntax {
-                    span = span.text_color(theme.muted_foreground.alpha(0.75));
-                }
-                if part.bold && !overprint {
-                    span = span.font_bold();
-                }
-                if part.italic {
-                    span = span.italic();
-                }
-                if part.link {
-                    span.underline();
-                }
-            }
-        })
-        .w_fill()
-        .aria_value("");
-        if overprint {
-            ui.rich_text::<()>(|line| {
-                for part in &parts {
-                    let mut span = line.text(part.text);
-                    if part.italic {
-                        span = span.italic();
-                    }
-                    if !part.bold {
-                        span.text_color(theme.foreground.alpha(0.));
-                    }
-                }
-            })
-            .w_fill()
-            .offset(0.8, 0.)
-            .aria_value("");
-        }
+        draw_fragments(ui, &self.fragments()).aria_value("");
     }
 }
 

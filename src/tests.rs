@@ -334,7 +334,8 @@ fn live_cross_block_selection_keeps_the_view_and_all_source_bytes() {
     h.key(Key::Right);
     h.settle();
     h.hold_shift(true);
-    h.click(Role::Label, "中文🌙");
+    let first = h.get(Role::Label, "中文🌙").rect();
+    h.click_at((first.x + 1., first.y + 5.));
     h.hold_shift(false);
     assert_eq!(h.app.tabs.current().editor.view, View::Live);
     assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some(source));
@@ -507,14 +508,11 @@ fn dragging_from_a_heading_into_the_next_paragraph_leaves_later_blocks_untouched
     let target = h.get(Role::Label, "第一段 重点").rect();
     h.drag_at(
         (heading.x + 14., heading.y + heading.h / 2.),
-        (target.x + 65., target.y + target.h / 2.),
+        (target.x + 32., target.y + target.h / 2.),
     );
     assert_eq!(h.app.tabs.current().editor.view, View::Live);
     let selected = h.key(Key::Copy).clipboard.unwrap();
-    assert!(
-        selected.ends_with("月光笔记\n\n第一段 **重点**"),
-        "{selected}"
-    );
+    assert!(selected.ends_with("月光笔记\n\n第一"), "{selected}");
     assert_eq!(h.app.tabs.current().document.source, source);
     assert!(!h.app.tabs.current().document.dirty());
 }

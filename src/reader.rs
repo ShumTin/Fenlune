@@ -1,7 +1,7 @@
 use std::iter::Peekable;
 use std::ops::Range;
 
-use cpui::{Element, Response, RichText, RichTextUi, TextRun, Ui};
+use cpui::{Color, Element, Font, Response, RichText, Ui};
 use pulldown_cmark::{
     CodeBlockKind, Event, HeadingLevel, OffsetIter, Options, Parser, Tag, TagEnd,
 };
@@ -69,10 +69,16 @@ struct Run {
     text: String,
     bold: bool,
     italic: bool,
+    link: bool,
     style: Style,
 }
 
 impl Run {
+    // 只折叠已确认能展开的行内链接目标。阅读与导出始终保留完整地址。
+    fn visible(&self) -> bool {
+        self.style != Style::Destination || !self.link
+    }
+
     // 选区和点击共用文字起点，行内代码两侧的反引号不占预览字宽。
     fn origin(&self, source: &str) -> Option<usize> {
         let raw = &source[self.span.clone()];
@@ -401,10 +407,12 @@ fn prose<'a>(
     let rest = std::iter::from_fn(|| events.next_if(|(event, _)| is_inline(event)));
     for (event, mut span) in first.chain(rest) {
         range.end = range.end.max(span.end);
+        let mut destination = false;
         if let Some(mark) = Inline::from_event(source, &event, span.clone(), previous_end) {
             // 结束事件包含整个链接，预览中补出的目标只对应标签后面的源码。
             if mark.style == InlineStyle::Link {
                 span.start = mark.inner.end;
+                destination = true;
             }
             inline.push(mark);
         }
@@ -451,11 +459,13 @@ fn prose<'a>(
             text,
             bold: bold > 0,
             italic: italic > 0,
+            link: destination || !destinations.is_empty(),
             style,
         };
         if let Some(last) = runs.last_mut()
             && last.bold == run.bold
             && last.italic == run.italic
+            && last.link == run.link
             && last.style == run.style
             && last.span.end == run.span.start
             && last.span.len() == last.text.len()
@@ -475,6 +485,10 @@ fn prose<'a>(
 const QUOTE_PADDING: f32 = 6.;
 
 impl Block {
+    pub(crate) fn is_heading(&self) -> bool {
+        matches!(self.body, Body::Prose(Some(_), _))
+    }
+
     pub(crate) fn is_code(&self) -> bool {
         matches!(self.body, Body::Code { .. })
     }
@@ -514,7 +528,7 @@ impl Block {
     }
 
     fn heading_margin(&self) -> f32 {
-        if matches!(self.body, Body::Prose(Some(_), _)) && self.range.start != 0 {
+        if self.is_heading() && self.range.start != 0 {
             10.
         } else {
             0.
@@ -528,9 +542,9 @@ impl Block {
         selection: Option<&Range<usize>>,
     ) -> Option<Response> {
         self.live_body(ui, |ui, heading, runs| {
-            let (_, area) = ui.column().w_fill().children_with_response(|ui| {
+            let (_, area) = ui.stack().w_fill().children_with_response(|ui| {
                 let selected = |run: &Run| selection.and_then(|range| run.selected(source, range));
-                live_text(ui, heading, runs, selected).w_fill();
+                live_text(ui, heading, runs, selected);
             });
             Some(area)
         })
@@ -538,9 +552,9 @@ impl Block {
 
     pub(crate) fn measure_live(&self, ui: &mut Ui<'_>) {
         self.live_body(ui, |ui, heading, runs| {
-            live_text(ui, heading, runs, |_| None)
-                .w_fill()
-                .aria_value("");
+            ui.stack().w_fill().children(|ui| {
+                live_text(ui, heading, runs, |_| None).aria_value("");
+            });
             None
         });
     }
@@ -665,10 +679,35 @@ fn show_prose(ui: &mut Ui<'_>, heading: Option<HeadingLevel>, runs: &[Run]) {
         }
         None => (base, (base * 1.9).round()),
     };
-    prose_text(ui, heading, runs, |line, text| line.code(text), |_| None)
-        .text_size(size)
-        .line_height(height)
-        .w_fill();
+    ui.rich_text::<()>(|line| {
+        for run in runs {
+            let mut span = match run.style {
+                Style::Code => line.code(&run.text),
+                Style::Plain => line.text(&run.text),
+                Style::Destination => line.text(&run.text).text_color(theme.accent),
+            };
+            if run.bold || heading.is_some() {
+                span = span.font_bold();
+            }
+            if run.italic {
+                span.italic();
+            }
+        }
+    })
+    .text_size(size)
+    .line_height(height)
+    .w_fill();
+}
+
+// 即时模式的预览、选区和编辑框使用同一套字形与字宽。
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Fragment<'a> {
+    pub text: &'a str,
+    pub bold: bool,
+    pub italic: bool,
+    pub link: bool,
+    pub syntax: bool,
+    pub background: Option<Color>,
 }
 
 fn live_text<'u, 'a>(
@@ -677,55 +716,88 @@ fn live_text<'u, 'a>(
     runs: &[Run],
     selected: impl Fn(&Run) -> Option<Range<usize>>,
 ) -> Element<'u, 'a, RichText<()>> {
-    // 即时预览和输入框使用相同的字宽，代码底色不改变排版和命中位置。
-    let code = ui.theme().muted;
-    prose_text(
-        ui,
-        heading,
-        runs,
-        |line, text| line.text(text).bg(code),
-        selected,
-    )
+    let theme = ui.theme();
+    let mut parts = Vec::with_capacity(runs.len());
+    for run in runs.iter().filter(|r| r.visible()) {
+        let part = Fragment {
+            text: &run.text,
+            bold: run.bold || heading.is_some(),
+            italic: run.italic,
+            link: run.link,
+            background: (run.style == Style::Code).then_some(theme.muted),
+            ..Default::default()
+        };
+        let Some(range) = selected(run) else {
+            parts.push(part);
+            continue;
+        };
+        for (text, background) in [
+            (&run.text[..range.start], part.background),
+            (&run.text[range.clone()], Some(theme.selection)),
+            (&run.text[range.end..], part.background),
+        ] {
+            if !text.is_empty() {
+                parts.push(Fragment {
+                    text,
+                    background,
+                    ..part
+                });
+            }
+        }
+    }
+    draw_fragments(ui, &parts)
 }
 
-fn prose_text<'u, 'a>(
+pub(crate) fn draw_fragments<'u, 'a>(
     ui: &'u mut Ui<'a>,
-    heading: Option<HeadingLevel>,
-    runs: &[Run],
-    code: impl for<'r> Fn(&'r mut RichTextUi<'_, '_, ()>, &str) -> TextRun<'r>,
-    selected: impl Fn(&Run) -> Option<Range<usize>>,
+    parts: &[Fragment<'_>],
 ) -> Element<'u, 'a, RichText<()>> {
     let theme = ui.theme();
-    ui.rich_text::<()>(|line| {
-        for run in runs {
-            let mut draw = |text: &str, background| {
-                let mut span = match run.style {
-                    Style::Code => code(line, text),
-                    Style::Plain => line.text(text),
-                    Style::Destination => line.text(text).text_color(theme.accent),
-                };
-                if run.bold || heading.is_some() {
-                    span = span.font_bold();
-                }
-                if run.italic {
+    let fonts = ui.font_system();
+    let face = Font::ui(theme.font_size);
+    // 粗体会改变进宽时，在原位重描，避免实际字间和原生输入光标错位。
+    let overprint = parts.iter().any(|p| {
+        p.bold && (fonts.measure(face, p.text) - fonts.measure(face.bold(), p.text)).abs() > 0.1
+    });
+    if overprint {
+        ui.rich_text::<()>(|line| {
+            for part in parts {
+                let mut span = line.text(part.text);
+                if part.italic {
                     span = span.italic();
                 }
-                if let Some(color) = background {
-                    span.bg(color);
+                // 选区底色只在底层画一次，避免遮住粗体的第二笔。
+                if let Some(color) = part.background {
+                    span = span.bg(color);
                 }
-            };
-            if let Some(range) = selected(run) {
-                if range.start > 0 {
-                    draw(&run.text[..range.start], None);
+                if !part.bold {
+                    span.text_color(theme.foreground.alpha(0.));
                 }
-                let end = range.end;
-                draw(&run.text[range], Some(theme.selection));
-                if end < run.text.len() {
-                    draw(&run.text[end..], None);
-                }
-            } else {
-                draw(&run.text, None);
+            }
+        })
+        .w_fill()
+        .offset(0.8, 0.)
+        .aria_value("");
+    }
+    ui.rich_text::<()>(|line| {
+        for part in parts {
+            let mut span = line.text(part.text);
+            if part.syntax {
+                span = span.text_color(theme.muted_foreground.alpha(0.75));
+            }
+            if part.bold && !overprint {
+                span = span.font_bold();
+            }
+            if part.italic {
+                span = span.italic();
+            }
+            if part.link {
+                span = span.underline();
+            }
+            if !overprint && let Some(color) = part.background {
+                span.bg(color);
             }
         }
     })
+    .w_fill()
 }

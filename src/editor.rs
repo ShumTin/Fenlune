@@ -21,6 +21,10 @@ mod command_tests;
 #[cfg(test)]
 mod history_tests;
 #[cfg(test)]
+mod layout_tests;
+#[cfg(test)]
+mod selection_tests;
+#[cfg(test)]
 mod split_tests;
 #[cfg(test)]
 mod tests;
@@ -67,6 +71,7 @@ pub(crate) struct Editor {
     scroll: Option<f32>,
     page_scroll: Option<(usize, f32)>,
     active: Option<live::ActiveParagraph>,
+    drag: Option<live::Drag>,
     focus_pending: bool,
     jump_to: Option<Range<usize>>,
     history: History,
@@ -82,6 +87,7 @@ impl Editor {
     pub fn activate(&mut self) {
         self.focus_pending = true;
         self.active = None;
+        self.drag = None;
         self.history.split();
     }
 
@@ -322,7 +328,7 @@ impl Editor {
             {
                 // 选区和折行高度在下一轮布局生效。只滚动到光标，避免长段落回到段首。
                 p.reveal_caret(ui, &list, index);
-            } else if forward || changed || moved || composing {
+            } else if (forward || changed || moved || composing) && self.drag.is_none() {
                 if self
                     .active
                     .is_none_or(|p| p.input.rect().h <= list.rect().h)
@@ -374,8 +380,12 @@ impl Editor {
             selection,
             &self.search,
         )?;
-        let index = paragraph.index;
-        let result = paragraph.show(ui, input, self.active);
+        let index = if ui.input().preedit.is_empty() {
+            paragraph.index
+        } else {
+            paragraph.row_at(selection.range().start)
+        };
+        let result = paragraph.show(ui, input, self.active, &mut self.drag);
         if let Some(active) = result.active {
             self.history.observe(ui, &active.input);
         }

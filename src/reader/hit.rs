@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::ops::Range;
 
 use cpui::{Font, FontSystem, Rect, TextDirection, Ui};
@@ -10,7 +11,6 @@ struct Span {
     visible: Range<usize>,
     source: Range<usize>,
     origin: Option<usize>,
-    font: Font,
 }
 
 impl Span {
@@ -21,101 +21,95 @@ impl Span {
             None => self.source.end,
         }
     }
+
+    fn visible_offset(&self, at: usize) -> usize {
+        match self.origin {
+            Some(origin) => self.visible.start + at.saturating_sub(origin).min(self.visible.len()),
+            None if at <= self.source.start => self.visible.start,
+            None => self.visible.end,
+        }
+    }
 }
 
-// 只在点击时为命中的一段建立映射，不给每个预览段落再放一个输入框。
+// 点击和输入法共用当前段的折行与双向位置映射。字宽与原生输入框一致。
 struct Paragraph<'a> {
     fonts: &'a FontSystem,
-    text: String,
+    font: Font,
+    text: Cow<'a, str>,
     spans: Vec<Span>,
 }
 
 impl<'a> Paragraph<'a> {
-    fn new(ui: &'a Ui<'_>, source: &str, range: Range<usize>, preview: Option<&Block>) -> Self {
+    fn new(
+        ui: &'a Ui<'_>,
+        source: &'a str,
+        range: Range<usize>,
+        preview: Option<&'a Block>,
+    ) -> Self {
         let size = ui.theme().font_size;
-        let fonts = ui.font_system();
-        // 代码预览不含围栏和语言名，按解析器给出的正文范围映射到文件。
-        if let Some(Body::Code { text, spans, .. }) = preview.map(|b| &b.body) {
-            let mapped = spans
-                .iter()
-                .map(|part| Span {
-                    visible: part.visible.clone(),
-                    source: part.source.clone(),
-                    origin: (source.get(part.source.clone()) == text.get(part.visible.clone()))
-                        .then_some(part.source.start),
-                    font: Font::mono(size),
-                })
-                .collect();
-            return Self {
-                fonts,
-                text: text.strip_suffix('\n').unwrap_or(text).to_owned(),
-                spans: mapped,
-            };
-        }
-        let Some(Body::Prose(heading, runs)) = preview.map(|b| &b.body) else {
-            let text = source[range.clone()].to_owned();
-            let span = Span {
-                visible: 0..text.len(),
-                origin: Some(range.start),
-                source: range,
-                font: if preview.is_some() {
-                    Font::mono(size)
-                } else {
-                    Font::ui(size)
-                },
-            };
-            return Self {
-                fonts,
-                text,
-                spans: vec![span],
-            };
+        let font = if preview.is_some_and(|b| !b.editable()) {
+            Font::mono(size)
+        } else {
+            Font::ui(size)
         };
-        let mut text = String::new();
-        let mut spans = Vec::with_capacity(runs.len());
-        for run in runs {
-            let start = text.len();
-            text.push_str(&run.text);
-            let mut font = Font::ui(size);
-            if run.bold || heading.is_some() {
-                font = font.bold();
+        let mut spans = Vec::new();
+        let text = match preview.map(|b| &b.body) {
+            // 代码预览不含围栏和语言名，按解析器给出的正文范围映射到文件。
+            Some(Body::Code {
+                text, spans: code, ..
+            }) => {
+                spans.extend(code.iter().map(|part| {
+                    Span {
+                        visible: part.visible.clone(),
+                        source: part.source.clone(),
+                        origin: (source.get(part.source.clone()) == text.get(part.visible.clone()))
+                            .then_some(part.source.start),
+                    }
+                }));
+                Cow::Borrowed(text.strip_suffix('\n').unwrap_or(text))
             }
-            if run.italic {
-                font = font.italic();
+            Some(Body::Prose(_, runs)) => {
+                let mut text = String::new();
+                for run in runs.iter().filter(|r| r.visible()) {
+                    let start = text.len();
+                    text.push_str(&run.text);
+                    spans.push(Span {
+                        visible: start..text.len(),
+                        source: run.span.clone(),
+                        origin: run.origin(source),
+                    });
+                }
+                Cow::Owned(text)
             }
-            spans.push(Span {
-                visible: start..text.len(),
-                source: run.span.clone(),
-                origin: run.origin(source),
-                font,
-            });
+            _ => {
+                let text = &source[range.clone()];
+                spans.push(Span {
+                    visible: 0..text.len(),
+                    origin: Some(range.start),
+                    source: range,
+                });
+                Cow::Borrowed(text)
+            }
+        };
+        Self {
+            fonts: ui.font_system(),
+            font,
+            text,
+            spans,
         }
-        Self { fonts, text, spans }
-    }
-
-    fn fragments(&self, bytes: Range<usize>) -> impl Iterator<Item = (&Span, Range<usize>)> {
-        let first = self.spans.partition_point(|s| s.visible.end <= bytes.start);
-        self.spans[first..]
-            .iter()
-            .take_while(move |s| s.visible.start < bytes.end)
-            .map(move |s| {
-                (
-                    s,
-                    bytes.start.max(s.visible.start)..bytes.end.min(s.visible.end),
-                )
-            })
     }
 
     fn width(&self, bytes: Range<usize>) -> f32 {
-        self.fragments(bytes)
-            .map(|(span, part)| self.fonts.measure(span.font, &self.text[part]))
-            .sum()
+        self.fonts.measure(self.font, &self.text[bytes])
     }
 
-    // CPUI 没有公开富文本的折行结果。按相同的 Unicode 断行规则走到点击行即停。
-    fn line(&self, mut row: usize, width: f32) -> Range<usize> {
+    // 命中行号或文字位置后停止断行。软折行边缘归到下行开头。
+    fn line(&self, width: f32, found: impl Fn(usize, usize) -> bool) -> (usize, Range<usize>) {
         let breaks = LineSegmenter::new_for_non_complex_scripts(LineBreakOptions::default());
         let mut base = 0;
+        let mut row = 0;
         for paragraph in self.text.split('\n') {
+            let tabbed = paragraph.contains('\t');
             let mut start = base;
             let mut unit = base;
             let mut used = 0.;
@@ -123,11 +117,17 @@ impl<'a> Paragraph<'a> {
                 let end = base + end;
                 let trimmed = self.text[unit..end].trim_end_matches([' ', '\t']);
                 let ink = self.width(unit..unit + trimmed.len());
-                if used > 0. && ink > 0. && used + ink > width {
-                    if row == 0 {
-                        return start..unit;
+                // 制表位相对于当前显示行的起点，逐词测宽会累积误差。
+                let extent = if tabbed {
+                    self.width(start..unit + trimmed.len())
+                } else {
+                    used + ink
+                };
+                if used > 0. && ink > 0. && extent > width {
+                    if found(row, unit) {
+                        return (row, start..unit);
                     }
-                    row -= 1;
+                    row += 1;
                     start = unit;
                     used = 0.;
                 }
@@ -136,10 +136,10 @@ impl<'a> Paragraph<'a> {
                         let pos = unit + offset;
                         let advance = self.width(pos..pos + cluster.len());
                         if used > 0. && used + advance > width {
-                            if row == 0 {
-                                return start..pos;
+                            if found(row, pos) {
+                                return (row, start..pos);
                             }
-                            row -= 1;
+                            row += 1;
                             start = pos;
                             used = 0.;
                         }
@@ -155,34 +155,21 @@ impl<'a> Paragraph<'a> {
                 }
                 unit = end;
             }
-            if row == 0 || base + paragraph.len() == self.text.len() {
-                return start..base + paragraph.len();
+            let end = base + paragraph.len();
+            if end == self.text.len() || found(row, end + 1) {
+                return (row, start..end);
             }
-            base += paragraph.len() + 1;
-            row -= 1;
+            base = end + 1;
+            row += 1;
         }
-        self.text.len()..self.text.len()
+        (row, self.text.len()..self.text.len())
     }
 
-    fn caret(&self, line: Range<usize>, mut x: f32, end: usize) -> usize {
-        let mut offset = end;
-        for (span, part) in self.fragments(line.clone()) {
-            let text = &self.text[part.clone()];
-            let width = self.width(part.clone());
-            if x <= width {
-                let i = self
-                    .fonts
-                    .index_at(span.font, text, TextDirection::of(text), x);
-                return span.source_offset(part.start + i);
-            }
-            offset = span.source_offset(part.end);
-            x -= width;
-        }
-        if line.end == self.text.len() {
-            end
-        } else {
-            offset
-        }
+    fn source_at(&self, pos: usize) -> Option<usize> {
+        self.spans
+            .iter()
+            .find(|s| s.visible.end >= pos)
+            .map(|s| s.source_offset(pos))
     }
 }
 
@@ -215,18 +202,44 @@ pub(crate) fn offset_at(
     }
     let paragraph = Paragraph::new(ui, source, range.clone(), preview);
     let row = ((y - bounds.y) / advance) as usize;
-    let line = paragraph.line(row, bounds.w);
-
-    let end = if let Some(Body::Code { .. }) = preview.map(|b| &b.body) {
-        paragraph
-            .spans
-            .iter()
-            .find(|span| span.visible.contains(&line.end))
-            .map_or(range.end, |span| span.source_offset(line.end))
-    } else {
-        range.end
-    };
+    let (_, line) = paragraph.line(bounds.w, |i, _| i == row);
+    let text = &paragraph.text[line.clone()];
+    let dx = x - bounds.x;
+    if line.end == paragraph.text.len()
+        && dx > paragraph.width(line.clone())
+        && !preview.is_some_and(Block::is_code)
+    {
+        return range.end;
+    }
+    let i = paragraph
+        .fonts
+        .index_at(paragraph.font, text, TextDirection::of(text), dx);
     paragraph
-        .caret(line, x - bounds.x, end)
+        .source_at(line.start + i)
+        .unwrap_or(range.end)
         .clamp(range.start, range.end)
+}
+
+pub(crate) fn caret_at(
+    ui: &Ui<'_>,
+    source: &str,
+    range: Range<usize>,
+    preview: Option<&Block>,
+    bounds: Rect,
+    offset: usize,
+    advance: f32,
+) -> Rect {
+    let paragraph = Paragraph::new(ui, source, range, preview);
+    let pos = paragraph
+        .spans
+        .iter()
+        .find(|s| s.source.end >= offset)
+        .map_or(paragraph.text.len(), |s| s.visible_offset(offset));
+    let (row, line) = paragraph.line(bounds.w, |_, next| next > pos);
+    let index = pos.min(line.end) - line.start;
+    let text = &paragraph.text[line];
+    let x = paragraph
+        .fonts
+        .caret_x(paragraph.font, text, TextDirection::of(text), index);
+    Rect::new(bounds.x + x, bounds.y + row as f32 * advance, 1., advance)
 }

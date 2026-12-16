@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use cpui::{Font, Key, Rect, Response, TextSelection, Ui};
+use cpui::{Font, Key, Place, Rect, Response, TextSelection, Theme, Ui};
 
 use crate::reader::{Block, Bullet, Reader, hit};
 
@@ -185,44 +185,149 @@ fn collect_rows(rows: &mut Vec<Row>, source: &str, reader: &Reader) {
     }
 }
 
-// 直接在未激活段落拖选时，按同一份预览排版确定起止位置，避免先点击一次激活。
-fn preview_drag(
-    ui: &mut Ui<'_>,
-    source: &str,
-    block: &Block,
-    bounds: Response,
-    point: (f32, f32),
-) -> Option<Range<usize>> {
-    let pressed = ui.input().pressed && bounds.pressed();
-    let released = bounds.released() && bounds.rect().contains(point.0, point.1);
-    let from = ui.local_mut(
-        "preview-drag",
-        || None,
-        |start| {
-            if pressed {
-                *start = Some(point);
-            }
-            if released { start.take() } else { None }
-        },
-    )?;
-    if from == point {
-        return None;
+// 记录按下时的全文锚点。标记展开、焦点改变和滚动都不能改变它。
+#[derive(Clone, Copy)]
+pub(super) struct Drag {
+    row: usize,
+    anchor: usize,
+    origin: (f32, f32),
+    native: bool,
+    viewport: Rect,
+}
+
+impl Drag {
+    fn moved(self, (x, y): (f32, f32)) -> bool {
+        (x - self.origin.0).hypot(y - self.origin.1) >= 3.
     }
-    let (_, advance) = line_metrics(ui);
-    let offset = |p| {
-        hit::offset_at(
-            ui,
-            source,
-            block.range.clone(),
-            Some(block),
-            bounds.rect(),
-            p,
-            advance,
+
+    // 越过上下边缘时仍按可见行命中，列表继续向该方向滚动。
+    fn clamp(self, (x, y): (f32, f32)) -> (f32, f32) {
+        let r = self.viewport;
+        (
+            x.clamp(r.x, r.right()),
+            y.clamp(r.y, (r.bottom() - 1.).max(r.y)),
         )
-    };
-    let projection = Projection::new(source, block.content_range(), &block.inline, 0..0);
-    let range = projection.preview_selection(offset(from), offset(point));
-    (range.start != range.end).then_some(range)
+    }
+
+    fn scroll(self, ui: &mut Ui<'_>, list: &Response) {
+        let Some(point) = ui.pointer() else { return };
+        let delta = (point.1 - self.clamp(point).1).clamp(-36., 36.);
+        if delta != 0.
+            && self.moved(point)
+            && let Some(metrics) = ui.scroll_metrics(list)
+        {
+            let offset = (metrics.offset + delta).clamp(0., metrics.max_offset());
+            if offset != metrics.offset {
+                ui.set_scroll_offset(list, offset);
+                ui.request_repaint();
+            }
+        }
+    }
+}
+
+// 当前行的排版结果。指针与输入法共用同一个正文矩形、字号和源码范围。
+struct RowLayout<'a> {
+    index: usize,
+    style: Theme,
+    area: Response,
+    field: Option<Response>,
+    bounds: Option<Response>,
+    preview: Option<&'a Block>,
+}
+
+impl RowLayout<'_> {
+    fn text_rect(&self) -> Rect {
+        self.field.or(self.bounds).unwrap_or(self.area).rect()
+    }
+
+    fn clicked(&self) -> bool {
+        self.area.clicked() || self.bounds.is_some_and(|r| r.clicked())
+    }
+
+    fn under_pointer(&self, ui: &Ui<'_>, point: (f32, f32), drag: Option<Drag>, pad: f32) -> bool {
+        if self.clicked()
+            || ui.input().pressed
+                && (self.area.pressed() || self.field.or(self.bounds).is_some_and(|r| r.pressed()))
+        {
+            return true;
+        }
+        let Some(d) = drag else { return false };
+        if !d.moved(point) || d.native && self.field.is_some() {
+            return false;
+        }
+        let rect = self.area.rect();
+        let (x, y) = point;
+        rect.contains(x, y) || self.index != d.row && y < rect.y && rect.contains(x, y + pad)
+    }
+
+    fn offset_at(
+        &self,
+        ui: &mut Ui<'_>,
+        source: &str,
+        row: &Row,
+        point: (f32, f32),
+        projection: &Projection<'_>,
+    ) -> usize {
+        let bounds = self.text_rect();
+        ui.with_theme(self.style, |ui| {
+            let advance = line_metrics(ui).1;
+            if self.field.is_some() {
+                return projection.offset_at(ui, bounds, point, advance);
+            }
+            let pos = hit::offset_at(
+                ui,
+                source,
+                row.range.clone(),
+                self.preview,
+                bounds,
+                point,
+                advance,
+            );
+            match self.preview {
+                Some(b) if bounds.contains(point.0, point.1) => b.text_edge(pos),
+                _ => pos,
+            }
+        })
+    }
+
+    fn position_ime(
+        &self,
+        ui: &mut Ui<'_>,
+        full: &Response,
+        source: &str,
+        row: &Row,
+        start: usize,
+    ) {
+        let caret = ui.with_theme(self.style, |ui| {
+            hit::caret_at(
+                ui,
+                source,
+                row.range.clone(),
+                self.preview,
+                self.text_rect(),
+                start,
+                line_metrics(ui).1,
+            )
+        });
+        let rect = full.rect();
+        ui.set_ime_caret(
+            full,
+            Rect::new(caret.x - rect.x, caret.y - rect.y, 1., caret.h),
+        );
+        // 全文输入框在屏幕外，跨段组词只在替换起点显示预编辑，提交仍由原生控件处理。
+        if !ui.input().preedit.is_empty() {
+            let preedit = ui.input().preedit.clone();
+            ui.overlay(Place::At(caret.x, caret.y))
+                .bg_surface()
+                .children(|ui| {
+                    ui.rich_text::<()>(|line| {
+                        line.text(&preedit).underline();
+                    })
+                    .text_size(self.style.font_size / self.style.text_scale)
+                    .line_height(caret.h);
+                });
+        }
+    }
 }
 
 fn line_metrics(ui: &Ui<'_>) -> (f32, f32) {
@@ -253,9 +358,7 @@ impl<'a> Paragraph<'a> {
         if rows.is_empty() {
             collect_rows(rows, source, reader);
         }
-        let index = rows
-            .partition_point(|row| row.range.start <= selection.caret)
-            .saturating_sub(1);
+        let index = row_at(rows, selection.caret);
         rows.get(index)?;
         source.get(selection.range())?;
         Some(Self {
@@ -268,26 +371,37 @@ impl<'a> Paragraph<'a> {
         })
     }
 
+    pub fn row_at(&self, offset: usize) -> usize {
+        row_at(self.rows, offset)
+    }
+
     pub fn show(
         &self,
         ui: &mut Ui<'_>,
         full: &Response,
         previous: Option<ActiveParagraph>,
+        drag: &mut Option<Drag>,
     ) -> LivePage {
         let mut active = None;
-        let mut clicked = None;
-        let mut dragged = None;
-        let mut under_pointer = None;
+        let mut target = None;
+        if ui.input().pressed || ui.input().cancel || !ui.input().preedit.is_empty() {
+            *drag = None;
+        }
+        let pointer = ui.pointer().map(|p| drag.map_or(p, |d| d.clamp(p)));
         let row = &self.rows[self.index];
         // 拖动中的锚点和鼠标终点必须使用同一份可见文本，松开后才展开标记。
         let selected = self.selection.range();
-        let across = selected.start < row.range.start || selected.end > row.range.end;
         let revealed = previous
             .filter(|p| p.start == row.range.start && ui.input().down)
             .map_or((selected.start, selected.end), |p| p.revealed);
         let block = row.block.map(|i| &self.reader.blocks[i]);
         let inline = block.map_or(&[][..], |b| b.inline.as_slice());
         let range = block.map_or_else(|| row.range.clone(), Block::content_range);
+        // 被折叠的列表前缀也属于文稿。局部框无法表达的选区交给全文处理。
+        let across = !selected.is_empty()
+            && (selected.start < range.start
+                || selected.end > range.end
+                || drag.is_some_and(|d| !d.native && d.row == self.index));
         if selected.is_empty() && selected.start < range.start {
             ui.select_text(full, range.start..range.start);
         }
@@ -298,7 +412,7 @@ impl<'a> Paragraph<'a> {
         } else {
             revealed.0..revealed.1
         };
-        let projection = Projection::new(self.source, range, inline, shown);
+        let projection = Projection::new(self.source, range, block, shown);
         let theme = ui.theme();
         let base = theme.font_size / theme.text_scale;
         // 与 CPUI 无边框多行输入框使用相同的首行高度和行距。
@@ -373,97 +487,92 @@ impl<'a> Paragraph<'a> {
                         revealed,
                     });
                 }
-                if across && index == self.index && full.focused() {
-                    let anchor = bounds.unwrap_or(area).rect();
-                    let rect = full.rect();
-                    ui.set_ime_caret(
-                        full,
-                        Rect::new(anchor.x - rect.x, anchor.y - rect.y, 1., line),
-                    );
+                let layout = RowLayout {
+                    index,
+                    style,
+                    area,
+                    field,
+                    bounds,
+                    preview,
+                };
+                if across
+                    && full.focused()
+                    && (row.range.start..=row.range.end).contains(&selected.start)
+                {
+                    layout.position_ime(ui, full, self.source, row, selected.start);
                 }
-                if let Some((x, y)) = ui.pointer() {
-                    let rect = area.rect();
-                    if let (Some(bounds), Some(block)) = (bounds, preview)
-                        && (bounds.pressed() || bounds.released())
-                        && !ui.input().shift
-                    {
-                        let span = ui.with_theme(style, |ui| {
-                            preview_drag(ui, self.source, block, bounds, (x, y))
-                        });
-                        if span.is_some() {
-                            dragged = span;
-                        }
-                    }
-                    if area.clicked() || bounds.is_some_and(|r| r.clicked()) {
-                        clicked = Some(ui.with_theme(style, |ui| {
-                            let (_, advance) = line_metrics(ui);
-                            let point = (x, y);
-                            if let Some(input) = field {
-                                return projection.offset_at(ui, input.rect(), point, advance);
-                            }
-                            bounds.map_or(row.range.start, |area| {
-                                let pos = hit::offset_at(
-                                    ui,
-                                    self.source,
-                                    row.range.clone(),
-                                    preview,
-                                    area.rect(),
-                                    point,
-                                    advance,
-                                );
-                                match block {
-                                    Some(b) if area.rect().contains(x, y) => b.text_edge(pos),
-                                    _ => pos,
-                                }
-                            })
-                        }));
-                    }
-                    if index != self.index && rect.contains(x, y + pad) {
-                        under_pointer = Some(row);
-                    }
+                if let Some(point) = pointer
+                    && layout.under_pointer(ui, point, *drag, pad)
+                {
+                    target = Some(layout);
                 }
             });
-        let mut selection = None;
-        if ui.input().preedit.is_empty() && !ui.input().cancel {
-            if list.clicked() {
-                clicked = Some(self.source.len());
-            }
-            // released 也包括普通单击，只有离开输入框才可能跨段拖选。
-            let released = active.is_some_and(|p| {
-                p.input.released()
-                    && !p.input.clicked()
-                    && ui
-                        .pointer()
-                        .is_some_and(|(x, y)| !p.input.rect().contains(x, y))
-            });
-            if (released || (clicked.is_some() && ui.input().shift))
-                && let Some(row) = under_pointer
-            {
-                let end = if row.range.start < self.selection.anchor {
-                    row.range.start
-                } else {
-                    row.range.end
-                };
-                selection = Some(self.selection.anchor..end);
-            } else if let Some(range) = dragged {
-                ui.select_text(full, range);
-                active = None;
-            } else if let Some(offset) = clicked {
-                let anchor = if ui.input().shift {
-                    self.selection.anchor
-                } else {
-                    offset
-                };
-                ui.select_text(full, anchor..offset);
-                // 即使仍在同一段，也要按全文选区恢复段落焦点，避免旧光标覆盖这次定位。
-                active = None;
-            }
-        }
+        let selection = self.pointer_selection(ui, &list, drag, target, &projection);
         LivePage {
             list,
             active,
             selection,
         }
+    }
+
+    fn pointer_selection(
+        &self,
+        ui: &mut Ui<'_>,
+        list: &Response,
+        drag: &mut Option<Drag>,
+        target: Option<RowLayout<'_>>,
+        projection: &Projection<'_>,
+    ) -> Option<Range<usize>> {
+        let current = *drag;
+        if ui.input().released || !ui.input().down {
+            *drag = None;
+        } else if let Some(d) = current {
+            d.scroll(ui, list);
+        }
+        if !ui.input().preedit.is_empty() || ui.input().cancel {
+            return None;
+        }
+        let shift = ui.input().shift;
+        let anchor = |at| {
+            if shift { self.selection.anchor } else { at }
+        };
+        let Some(layout) = target else {
+            let end = self.source.len();
+            return list.clicked().then(|| anchor(end)..end);
+        };
+        let row = &self.rows[layout.index];
+        let point = ui.pointer()?;
+        let point = current.map_or(point, |d| d.clamp(point));
+        let offset = layout.offset_at(ui, self.source, row, point, projection);
+        if ui.input().pressed && ui.input().down {
+            *drag = Some(Drag {
+                row: layout.index,
+                origin: point,
+                native: layout.field.is_some_and(|r| r.pressed()),
+                viewport: list.rect(),
+                anchor: anchor(offset),
+            });
+        }
+        if let Some(d) = current.filter(|d| d.moved(point)) {
+            // 文字上按实际字间定位，只有拖到段间空白才沿用整段边界。
+            if layout.index != d.row && point.1 < layout.text_rect().y {
+                let end = if row.range.start < d.anchor {
+                    row.range.start
+                } else {
+                    row.range.end
+                };
+                return Some(d.anchor..end);
+            }
+            if layout.index == d.row
+                && !shift
+                && let Some(b) = layout.preview
+            {
+                let preview = Projection::new(self.source, b.content_range(), Some(b), 0..0);
+                return Some(preview.preview_selection(d.anchor, offset));
+            }
+            return Some(d.anchor..offset);
+        }
+        layout.clicked().then(|| anchor(offset)..offset)
     }
 
     fn edit(
@@ -598,4 +707,9 @@ impl<'a> Paragraph<'a> {
             })
             .response()
     }
+}
+
+fn row_at(rows: &[Row], offset: usize) -> usize {
+    rows.partition_point(|row| row.range.start <= offset)
+        .saturating_sub(1)
 }
