@@ -20,6 +20,7 @@ mod tests;
 
 const BLOCK_PADDING: f32 = 8.;
 const PAGE_PADDING_X: f32 = 24.;
+const MAX_TEXT_WIDTH: f32 = 700.;
 
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum View {
@@ -431,6 +432,8 @@ fn reveal_caret(ui: &mut Ui<'_>, area: &Response, input: &Response) {
 fn source_area<T>(ui: &mut Ui<'_>, build: impl FnOnce(&mut Ui<'_>) -> T) -> T {
     ui.column()
         .fill()
+        .self_center()
+        .max_w(MAX_TEXT_WIDTH + 2. * PAGE_PADDING_X)
         .px(PAGE_PADDING_X)
         .pt(36)
         .pb(18)
@@ -444,9 +447,15 @@ fn page(ui: &mut Ui<'_>, reader: &Reader, mut show: impl FnMut(&mut Ui<'_>, usiz
         .show(|ui, row| {
             ui.column()
                 .w_fill()
+                .items_center()
                 .px(PAGE_PADDING_X)
                 .pt(if row == 0 { 32. } else { BLOCK_PADDING })
                 .pb(BLOCK_PADDING)
-                .children(|ui| show(ui, row));
+                .children(|ui| {
+                    ui.column()
+                        .w_fill()
+                        .max_w(MAX_TEXT_WIDTH)
+                        .children(|ui| show(ui, row));
+                });
         })
 }

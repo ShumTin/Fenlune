@@ -4,8 +4,8 @@ use cpui::{Font, Key, Response, TextSelection, Ui};
 
 use crate::reader::{Block, Reader};
 
-use super::PAGE_PADDING_X;
 use super::history::replacement;
+use super::{MAX_TEXT_WIDTH, PAGE_PADDING_X};
 
 #[derive(Clone, Copy)]
 pub(super) struct ActiveParagraph {
@@ -193,33 +193,41 @@ impl<'a> Paragraph<'a> {
                     None => theme,
                 };
                 let top = if index == 0 { 36. } else { 0. };
+                let content = |ui: &mut Ui<'_>| {
+                    if index == self.index {
+                        active = Some(self.edit(ui, block, full, previous));
+                    } else {
+                        row.preview(ui, block, self.source, line);
+                    }
+                };
                 // 外层接住行距和页边距的点击，输入框内的点击和拖选仍由原生控件处理。
                 let (_, area) = ui
                     .column()
                     .w_fill()
+                    .items_center()
                     .px(PAGE_PADDING_X)
                     .pt(top)
                     .children_with_response(|ui| {
                         ui.with_theme(style, |ui| {
-                            ui.stack().w_fill().py(pad).children(|ui| {
-                                if index == self.index {
-                                    active = Some(self.edit(ui, block, full, previous));
-                                } else {
-                                    row.preview(ui, block, self.source, line);
-                                }
-                            });
+                            ui.stack()
+                                .w_fill()
+                                .max_w(MAX_TEXT_WIDTH)
+                                .py(pad)
+                                .children(content);
                         });
                     });
                 if let Some((x, y)) = ui.pointer() {
                     let rect = area.rect();
                     if area.clicked() {
-                        let point = (x - rect.x - PAGE_PADDING_X, y - rect.y - top);
+                        // 点击区域覆盖整行，定位光标时以居中后的正文左缘为原点。
+                        let width = (rect.w - 2. * PAGE_PADDING_X).clamp(0., MAX_TEXT_WIDTH);
+                        let point = (x - rect.x - (rect.w - width) / 2., y - rect.y - top);
                         clicked = Some(row.click_offset(
                             ui,
                             self.source,
                             Font::ui(style.font_size),
                             point,
-                            rect.w - 2. * PAGE_PADDING_X,
+                            width,
                             advance,
                         ));
                     }

@@ -1,6 +1,6 @@
 use std::fs;
 
-use cpui::{Key, Shortcut};
+use cpui::{Key, Rect, Shortcut};
 use cpui_test::{Harness, Role};
 use tempfile::tempdir;
 
@@ -17,36 +17,49 @@ fn split(h: &mut Harness<Fenlune>) {
     assert_eq!(h.app.tabs.current().editor.view, View::Split);
 }
 
-#[test]
-fn wide_views_fill_the_workspace_when_the_sidebar_toggles() {
-    let mut h = Harness::new(Fenlune::default());
-    h.resize(1920, 720);
-    h.type_text("宽屏正文");
-    let docked = h.get(Role::MultilineTextInput, "当前段落").rect();
-    assert!(
-        docked.x > 24. && docked.right() == 1920. - 24.,
-        "{docked:?}"
+fn assert_centered_body(body: Rect, left: f32, right: f32) {
+    let available = right - left;
+    let expected = (available - 2. * 24.).min(700.);
+    assert_eq!(body.w, expected, "{body:?} [{left}, {right}]");
+    assert_eq!(
+        body.x - left,
+        right - body.right(),
+        "{body:?} [{left}, {right}]"
     );
-    h.click(Role::Button, "切换侧栏");
+}
+
+fn check_view_widths(h: &mut Harness<Fenlune>, sidebar: f32, width: f32) {
     h.settle();
     let live = h.get(Role::MultilineTextInput, "当前段落").rect();
-    assert_eq!((live.x, live.right()), (24., docked.right()));
+    assert_centered_body(live, sidebar, width);
     h.click(Role::Button, "阅读视图");
     h.settle();
     let read = h.get(Role::Label, "宽屏正文").rect();
-    assert_eq!((read.x, read.w), (live.x, live.w));
+    assert_centered_body(read, sidebar, width);
     h.click(Role::Button, "分栏模式");
     h.settle();
     let left = h.get(Role::MultilineTextInput, "Markdown 源码").rect();
     let right = h.get(Role::Label, "宽屏正文").rect();
-    assert_eq!((left.x, right.right()), (live.x, live.right()));
-    assert!((left.w - right.w).abs() < 1., "{left:?} {right:?}");
-    assert!((right.x - left.right() - 2. * 24.).abs() <= 1.);
-    select_view(&mut h, "源码视图");
-    h.click(Role::Button, "切换侧栏");
-    h.settle();
+    let divider = (sidebar + width) / 2.;
+    assert_centered_body(left, sidebar, divider - 0.5);
+    assert_centered_body(right, divider + 0.5, width);
+    select_view(h, "源码视图");
     let source = h.get(Role::MultilineTextInput, "Markdown 源码").rect();
-    assert_eq!((source.x, source.w), (docked.x, docked.w));
+    assert_centered_body(source, sidebar, width);
+    select_view(h, "源码视图");
+}
+
+#[test]
+fn all_views_center_the_body_in_each_pane_and_keep_padding_in_narrow_windows() {
+    let mut h = Harness::new(Fenlune::default());
+    h.resize(1920, 720);
+    h.type_text("宽屏正文");
+    check_view_widths(&mut h, 210., 1920.);
+    h.click(Role::Button, "切换侧栏");
+    for width in [1920, 748, 440] {
+        h.resize(width, 720);
+        check_view_widths(&mut h, 0., width as f32);
+    }
 }
 
 #[test]

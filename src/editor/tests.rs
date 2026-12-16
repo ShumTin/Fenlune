@@ -313,18 +313,21 @@ fn live_margin_clicks_reposition_the_caret_within_the_same_paragraph() {
 
 #[test]
 fn live_side_margins_and_space_after_text_return_focus_to_the_clicked_paragraph() {
-    let mut h = Harness::new(Fenlune::default());
-    h.type_text("上段🌙\n\n下段");
-    let field = active_paragraph(&mut h, "上段🌙\n\n".len(), "下段");
-    h.click_at((field.x - 12., field.y + 5.));
-    h.type_text("左");
-    h.click_at((field.right() + 10., field.y + 5.));
-    h.type_text("右");
-    assert_eq!(h.app.tabs.current().document.source, "上段🌙\n\n左下段右");
-    let above = h.get(Role::Label, "上段🌙").rect();
-    h.click_at((above.right() - 24., above.y + 5.));
-    h.type_text("续");
-    assert_eq!(h.app.tabs.current().document.source, "上段🌙续\n\n左下段右");
+    for width in [440, 1920] {
+        let mut h = Harness::new(Fenlune::default());
+        h.resize(width, 720);
+        h.type_text("上段🌙\n\n下段");
+        let field = active_paragraph(&mut h, "上段🌙\n\n".len(), "下段");
+        h.click_at((field.x - 12., field.y + 5.));
+        h.type_text("左");
+        h.click_at((field.right() + 10., field.y + 5.));
+        h.type_text("右");
+        assert_eq!(h.app.tabs.current().document.source, "上段🌙\n\n左下段右");
+        let above = h.get(Role::Label, "上段🌙").rect();
+        h.click_at((above.right() - 24., above.y + 5.));
+        h.type_text("续");
+        assert_eq!(h.app.tabs.current().document.source, "上段🌙续\n\n左下段右");
+    }
 }
 
 #[test]
