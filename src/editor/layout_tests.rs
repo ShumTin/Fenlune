@@ -56,19 +56,21 @@ fn code_label_and_highlight_keep_the_command_in_place_when_editing() {
     assert!(lang.x > line.x + line.w * 0.8 && lang.y < line.y && lang.h < line.h);
     assert_eq!(line.x - next.x, 16.);
     assert!(lang.y + lang.h > line.y, "语言名占据了独立一行");
-    let green_pixels = |h: &mut Harness<Fenlune>| {
+    let command_colors = |h: &mut Harness<Fenlune>| {
         let frame = h.snapshot();
-        let mut count = 0;
+        let (mut green, mut red) = (0, 0);
         for y in line.y as usize..line.bottom() as usize {
             for x in line.x as usize..line.right() as usize {
                 let [b, g, r, _] = frame.pixels[y * frame.width as usize + x].to_le_bytes();
-                count += usize::from(g > r.max(b).saturating_add(12));
+                green += usize::from(g > r.max(b).saturating_add(12));
+                red += usize::from(r > g.max(b).saturating_add(12));
             }
         }
-        count
+        (green, red)
     };
-    let colored = green_pixels(&mut h);
-    assert!(colored > 20, "PowerShell 中文路径没有着色");
+    let (green, red) = command_colors(&mut h);
+    assert!(green > 20, "PowerShell 中文路径没有着色");
+    assert!(red > 0, "PowerShell 参数前缀没有显示红色");
     let fonts = FontSystem::new(&style::fonts()).unwrap();
     let x = line.x + fonts.measure(Font::mono(13.6), "cargo ");
     h.click_at((x, line.y + 6.));
@@ -76,7 +78,7 @@ fn code_label_and_highlight_keep_the_command_in_place_when_editing() {
     assert_eq!(h.get(Role::Label, "后文").rect().y, next.y);
     assert_eq!(h.get(Role::MultilineTextInput, "当前段落").rect().x, line.x);
     assert!((h.output().ime_area.unwrap().x - x).abs() < 1.);
-    assert_eq!(green_pixels(&mut h), colored);
+    assert_eq!(command_colors(&mut h), (green, red));
     h.type_text("test ");
     assert_eq!(
         h.app.tabs.current().document.source,

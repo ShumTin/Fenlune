@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use cpui::accesskit::Role;
 use cpui::{Color, Font, Painter, Response, Sizing, Theme, Ui};
-use winc_syntax::{MAX_LINE_CHARS, TokenKind, detect, find, highlight_line};
+use winc_syntax::{Language, MAX_LINE_CHARS, TokenKind, detect, find, highlight_line};
 
 use self::Kind::{Operator, Punctuation, Token};
 #[cfg(test)]
@@ -54,13 +54,14 @@ pub(super) fn highlight(name: &str, text: &str) -> Vec<Highlight> {
     let mut chars = Vec::new();
     let mut offsets = Vec::new();
     let mut tokens = Vec::new();
-    // Winc 不单列运算符。只在相应语言的未标记区间补色，避免把命令参数当成减号。
+    // Winc 不单列运算符。只在未标记区间补色，保留字符串和注释的原色。
     let symbols = matches!(
         language.id,
         "javascript"
             | "typescript"
             | "rust"
             | "python"
+            | "powershell"
             | "go"
             | "c"
             | "cpp"
@@ -89,7 +90,7 @@ pub(super) fn highlight(name: &str, text: &str) -> Vec<Highlight> {
         for token in &tokens {
             let bytes = offsets[token.start]..offsets[token.end];
             if symbols && from < bytes.start {
-                mark_symbols(text, from..bytes.start, &mut highlights);
+                mark_symbols(language, text, from..bytes.start, &mut highlights);
             }
             from = bytes.end;
             // 字符串中的反斜杠转义沿用字符串颜色。标记语言中的实体仍保留独立配色。
@@ -103,14 +104,24 @@ pub(super) fn highlight(name: &str, text: &str) -> Vec<Highlight> {
             });
         }
         if symbols && from < base + line.len() {
-            mark_symbols(text, from..base + line.len(), &mut highlights);
+            mark_symbols(language, text, from..base + line.len(), &mut highlights);
         }
     }
     highlights
 }
 
-fn mark_symbols(text: &str, range: Range<usize>, marks: &mut Vec<Highlight>) {
+fn mark_symbols(language: &Language, text: &str, range: Range<usize>, marks: &mut Vec<Highlight>) {
+    let letter = |c: char| c.is_alphabetic() || c == '_';
     for (offset, byte) in text[range.clone()].bytes().enumerate() {
+        let at = range.start + offset;
+        // Get-Process 可能被分词器拆开，判断名称中的连字符要看原文两侧。
+        if byte == b'-'
+            && language.name_chars.contains(&'-')
+            && text[..at].ends_with(letter)
+            && text[at + 1..].starts_with(letter)
+        {
+            continue;
+        }
         let kind = if b"+-*/%=!<>&|^~?".contains(&byte) {
             Operator
         } else if b"()[]{},.;:".contains(&byte) {
@@ -118,7 +129,6 @@ fn mark_symbols(text: &str, range: Range<usize>, marks: &mut Vec<Highlight>) {
         } else {
             continue;
         };
-        let at = range.start + offset;
         if let Some(last) = marks.last_mut()
             && last.kind == kind
             && last.bytes.end == at
@@ -180,7 +190,7 @@ fn highlights_follow_utf8_ranges_and_multiline_comments_through_quote_prefixes()
 }
 
 #[test]
-fn language_rules_keep_windows_paths_intact_without_coloring_shell_flags() {
+fn language_rules_color_command_prefixes_without_splitting_windows_paths() {
     let code = r#"cargo run --release --locked -- "D:\笔记\月光 -- 草稿.md""#;
     let path = code.find('"').unwrap();
     for lang in [
@@ -199,10 +209,10 @@ fn language_rules_keep_windows_paths_intact_without_coloring_shell_flags() {
             .filter(|m| m.kind == Operator)
             .map(|m| &code[m.bytes.clone()])
             .collect();
-        if matches!(lang, "javascript" | "JS" | "ts") {
-            assert_eq!(operators, ["--"; 3], "{lang}");
-        } else {
+        if matches!(lang, "bash" | "console") {
             assert!(operators.is_empty(), "{lang}");
+        } else {
+            assert_eq!(operators, ["--"; 3], "{lang}");
         }
         for (i, _) in code[path..].char_indices() {
             let mark = marks
@@ -212,6 +222,29 @@ fn language_rules_keep_windows_paths_intact_without_coloring_shell_flags() {
             assert_eq!(mark.kind, Token(TokenKind::String), "{lang} {i}");
         }
     }
+}
+
+#[test]
+fn powershell_dashes_distinguish_options_from_names_strings_and_comments() {
+    let code = r"Get-ChildItem -Path 'D:\草稿-1' # --说明
+Get-Process
+ForEach-Object
+cargo run --no-default-features
+5-2";
+    let marks = highlight("PowerShell", code);
+    let dashes: Vec<_> = marks
+        .iter()
+        .filter(|m| m.kind == Operator)
+        .map(|m| (m.bytes.start, &code[m.bytes.clone()]))
+        .collect();
+    assert_eq!(
+        dashes,
+        [
+            (code.find("-Path").unwrap(), "-"),
+            (code.find("--no").unwrap(), "--"),
+            (code.rfind('-').unwrap(), "-"),
+        ]
+    );
 }
 
 #[test]
