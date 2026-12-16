@@ -246,7 +246,7 @@ fn live_document_navigation_reveals_the_last_editable_block_and_selects_across_b
     assert_eq!(h.app.tabs.current().document.source, edited);
     assert_eq!(h.app.tabs.current().editor.view, View::Live);
     h.shortcut(Shortcut::command(Key::Home).shift());
-    assert_eq!(h.app.tabs.current().editor.view, View::Source);
+    assert_eq!(h.app.tabs.current().editor.view, View::Live);
     assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some(edited.as_str()));
 }
 
@@ -1173,6 +1173,162 @@ fn composing_or_unfocused_editor_does_not_navigate_to_the_document_end() {
 }
 
 #[test]
+fn clicking_the_bottom_of_a_live_blank_line_never_selects_the_next_section() {
+    let mut h = Harness::new(Fenlune::default());
+    let source = "# Fenlune\n\nMarkdown 编辑器。\n\n## 写作与阅读\n\n- **即时**模式";
+    h.type_text(source);
+    let at = source.find("\n##").unwrap();
+    h.app.tabs.current_mut().editor.jump(at);
+    let blank = active_paragraph(&mut h, at, "");
+    let p = (blank.x + 6., blank.bottom() - 0.5);
+    h.press_at(p);
+    h.release_at(p);
+    active_paragraph(&mut h, at, "");
+    h.get(Role::Label, "写作与阅读");
+    h.type_text("空行");
+    assert_eq!(
+        h.app.tabs.current().document.source,
+        source.replace("\n##", "空行\n##")
+    );
+}
+
+#[test]
+fn select_all_and_clicking_a_blank_row_keep_the_surrounding_markdown_rendered() {
+    let mut h = Harness::new(Fenlune::default());
+    let source = "# Fenlune\n\nMarkdown 编辑器。\n\n## 写作与阅读\n\n- **即时**模式";
+    h.type_text(source);
+    let at = source.find("\n##").unwrap();
+    h.app.tabs.current_mut().editor.jump(at);
+    let blank = active_paragraph(&mut h, at, "");
+    let title = h.get(Role::Label, "Fenlune").rect();
+    let ink = |h: &Harness<Fenlune>| {
+        let frame = h.snapshot();
+        let mut pixels = Vec::new();
+        for y in title.y.ceil() as usize..title.bottom() as usize {
+            let x = y * frame.width as usize + title.x as usize;
+            pixels.extend_from_slice(&frame.pixels[x..x + 55]);
+        }
+        pixels
+    };
+    let original = ink(&h);
+    h.key(Key::SelectAll);
+    h.settle();
+    assert_eq!(h.app.tabs.current().editor.view, View::Live);
+    h.get(Role::Label, "Fenlune");
+    h.get(Role::Label, "写作与阅读");
+    h.get(Role::Label, "即时模式");
+    assert_ne!(ink(&h), original, "全选时标题也要有选区底色");
+    assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some(source));
+    h.click_at((blank.x + 6., blank.y + 5.));
+    active_paragraph(&mut h, at, "");
+    assert_eq!(ink(&h), original, "选区收起后恢复标题");
+    h.type_text("插入");
+    assert_eq!(
+        h.app.tabs.current().document.source,
+        source.replace("\n##", "插入\n##")
+    );
+}
+
+#[test]
+fn cross_paragraph_composition_replace_cut_and_undo_keep_the_source_selection() {
+    let mut h = Harness::new(Fenlune::default());
+    let source = "# 中文标题\n\n**加粗**、`Ctrl+E` 与 🌙\n\n- 列表";
+    h.type_text(source);
+    h.key(Key::SelectAll);
+    h.settle();
+    let before = h.compose("yue");
+    let caret = before.ime_area.expect("预编辑候选窗应跟随可见选区");
+    assert!(caret.x >= 0. && caret.y >= 0., "{caret:?}");
+    assert_eq!(h.app.tabs.current().document.source, source);
+    h.type_text("月光");
+    active_paragraph(&mut h, 0, "月光");
+    h.key(Key::Undo);
+    h.settle();
+    assert_eq!(h.app.tabs.current().editor.view, View::Live);
+    assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some(source));
+    assert_eq!(h.key(Key::Cut).clipboard.as_deref(), Some(source));
+    active_paragraph(&mut h, 0, "");
+    h.key(Key::Undo);
+    h.settle();
+    assert_eq!(h.app.tabs.current().document.source, source);
+    h.key(Key::Left);
+    active_paragraph(&mut h, 0, "# 中文标题");
+}
+
+#[test]
+fn editing_a_fenced_block_in_place_preserves_its_fence_and_other_paragraphs() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("运行.md");
+    let fonts = cpui::FontSystem::new(&cpui_test::fonts()).unwrap();
+    for fence in ["```", "~~~", "````"] {
+        let original = format!("# 使用说明\n\n{fence}sh\ncargo run\n{fence}\n\n**结束**");
+        fs::write(&path, &original).unwrap();
+        let mut h = Harness::new(Fenlune::start(Some(path.clone())));
+        h.settle();
+        let area = h.get(Role::Label, "cargo run").rect();
+        let x = area.x + fonts.measure(cpui::Font::mono(16.), "cargo ");
+        h.click_at((x, area.y + 6.));
+        active_paragraph(
+            &mut h,
+            "# 使用说明\n\n".len(),
+            &format!("{fence}sh\ncargo run\n{fence}"),
+        );
+        h.get(Role::Label, "使用说明");
+        h.get(Role::Label, "结束");
+        h.type_text("test ");
+        h.shortcut(Shortcut::command('s'));
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            original.replace("cargo run", "cargo test run")
+        );
+        h.click(Role::Label, "使用说明");
+        h.settle();
+        h.get(Role::Label, "cargo test run");
+        assert_eq!(h.app.tabs.current().editor.view, View::Live);
+    }
+}
+
+#[test]
+fn live_find_replace_scrolls_to_the_match_and_only_explicit_source_stays_in_source() {
+    let mut h = Harness::new(Fenlune::default());
+    let source = format!("# 文章\n\n{}末段 **目标**。", "普通段落\n\n".repeat(70));
+    h.type_text(&source);
+    h.shortcut(Shortcut::command(Key::Home));
+    h.settle();
+    h.shortcut(Shortcut::command('h'));
+    h.settle();
+    h.type_text("目标");
+    h.settle();
+    assert_eq!(h.app.tabs.current().editor.view, View::Live);
+    h.get(Role::Label, "1/1");
+    let found = h.get(Role::MultilineTextInput, "当前段落");
+    assert_eq!(found.node.value(), Some("末段 **目标**。"));
+    h.click(Role::TextInput, "替换为");
+    h.type_text("完成");
+    h.click(Role::Button, "替换");
+    h.key(Key::Escape);
+    h.settle();
+    assert_eq!(
+        h.app.tabs.current().document.source,
+        source.replace("目标", "完成")
+    );
+    assert_eq!(h.app.tabs.current().editor.view, View::Live);
+    h.key(Key::Undo);
+    assert_eq!(h.app.tabs.current().document.source, source);
+    select_view(&mut h, "源码视图");
+    h.key(Key::SelectAll);
+    h.key(Key::Left);
+    h.settle();
+    assert_eq!(h.app.tabs.current().editor.view, View::Source);
+    assert_eq!(
+        h.get(Role::MultilineTextInput, "Markdown 源码")
+            .node
+            .value(),
+        Some(source.as_str())
+    );
+}
+
+#[test]
 fn short_drag_released_in_the_next_paragraph_padding_selects_only_that_paragraph() {
     let mut h = Harness::new(Fenlune::default());
     let source = "# 标题\n\n相邻段🌙\n\n不选本段";
@@ -1183,7 +1339,7 @@ fn short_drag_released_in_the_next_paragraph_padding_selects_only_that_paragraph
     let target = h.get(Role::Label, "相邻段🌙").rect();
     h.press_at((field.x + 1., field.bottom() - 1.));
     h.release_at((target.x + 1., target.y - 2.));
-    assert_eq!(h.app.tabs.current().editor.view, View::Source);
+    assert_eq!(h.app.tabs.current().editor.view, View::Live);
     assert_eq!(
         h.key(Key::Copy).clipboard.as_deref(),
         Some("# 标题\n\n相邻段🌙")

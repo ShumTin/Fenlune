@@ -89,7 +89,7 @@ fn letters(block: &Block) -> Vec<Letter> {
                 );
             }
         }
-        Body::Code { language, text } => {
+        Body::Code { language, text, .. } => {
             if !language.is_empty() {
                 append(
                     language,

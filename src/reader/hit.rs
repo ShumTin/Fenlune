@@ -4,7 +4,7 @@ use cpui::{Font, FontSystem, Rect, TextDirection, Ui};
 use icu_segmenter::{LineSegmenter, options::LineBreakOptions};
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::{Block, Body, Style};
+use super::{Block, Body};
 
 struct Span {
     visible: Range<usize>,
@@ -34,13 +34,35 @@ impl<'a> Paragraph<'a> {
     fn new(ui: &'a Ui<'_>, source: &str, range: Range<usize>, preview: Option<&Block>) -> Self {
         let size = ui.theme().font_size;
         let fonts = ui.font_system();
+        // 代码预览不含围栏和语言名，按解析器给出的正文范围映射到文件。
+        if let Some(Body::Code { text, spans, .. }) = preview.map(|b| &b.body) {
+            let mapped = spans
+                .iter()
+                .map(|part| Span {
+                    visible: part.visible.clone(),
+                    source: part.source.clone(),
+                    origin: (source.get(part.source.clone()) == text.get(part.visible.clone()))
+                        .then_some(part.source.start),
+                    font: Font::mono(size),
+                })
+                .collect();
+            return Self {
+                fonts,
+                text: text.strip_suffix('\n').unwrap_or(text).to_owned(),
+                spans: mapped,
+            };
+        }
         let Some(Body::Prose(heading, runs)) = preview.map(|b| &b.body) else {
             let text = source[range.clone()].to_owned();
             let span = Span {
                 visible: 0..text.len(),
                 origin: Some(range.start),
                 source: range,
-                font: Font::ui(size),
+                font: if preview.is_some() {
+                    Font::mono(size)
+                } else {
+                    Font::ui(size)
+                },
             };
             return Self {
                 fonts,
@@ -60,17 +82,10 @@ impl<'a> Paragraph<'a> {
             if run.italic {
                 font = font.italic();
             }
-            // 行内代码有反引号，实体和自动补出的链接目标可能没有逐字对应的源码。
-            let raw = &source[run.span.clone()];
-            let origin = match run.style {
-                Style::Plain if raw == run.text => Some(run.span.start),
-                Style::Code => raw.find(&run.text).map(|i| run.span.start + i),
-                _ => None,
-            };
             spans.push(Span {
                 visible: start..text.len(),
                 source: run.span.clone(),
-                origin,
+                origin: run.origin(source),
                 font,
             });
         }
@@ -202,7 +217,16 @@ pub(crate) fn offset_at(
     let row = ((y - bounds.y) / advance) as usize;
     let line = paragraph.line(row, bounds.w);
 
+    let end = if let Some(Body::Code { .. }) = preview.map(|b| &b.body) {
+        paragraph
+            .spans
+            .iter()
+            .find(|span| span.visible.contains(&line.end))
+            .map_or(range.end, |span| span.source_offset(line.end))
+    } else {
+        range.end
+    };
     paragraph
-        .caret(line, x - bounds.x, range.end)
+        .caret(line, x - bounds.x, end)
         .clamp(range.start, range.end)
 }

@@ -181,7 +181,7 @@ impl Search {
 
 impl Editor {
     pub(crate) fn open_find(&mut self) {
-        if !self.view.shows_source() {
+        if self.view == View::Read {
             self.view = View::Source;
         }
         self.active = None;
@@ -199,7 +199,7 @@ impl Editor {
         let (Some(mode), Some(input)) = (self.search.mode, self.input) else {
             return;
         };
-        if !self.view.shows_source() {
+        if self.view == View::Read {
             self.search.close();
             return;
         }
@@ -320,7 +320,7 @@ mod tests {
         h.click(Role::Button, "更多操作");
         h.click(Role::MenuItem, "查找");
         h.settle();
-        assert_eq!(h.app.tabs.current().editor.view, View::Source);
+        assert_eq!(h.app.tabs.current().editor.view, View::Live);
         h.get(Role::Label, "2/2");
         assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("🌙"));
         h.click(Role::Button, "更多操作");

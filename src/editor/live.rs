@@ -1,10 +1,11 @@
 use std::ops::Range;
 
-use cpui::{Font, Key, Response, TextSelection, Ui};
+use cpui::{Font, Key, Rect, Response, TextSelection, Ui};
 
 use crate::reader::{Block, Bullet, Reader, hit};
 
 use super::inline::{self, Projection};
+use super::search::Search;
 use super::{MAX_TEXT_WIDTH, PAGE_PADDING_X};
 
 #[derive(Clone, Copy)]
@@ -102,12 +103,36 @@ impl Row {
         block: Option<&Block>,
         source: &str,
         line: f32,
+        selection: Option<&Range<usize>>,
     ) -> Option<Response> {
         let Some(block) = block else {
-            let (_, blank) = ui.column().w_fill().h(line).children_with_response(|_| {});
-            return Some(blank);
+            let text = &source[self.range.clone()];
+            let color = ui.theme().selection;
+            let (_, area) = ui
+                .column()
+                .w_fill()
+                .min_h(line)
+                .children_with_response(|ui| {
+                    if let Some(range) = selection {
+                        if text.is_empty() {
+                            ui.column().w(5).h(line).bg(color).children(|_| {});
+                            return;
+                        }
+                        let start = range.start.saturating_sub(self.range.start).min(text.len());
+                        let end = range.end.saturating_sub(self.range.start).min(text.len());
+                        ui.rich_text::<()>(|line| {
+                            line.text(&text[..start]);
+                            line.text(&text[start..end]).bg(color);
+                            line.text(&text[end..]);
+                        })
+                        .w_fill();
+                    } else if !text.is_empty() {
+                        ui.text(text).w_fill();
+                    }
+                });
+            return Some(area);
         };
-        let bounds = block.show_live(ui);
+        let bounds = block.show_live(ui, source, selection);
         if block.editable() {
             measure_source(ui, source, block);
         }
@@ -128,26 +153,24 @@ fn measure_source(ui: &mut Ui<'_>, source: &str, block: &Block) {
         });
 }
 
-fn push_blank_rows(rows: &mut Vec<Row>, mut start: usize, gap: &str) {
+fn push_gap_rows(rows: &mut Vec<Row>, mut start: usize, gap: &str) {
     for line in gap.split('\n') {
         let end = start + line.len();
-        if line.trim().is_empty() {
-            rows.push(Row {
-                range: start..end,
-                block: None,
-            });
-        }
+        rows.push(Row {
+            range: start..end,
+            block: None,
+        });
         start = end + 1;
     }
 }
 
-// Markdown 解析会跳过段间空行。只补齐块外的空白，不拆开代码块等完整结构。
+// 保留解析器跳过的空行和引用定义，使每个源码位置都有对应行。
 fn collect_rows(rows: &mut Vec<Row>, source: &str, reader: &Reader) {
     let mut start = 0;
     if !source.trim().is_empty() {
         for (i, block) in reader.blocks.iter().enumerate() {
             if start < block.range.start {
-                push_blank_rows(rows, start, &source[start..block.range.start - 1]);
+                push_gap_rows(rows, start, &source[start..block.range.start - 1]);
             }
             rows.push(Row {
                 range: block.range.clone(),
@@ -158,7 +181,7 @@ fn collect_rows(rows: &mut Vec<Row>, source: &str, reader: &Reader) {
     }
     // 末尾的换行符之后还有一个可输入的空行。
     if start <= source.len() {
-        push_blank_rows(rows, start, &source[start..]);
+        push_gap_rows(rows, start, &source[start..]);
     }
 }
 
@@ -216,6 +239,7 @@ pub(super) struct Paragraph<'a> {
     rows: &'a [Row],
     pub index: usize,
     selection: TextSelection,
+    search: &'a Search,
 }
 
 impl<'a> Paragraph<'a> {
@@ -224,6 +248,7 @@ impl<'a> Paragraph<'a> {
         reader: &'a Reader,
         rows: &'a mut Vec<Row>,
         selection: TextSelection,
+        search: &'a Search,
     ) -> Option<Self> {
         if rows.is_empty() {
             collect_rows(rows, source, reader);
@@ -231,21 +256,15 @@ impl<'a> Paragraph<'a> {
         let index = rows
             .partition_point(|row| row.range.start <= selection.caret)
             .saturating_sub(1);
-        let row = rows.get(index)?;
-        let span = selection.range();
-        if span.start < row.range.start
-            || span.end > row.range.end
-            || row.block.is_some_and(|i| !reader.blocks[i].editable())
-            || source.get(span).is_none()
-        {
-            return None;
-        }
+        rows.get(index)?;
+        source.get(selection.range())?;
         Some(Self {
             source,
             reader,
             rows,
             index,
             selection,
+            search,
         })
     }
 
@@ -262,6 +281,7 @@ impl<'a> Paragraph<'a> {
         let row = &self.rows[self.index];
         // 拖动中的锚点和鼠标终点必须使用同一份可见文本，松开后才展开标记。
         let selected = self.selection.range();
+        let across = selected.start < row.range.start || selected.end > row.range.end;
         let revealed = previous
             .filter(|p| p.start == row.range.start && ui.input().down)
             .map_or((selected.start, selected.end), |p| p.revealed);
@@ -297,6 +317,10 @@ impl<'a> Paragraph<'a> {
                 };
                 let top = if index == 0 { 36. + pad } else { 0. };
                 let bullet = block.and_then(|b| b.bullet);
+                let highlight =
+                    (across && selected.start <= row.range.end && selected.end > row.range.start)
+                        .then_some(&selected);
+                let preview = block.filter(|b| b.editable() || highlight.is_none());
                 let last = previous
                     .filter(|p| {
                         p.start == row.range.start && p.bullet.is_some() == bullet.is_some()
@@ -305,14 +329,14 @@ impl<'a> Paragraph<'a> {
                 let content = |ui: &mut Ui<'_>| {
                     let (line, advance) = line_metrics(ui);
                     let body = ui.stack().w_fill().max_w(MAX_TEXT_WIDTH);
-                    if index == self.index {
+                    if index == self.index && !across {
                         let input =
                             body.children(|ui| self.edit(ui, block, full, last, &projection));
                         (Some(input), None)
                     } else {
                         let bounds = body
                             .pb(advance - line)
-                            .children(|ui| row.preview(ui, block, self.source, line));
+                            .children(|ui| row.preview(ui, preview, self.source, line, highlight));
                         (None, bounds)
                     }
                 };
@@ -349,9 +373,17 @@ impl<'a> Paragraph<'a> {
                         revealed,
                     });
                 }
+                if across && index == self.index && full.focused() {
+                    let anchor = bounds.unwrap_or(area).rect();
+                    let rect = full.rect();
+                    ui.set_ime_caret(
+                        full,
+                        Rect::new(anchor.x - rect.x, anchor.y - rect.y, 1., line),
+                    );
+                }
                 if let Some((x, y)) = ui.pointer() {
                     let rect = area.rect();
-                    if let (Some(bounds), Some(block)) = (bounds, block)
+                    if let (Some(bounds), Some(block)) = (bounds, preview)
                         && (bounds.pressed() || bounds.released())
                         && !ui.input().shift
                     {
@@ -374,7 +406,7 @@ impl<'a> Paragraph<'a> {
                                     ui,
                                     self.source,
                                     row.range.clone(),
-                                    block,
+                                    preview,
                                     area.rect(),
                                     point,
                                     advance,
@@ -396,7 +428,14 @@ impl<'a> Paragraph<'a> {
             if list.clicked() {
                 clicked = Some(self.source.len());
             }
-            let released = active.is_some_and(|p| p.input.released());
+            // released 也包括普通单击，只有离开输入框才可能跨段拖选。
+            let released = active.is_some_and(|p| {
+                p.input.released()
+                    && !p.input.clicked()
+                    && ui
+                        .pointer()
+                        .is_some_and(|(x, y)| !p.input.rect().contains(x, y))
+            });
             if (released || (clicked.is_some() && ui.input().shift))
                 && let Some(row) = under_pointer
             {
@@ -485,7 +524,9 @@ impl<'a> Paragraph<'a> {
             projection.show_styles(ui);
         }
         if previous.is_none() {
-            ui.focus(&local);
+            if !self.search.focused {
+                ui.focus(&local);
+            }
             ui.select_text(&local, expected);
             return local;
         }
@@ -524,13 +565,26 @@ impl<'a> Paragraph<'a> {
             .and_then(|field| ui.scroll_metrics(&field))
             .map(|metrics| metrics.extent.max(advance));
         let code = ui.theme().muted;
+        let highlight = ui.theme().selection;
         let mut field = ui
             .textarea(value)
             .aria_label("当前段落")
             .unframed()
             .multiline(1);
+        if self.rows[self.index]
+            .block
+            .is_some_and(|i| !self.reader.blocks[i].editable())
+        {
+            field = field.mono();
+        }
         for range in projection.code_ranges() {
             field = field.highlight(range, code);
+        }
+        if let Some(range) = self.search.current()
+            && range == self.selection.range()
+        {
+            let selection = projection.selection(self.selection);
+            field = field.highlight(selection, highlight);
         }
         let field = match height {
             Some(height) => field.h(height),

@@ -50,9 +50,18 @@ pub(crate) enum InlineStyle {
 
 enum Body {
     Prose(Option<HeadingLevel>, Vec<Run>),
-    Code { language: String, text: String },
+    Code {
+        language: String,
+        text: String,
+        spans: Vec<CodeSpan>,
+    },
     Literal(String),
     Rule,
+}
+
+struct CodeSpan {
+    visible: Range<usize>,
+    source: Range<usize>,
 }
 
 struct Run {
@@ -61,6 +70,36 @@ struct Run {
     bold: bool,
     italic: bool,
     style: Style,
+}
+
+impl Run {
+    // 选区和点击共用文字起点，行内代码两侧的反引号不占预览字宽。
+    fn origin(&self, source: &str) -> Option<usize> {
+        let raw = &source[self.span.clone()];
+        match self.style {
+            Style::Plain if raw == self.text => Some(self.span.start),
+            Style::Code => {
+                let content = raw.trim_start_matches('`');
+                content
+                    .find(&self.text)
+                    .map(|i| self.span.end - content.len() + i)
+            }
+            _ => None,
+        }
+    }
+
+    fn selected(&self, source: &str, range: &Range<usize>) -> Option<Range<usize>> {
+        if range.end <= self.span.start || range.start >= self.span.end {
+            return None;
+        }
+        // 实体和合成的链接目标没有逐字对应的源码，命中时整体标出。
+        let Some(origin) = self.origin(source) else {
+            return Some(0..self.text.len());
+        };
+        let start = range.start.saturating_sub(origin);
+        let end = range.end.saturating_sub(origin).min(self.text.len());
+        (start < end).then_some(start..end)
+    }
 }
 
 #[derive(PartialEq)]
@@ -254,14 +293,26 @@ fn code_block(kind: CodeBlockKind<'_>, events: &mut Peekable<OffsetIter<'_>>) ->
         CodeBlockKind::Indented => String::new(),
     };
     let mut text = String::new();
-    for (event, _) in events.by_ref() {
+    let mut spans = Vec::new();
+    for (event, source) in events.by_ref() {
         match event {
-            Event::Text(line) => text.push_str(&line),
+            Event::Text(line) => {
+                let start = text.len();
+                text.push_str(&line);
+                spans.push(CodeSpan {
+                    visible: start..text.len(),
+                    source,
+                });
+            }
             Event::End(TagEnd::CodeBlock) => break,
             _ => {}
         }
     }
-    Body::Code { language, text }
+    Body::Code {
+        language,
+        text,
+        spans,
+    }
 }
 
 fn is_inline(event: &Event<'_>) -> bool {
@@ -348,9 +399,13 @@ fn prose<'a>(
     let mut previous_end = range.start;
     let first = std::iter::once((first, range.clone()));
     let rest = std::iter::from_fn(|| events.next_if(|(event, _)| is_inline(event)));
-    for (event, span) in first.chain(rest) {
+    for (event, mut span) in first.chain(rest) {
         range.end = range.end.max(span.end);
         if let Some(mark) = Inline::from_event(source, &event, span.clone(), previous_end) {
+            // 结束事件包含整个链接，预览中补出的目标只对应标签后面的源码。
+            if mark.style == InlineStyle::Link {
+                span.start = mark.inner.end;
+            }
             inline.push(mark);
         }
         previous_end = span.end;
@@ -430,7 +485,10 @@ impl Block {
     }
 
     pub(crate) fn show(&self, ui: &mut Ui<'_>) {
-        self.layout(ui, show_prose);
+        self.layout(ui, |ui, heading, runs| {
+            show_prose(ui, heading, runs);
+            None
+        });
     }
 
     pub(crate) fn live_size(&self, base: f32) -> f32 {
@@ -455,34 +513,41 @@ impl Block {
         }
     }
 
-    pub(crate) fn show_live(&self, ui: &mut Ui<'_>) -> Option<Response> {
-        let mut bounds = None;
+    pub(crate) fn show_live(
+        &self,
+        ui: &mut Ui<'_>,
+        source: &str,
+        selection: Option<&Range<usize>>,
+    ) -> Option<Response> {
         self.live_body(ui, |ui, heading, runs| {
             let (_, area) = ui.column().w_fill().children_with_response(|ui| {
-                live_text(ui, heading, runs).w_fill();
+                let selected = |run: &Run| selection.and_then(|range| run.selected(source, range));
+                live_text(ui, heading, runs, selected).w_fill();
             });
-            bounds = Some(area);
-        });
-        bounds
+            Some(area)
+        })
     }
 
     pub(crate) fn measure_live(&self, ui: &mut Ui<'_>) {
         self.live_body(ui, |ui, heading, runs| {
-            live_text(ui, heading, runs).w_fill().aria_value("");
+            live_text(ui, heading, runs, |_| None)
+                .w_fill()
+                .aria_value("");
+            None
         });
     }
 
     fn live_body(
         &self,
         ui: &mut Ui<'_>,
-        render: impl FnOnce(&mut Ui<'_>, Option<HeadingLevel>, &[Run]),
-    ) {
+        render: impl FnOnce(&mut Ui<'_>, Option<HeadingLevel>, &[Run]) -> Option<Response>,
+    ) -> Option<Response> {
         if self.bullet.is_some()
             && let Body::Prose(heading, runs) = &self.body
         {
-            render(ui, *heading, runs);
+            render(ui, *heading, runs)
         } else {
-            self.layout(ui, render);
+            self.layout(ui, render)
         }
     }
 
@@ -536,40 +601,45 @@ impl Block {
     fn layout(
         &self,
         ui: &mut Ui<'_>,
-        render: impl FnOnce(&mut Ui<'_>, Option<HeadingLevel>, &[Run]),
-    ) {
+        render: impl FnOnce(&mut Ui<'_>, Option<HeadingLevel>, &[Run]) -> Option<Response>,
+    ) -> Option<Response> {
         self.frame(ui, 0., |ui| {
             let theme = ui.theme();
             let size = theme.font_size / theme.text_scale;
             match &self.body {
                 Body::Prose(heading, runs) => render(ui, *heading, runs),
-                Body::Code { language, text } => {
-                    ui.column()
-                        .w_fill()
-                        .p(14)
-                        .gap(6)
-                        .bg_muted()
-                        .rounded_md()
-                        .children(|ui| {
-                            if !language.is_empty() {
-                                ui.text(language).text_sm().muted().w_fill();
-                            }
-                            ui.text(text.strip_suffix('\n').unwrap_or(text))
-                                .mono()
-                                .line_height((size * 1.5).round())
-                                .w_fill();
-                        });
+                Body::Code { language, text, .. } => ui
+                    .column()
+                    .w_fill()
+                    .p(14)
+                    .gap(6)
+                    .bg_muted()
+                    .rounded_md()
+                    .children(|ui| {
+                        if !language.is_empty() {
+                            ui.text(language).text_sm().muted().w_fill();
+                        }
+                        Some(mono_text(ui, text.strip_suffix('\n').unwrap_or(text), size))
+                    }),
+                Body::Literal(text) => Some(mono_text(ui, text, size)),
+                Body::Rule => {
+                    ui.separator();
+                    None
                 }
-                Body::Literal(text) => {
-                    ui.text(text)
-                        .mono()
-                        .line_height((size * 1.5).round())
-                        .w_fill();
-                }
-                Body::Rule => ui.separator(),
             }
-        });
+        })
     }
+}
+
+// 普通标签不提供命中区域，使用只包住代码正文的容器定位鼠标。
+fn mono_text(ui: &mut Ui<'_>, text: &str, size: f32) -> Response {
+    let (_, bounds) = ui.column().w_fill().children_with_response(|ui| {
+        ui.text(text)
+            .mono()
+            .line_height((size * 1.5).round())
+            .w_fill();
+    });
+    bounds
 }
 
 fn heading_size(base: f32, level: HeadingLevel) -> f32 {
@@ -587,7 +657,7 @@ fn show_prose(ui: &mut Ui<'_>, heading: Option<HeadingLevel>, runs: &[Run]) {
         }
         None => (base, (base * 1.9).round()),
     };
-    prose_text(ui, heading, runs, |line, text| line.code(text))
+    prose_text(ui, heading, runs, |line, text| line.code(text), |_| None)
         .text_size(size)
         .line_height(height)
         .w_fill();
@@ -597,10 +667,17 @@ fn live_text<'u, 'a>(
     ui: &'u mut Ui<'a>,
     heading: Option<HeadingLevel>,
     runs: &[Run],
+    selected: impl Fn(&Run) -> Option<Range<usize>>,
 ) -> Element<'u, 'a, RichText<()>> {
     // 即时预览和输入框使用相同的字宽，代码底色不改变排版和命中位置。
     let code = ui.theme().muted;
-    prose_text(ui, heading, runs, |line, text| line.text(text).bg(code))
+    prose_text(
+        ui,
+        heading,
+        runs,
+        |line, text| line.text(text).bg(code),
+        selected,
+    )
 }
 
 fn prose_text<'u, 'a>(
@@ -608,20 +685,38 @@ fn prose_text<'u, 'a>(
     heading: Option<HeadingLevel>,
     runs: &[Run],
     code: impl for<'r> Fn(&'r mut RichTextUi<'_, '_, ()>, &str) -> TextRun<'r>,
+    selected: impl Fn(&Run) -> Option<Range<usize>>,
 ) -> Element<'u, 'a, RichText<()>> {
-    let accent = ui.theme().accent;
+    let theme = ui.theme();
     ui.rich_text::<()>(|line| {
         for run in runs {
-            let mut span = match run.style {
-                Style::Code => code(line, &run.text),
-                Style::Plain => line.text(&run.text),
-                Style::Destination => line.text(&run.text).text_color(accent),
+            let mut draw = |text: &str, background| {
+                let mut span = match run.style {
+                    Style::Code => code(line, text),
+                    Style::Plain => line.text(text),
+                    Style::Destination => line.text(text).text_color(theme.accent),
+                };
+                if run.bold || heading.is_some() {
+                    span = span.font_bold();
+                }
+                if run.italic {
+                    span = span.italic();
+                }
+                if let Some(color) = background {
+                    span.bg(color);
+                }
             };
-            if run.bold || heading.is_some() {
-                span = span.font_bold();
-            }
-            if run.italic {
-                span.italic();
+            if let Some(range) = selected(run) {
+                if range.start > 0 {
+                    draw(&run.text[..range.start], None);
+                }
+                let end = range.end;
+                draw(&run.text[range], Some(theme.selection));
+                if end < run.text.len() {
+                    draw(&run.text[end..], None);
+                }
+            } else {
+                draw(&run.text, None);
             }
         }
     })

@@ -259,6 +259,9 @@ impl Editor {
                 self.follow_reflow(ui, &input);
             }
             self.input = Some(input);
+            if focus && self.view == View::Live {
+                ui.focus(&input);
+            }
             if input.changed() {
                 self.record(ui, source, before, &input);
             }
@@ -291,7 +294,8 @@ impl Editor {
             let Some((list, index)) = self.preview(ui, source, &input) else {
                 return changed;
             };
-            let moved = (self.view == View::Split || input.focused()) && caret != self.caret(ui);
+            let moved = (self.view == View::Split || input.focused() || self.search.focused)
+                && caret != self.caret(ui);
             // 屏外段落开始组词时，先将它滚回视口，避免输入法跟随隐藏的全文输入框。
             let composing =
                 self.view == View::Live && input.focused() && !ui.input().preedit.is_empty();
@@ -350,29 +354,30 @@ impl Editor {
             let list = page(ui, reader, |ui, row| reader.blocks[row].show(ui));
             return Some((list, index));
         }
-        if let Some(paragraph) =
-            Paragraph::from_selection(source, reader, &mut self.live_rows, selection)
-        {
-            let index = paragraph.index;
-            let result = paragraph.show(ui, input, self.active);
-            if result.list.hovered() {
-                ui.set_cursor(CursorIcon::Text);
-            }
-            if let Some(range) = result.selection {
-                ui.select_text(input, range);
-            } else {
-                // 虚拟列表移除聚焦段落时，暂由全文输入框接收文档导航键。
-                if result.active.is_none() && self.active.is_some_and(|p| p.input.focused()) {
-                    ui.focus(input);
-                }
-                self.active = result.active;
-                return Some((result.list, index));
-            }
+        let paragraph = Paragraph::from_selection(
+            source,
+            reader,
+            &mut self.live_rows,
+            selection,
+            &self.search,
+        )?;
+        let index = paragraph.index;
+        let result = paragraph.show(ui, input, self.active);
+        if result.list.hovered() {
+            ui.set_cursor(CursorIcon::Text);
         }
-        self.view = View::Source;
-        self.active = None;
-        ui.focus(input);
-        None
+        if let Some(range) = result.selection {
+            ui.select_text(input, range);
+            ui.focus(input);
+            self.active = None;
+        } else {
+            // 跨段选择与滚出可见区域的段落由全文输入框处理，保留用户选择的视图。
+            if result.active.is_none() && self.active.is_some_and(|p| p.input.focused()) {
+                ui.focus(input);
+            }
+            self.active = result.active;
+        }
+        Some((result.list, index))
     }
 
     fn source_field(&mut self, ui: &mut Ui<'_>, source: &mut String) -> Response {

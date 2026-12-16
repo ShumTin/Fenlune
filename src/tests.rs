@@ -321,33 +321,39 @@ fn live_nested_list_and_previous_paragraph_share_one_undo_stack() {
 }
 
 #[test]
-fn live_cross_block_selection_falls_back_without_losing_bytes() {
+fn live_cross_block_selection_keeps_the_view_and_all_source_bytes() {
     let mut h = Harness::new(Fenlune::default());
     select_view(&mut h, "源码视图");
     let source = "中文🌙\n\n## 标题";
     h.type_text(source);
     h.key(Key::SelectAll);
     select_view(&mut h, "源码视图");
-    assert_eq!(h.app.tabs.current().editor.view, View::Source);
+    assert_eq!(h.app.tabs.current().editor.view, View::Live);
+    h.get(Role::Label, "标题");
     assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some(source));
     h.key(Key::Right);
-    select_view(&mut h, "源码视图");
+    h.settle();
     h.hold_shift(true);
     h.click(Role::Label, "中文🌙");
     h.hold_shift(false);
-    assert_eq!(h.app.tabs.current().editor.view, View::Source);
+    assert_eq!(h.app.tabs.current().editor.view, View::Live);
     assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some(source));
     assert_eq!(h.app.tabs.current().document.source, source);
 }
 
 #[test]
-fn live_unsupported_fence_opens_source_without_roundtripping_rendered_text() {
+fn live_fence_edits_only_its_own_source_without_roundtripping_rendered_text() {
     let mut h = Harness::new(Fenlune::default());
     select_view(&mut h, "源码视图");
     let source = "正文\n\n~~~html\n<a href='x'>";
     h.type_text(source);
     select_view(&mut h, "源码视图");
-    assert_eq!(h.app.tabs.current().editor.view, View::Source);
+    assert_eq!(h.app.tabs.current().editor.view, View::Live);
+    h.get(Role::Label, "正文");
+    assert_eq!(
+        h.get(Role::MultilineTextInput, "当前段落").node.value(),
+        Some("~~~html\n<a href='x'>")
+    );
     h.type_text("继续写");
     assert_eq!(
         h.app.tabs.current().document.source,
@@ -384,7 +390,7 @@ fn drag_to_another_block_selects_source_up_to_the_destination() {
         (active.x + active.w - 20., active.y + active.h / 2.),
         (target.x + 5., target.y + 5.),
     );
-    assert_eq!(h.app.tabs.current().editor.view, View::Source);
+    assert_eq!(h.app.tabs.current().editor.view, View::Live);
     assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some(source));
     h.click(Role::Label, "未保存");
     assert!(!h.output().ime);
@@ -503,7 +509,7 @@ fn dragging_from_a_heading_into_the_next_paragraph_leaves_later_blocks_untouched
         (heading.x + 14., heading.y + heading.h / 2.),
         (target.x + 65., target.y + target.h / 2.),
     );
-    assert_eq!(h.app.tabs.current().editor.view, View::Source);
+    assert_eq!(h.app.tabs.current().editor.view, View::Live);
     let selected = h.key(Key::Copy).clipboard.unwrap();
     assert!(
         selected.ends_with("月光笔记\n\n第一段 **重点**"),

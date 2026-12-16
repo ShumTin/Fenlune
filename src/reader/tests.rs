@@ -144,7 +144,7 @@ fn unclosed_fence_keeps_the_remaining_source_literal() {
     let source = "首段\n\n~~~rust\n# 标题\n*未结束";
     let reader = Reader::parse(source);
     let block = &reader.blocks[reader.block_at(source.len())];
-    let Body::Code { language, text } = &block.body else {
+    let Body::Code { language, text, .. } = &block.body else {
         panic!("未闭合围栏应延续至文末")
     };
     assert_eq!(language, "rust");
