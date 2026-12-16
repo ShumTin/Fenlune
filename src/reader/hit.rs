@@ -5,13 +5,16 @@ use cpui::{Font, FontSystem, Rect, TextDirection, Ui};
 use icu_segmenter::{LineSegmenter, options::LineBreakOptions};
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::{Block, Body};
+use crate::style::code_size;
+
+use super::{Block, Body, Style};
 
 // 代码预览隐藏围栏，活动段和跨段选择则保留原文，但三者使用同一等宽字体。
 #[derive(Clone, Copy)]
 pub(crate) enum Content<'a> {
     Preview(&'a Block),
     Raw(Font),
+    Inline(&'a [Range<usize>]),
 }
 
 struct Span {
@@ -44,13 +47,19 @@ struct Paragraph<'a> {
     font: Font,
     text: Cow<'a, str>,
     spans: Vec<Span>,
+    code: Cow<'a, [Range<usize>]>,
 }
 
 impl<'a> Paragraph<'a> {
     fn new(ui: &'a Ui<'_>, source: &'a str, range: Range<usize>, content: Content<'a>) -> Self {
         let size = ui.theme().font_size;
+        let mut code: Cow<'_, [Range<usize>]> = Cow::Borrowed(&[]);
         let (preview, font) = match content {
             Content::Raw(font) => (None, font),
+            Content::Inline(ranges) => {
+                code = Cow::Borrowed(ranges);
+                (None, Font::ui(size))
+            }
             Content::Preview(block) if block.editable() => (Some(block), Font::ui(size)),
             Content::Preview(block) => (Some(block), Font::mono(size)),
         };
@@ -75,6 +84,9 @@ impl<'a> Paragraph<'a> {
                 for run in runs.iter().filter(|r| r.visible()) {
                     let start = text.len();
                     text.push_str(&run.text);
+                    if run.style == Style::Code {
+                        code.to_mut().push(start..text.len());
+                    }
                     spans.push(Span {
                         visible: start..text.len(),
                         source: run.span.clone(),
@@ -98,15 +110,122 @@ impl<'a> Paragraph<'a> {
             font,
             text,
             spans,
+            code,
         }
     }
 
+    // 折行、点击和插入点按相同的可见范围切换字体，制表位从整行起点计算。
+    fn pieces(&self, mut range: Range<usize>) -> impl Iterator<Item = Piece> + '_ {
+        let mut i = self.code.partition_point(|r| r.end <= range.start);
+        let mut x = 0.;
+        std::iter::from_fn(move || {
+            if range.is_empty() {
+                return None;
+            }
+            let start = range.start;
+            let mut end = range.end;
+            let mut font = self.font;
+            if let Some(code) = self.code.get(i) {
+                if start < code.start {
+                    end = end.min(code.start);
+                } else {
+                    end = end.min(code.end);
+                    font = Font::mono(code_size(font.size));
+                }
+            }
+            let left = x;
+            if self.text.as_bytes()[start] == b'\t' {
+                end = start + 1;
+                let digit = self.fonts.measure(self.font, "0");
+                let step = digit * 4.;
+                if step > 0. {
+                    x = (((x + digit / 2.) / step).floor() + 1.) * step;
+                }
+            } else {
+                if let Some(tab) = self.text[start..end].find('\t') {
+                    end = start + tab;
+                }
+                x += self.fonts.measure(font, &self.text[start..end]);
+            }
+            range.start = end;
+            while self.code.get(i).is_some_and(|r| r.end <= end) {
+                i += 1;
+            }
+            Some(Piece {
+                bytes: start..end,
+                font,
+                left,
+                right: x,
+            })
+        })
+    }
+
     fn width(&self, bytes: Range<usize>) -> f32 {
-        self.fonts.measure(self.font, &self.text[bytes])
+        if self.code.is_empty() {
+            return self.fonts.measure(self.font, &self.text[bytes]);
+        }
+        self.pieces(bytes).last().map_or(0., |part| part.right)
+    }
+
+    fn index_at(&self, line: Range<usize>, x: f32) -> usize {
+        if self.code.is_empty() {
+            let text = &self.text[line.clone()];
+            return line.start
+                + self
+                    .fonts
+                    .index_at(self.font, text, TextDirection::of(text), x);
+        }
+        for part in self.pieces(line.clone()) {
+            if x < part.right {
+                let text = &self.text[part.bytes.clone()];
+                let index = if text == "\t" {
+                    usize::from(x > (part.left + part.right) / 2.)
+                } else {
+                    self.fonts
+                        .index_at(part.font, text, TextDirection::of(text), x - part.left)
+                };
+                return part.bytes.start + index;
+            }
+        }
+        line.end
+    }
+
+    fn caret_x(&self, line: Range<usize>, pos: usize) -> f32 {
+        if self.code.is_empty() {
+            let index = pos - line.start;
+            let text = &self.text[line];
+            return self
+                .fonts
+                .caret_x(self.font, text, TextDirection::of(text), index);
+        }
+        for part in self.pieces(line) {
+            if pos <= part.bytes.end {
+                let index = pos - part.bytes.start;
+                let text = &self.text[part.bytes];
+                if text == "\t" {
+                    return if index == 0 { part.left } else { part.right };
+                }
+                return part.left
+                    + self
+                        .fonts
+                        .caret_x(part.font, text, TextDirection::of(text), index);
+            }
+        }
+        0.
     }
 
     // 命中行号或文字位置后停止断行。软折行边缘归到下行开头。
-    fn line(&self, width: f32, found: impl Fn(usize, usize) -> bool) -> (usize, Range<usize>) {
+    fn line(
+        &self,
+        width: f32,
+        mut found: impl FnMut(usize, usize) -> bool,
+    ) -> (usize, Range<usize>) {
+        // CPUI 的富文本在断行时允许半个逻辑像素的取整差。
+        let width = if self.code.is_empty() {
+            width
+        } else {
+            width + 0.5
+        };
         let breaks = LineSegmenter::new_for_non_complex_scripts(LineBreakOptions::default());
         let mut base = 0;
         let mut row = 0;
@@ -173,6 +292,19 @@ impl<'a> Paragraph<'a> {
             .find(|s| s.visible.end >= pos)
             .map(|s| s.source_offset(pos))
     }
+
+    fn cursor(&self, pos: usize, width: f32, advance: f32) -> (Rect, Range<usize>) {
+        let (row, line) = self.line(width, |_, end| end > pos);
+        let x = self.caret_x(line.clone(), pos.min(line.end));
+        (Rect::new(x, row as f32 * advance, 1., advance), line)
+    }
+}
+
+pub(super) struct Piece {
+    pub(super) bytes: Range<usize>,
+    pub(super) font: Font,
+    pub(super) left: f32,
+    pub(super) right: f32,
 }
 
 impl Block {
@@ -205,7 +337,6 @@ pub(crate) fn offset_at(
     let paragraph = Paragraph::new(ui, source, range.clone(), content);
     let row = ((y - bounds.y) / advance) as usize;
     let (_, line) = paragraph.line(bounds.w, |i, _| i == row);
-    let text = &paragraph.text[line.clone()];
     let dx = x - bounds.x;
     if line.end == paragraph.text.len()
         && dx > paragraph.width(line.clone())
@@ -213,11 +344,8 @@ pub(crate) fn offset_at(
     {
         return range.end;
     }
-    let i = paragraph
-        .fonts
-        .index_at(paragraph.font, text, TextDirection::of(text), dx);
     paragraph
-        .source_at(line.start + i)
+        .source_at(paragraph.index_at(line, dx))
         .unwrap_or(range.end)
         .clamp(range.start, range.end)
 }
@@ -244,18 +372,8 @@ pub(crate) fn move_lines(
     if actual < goal {
         return source.len();
     }
-    let text = &paragraph.text[line.clone()];
-    let x = paragraph.fonts.caret_x(
-        paragraph.font,
-        text,
-        TextDirection::of(text),
-        caret - from - line.start,
-    );
-    let text = &paragraph.text[next.clone()];
-    from + next.start
-        + paragraph
-            .fonts
-            .index_at(paragraph.font, text, TextDirection::of(text), x)
+    let x = paragraph.caret_x(line, caret - from);
+    from + paragraph.index_at(next, x)
 }
 
 pub(crate) fn caret_at(
@@ -273,13 +391,44 @@ pub(crate) fn caret_at(
         .iter()
         .find(|s| s.source.end >= offset)
         .map_or(paragraph.text.len(), |s| s.visible_offset(offset));
-    let (row, line) = paragraph.line(bounds.w, |_, next| next > pos);
-    let index = pos.min(line.end) - line.start;
-    let text = &paragraph.text[line];
-    let x = paragraph
-        .fonts
-        .caret_x(paragraph.font, text, TextDirection::of(text), index);
-    Rect::new(bounds.x + x, bounds.y + row as f32 * advance, 1., advance)
+    let (mut caret, _) = paragraph.cursor(pos, bounds.w, advance);
+    caret.x += bounds.x;
+    caret.y += bounds.y;
+    caret
+}
+
+pub(crate) fn inline_cursor(
+    ui: &Ui<'_>,
+    text: &str,
+    code: &[Range<usize>],
+    caret: usize,
+    width: f32,
+    advance: f32,
+) -> (Rect, Range<usize>) {
+    Paragraph::new(ui, text, 0..text.len(), Content::Inline(code)).cursor(caret, width, advance)
+}
+
+pub(super) fn inline_layout(
+    ui: &Ui<'_>,
+    text: &str,
+    code: &[Range<usize>],
+    width: f32,
+) -> Vec<Vec<Piece>> {
+    let paragraph = Paragraph::new(ui, text, 0..text.len(), Content::Inline(code));
+    let mut lines = Vec::new();
+    let mut start = 0;
+    let (_, last) = paragraph.line(width, |_, next| {
+        let newline = text[..next].ends_with('\n');
+        lines.push(
+            paragraph
+                .pieces(start..next - usize::from(newline))
+                .collect(),
+        );
+        start = next;
+        false
+    });
+    lines.push(paragraph.pieces(last).collect());
+    lines
 }
 
 pub(crate) fn wrap_end(
@@ -287,18 +436,15 @@ pub(crate) fn wrap_end(
     text: &str,
     caret: usize,
     width: f32,
-    font: Font,
+    content: Content<'_>,
     advance: f32,
 ) -> Option<(Range<usize>, Rect)> {
-    let paragraph = Paragraph::new(ui, text, 0..text.len(), Content::Raw(font));
+    let paragraph = Paragraph::new(ui, text, 0..text.len(), content);
     let (row, line) = paragraph.line(width, |_, end| end > caret);
     if line.end == text.len() || text[line.end..].starts_with('\n') {
         return None;
     }
-    let visible = &text[line.clone()];
-    let x = paragraph
-        .fonts
-        .caret_x(font, visible, TextDirection::of(visible), visible.len());
+    let x = paragraph.caret_x(line.clone(), line.end);
     let caret = Rect::new(
         x.min((width - 1.5).max(0.)),
         row as f32 * advance,

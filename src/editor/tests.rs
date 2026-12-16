@@ -717,10 +717,11 @@ fn clicking_inline_code_in_a_preview_uses_the_same_character_widths_as_the_edito
         let raw = format!("按 `{part}+E` 切换\n\n末段");
         h.type_text(&raw);
         let area = h.get(Role::Label, &format!("按 {part}+E 切换")).rect();
-        let x = area.x + fonts.measure(cpui::Font::ui(16.), &format!("按 {part}"));
+        let code = fonts.measure(cpui::Font::mono(13.6), part);
+        let x = area.x + fonts.measure(cpui::Font::ui(16.), "按 ") + code;
         h.click_at((x, area.y + 6.));
         active_paragraph(&mut h, 0, &format!("按 `{part}+E` 切换"));
-        let expected = area.x + fonts.measure(cpui::Font::ui(16.), &format!("按 `{part}"));
+        let expected = area.x + fonts.measure(cpui::Font::ui(16.), "按 `") + code;
         assert!((h.output().ime_area.unwrap().x - expected).abs() < 1.);
         h.type_text("键");
         assert_eq!(
@@ -825,7 +826,7 @@ fn dragging_code_in_a_nested_item_keeps_its_indent_and_saves_the_original_marker
     let label = h.get(Role::Label, "按 Ctrl+E 切换视图。").rect();
     let fonts = cpui::FontSystem::new(&cpui_test::fonts()).unwrap();
     let from = label.x + fonts.measure(cpui::Font::ui(16.), "按 ");
-    let to = label.x + fonts.measure(cpui::Font::ui(16.), "按 Ctrl+E");
+    let to = from + fonts.measure(cpui::Font::mono(13.6), "Ctrl+E");
     h.press_at((from, label.y + 6.));
     h.move_to((to, label.y + 6.));
     h.release_at((to, label.y + 6.));
@@ -1274,7 +1275,7 @@ fn editing_a_fenced_block_in_place_preserves_its_fence_and_other_paragraphs() {
         let mut h = Harness::new(Fenlune::start(Some(path.clone())));
         h.settle();
         let area = h.get(Role::Label, "cargo run").rect();
-        let x = area.x + fonts.measure(cpui::Font::mono(16.), "cargo ");
+        let x = area.x + fonts.measure(cpui::Font::mono(13.6), "cargo ");
         h.click_at((x, area.y + 6.));
         active_paragraph(
             &mut h,

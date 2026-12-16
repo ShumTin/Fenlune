@@ -5,6 +5,117 @@ use crate::app::Fenlune;
 use crate::style;
 use crate::tests::select_view;
 
+#[test]
+fn inline_code_keeps_monospace_widths_in_preview_selection_and_composition() {
+    let fonts = FontSystem::new(&style::fonts()).unwrap();
+    let setup = Setup::new()
+        .size(960, 600)
+        .theme(style::light())
+        .fonts(style::fonts());
+    let mut h = Harness::with(setup, Fenlune::default());
+    let raw = "按 `iiiiiiiiWWWW` 后续 ordinary\n\n末段";
+    h.type_text(raw);
+    h.settle();
+    let code = Font::mono(13.6);
+    let body = Font::ui(16.);
+    let preview = h.get(Role::Label, "按 iiiiiiiiWWWW 后续 ordinary").rect();
+    let start = preview.x + fonts.measure(body, "按 ");
+    let narrow = fonts.measure(code, "iiiiiiii");
+    h.click_at((start + narrow, preview.y + 5.));
+    h.settle();
+    let x = preview.x + fonts.measure(body, "按 `");
+    let caret = h.output().ime_area.unwrap();
+    assert!((caret.x - x - narrow).abs() < 1., "{caret:?}");
+    h.shortcut(Shortcut::new(Key::Right).shift());
+    assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("W"));
+    assert!((h.output().ime_area.unwrap().x - caret.x - fonts.measure(code, "W")).abs() < 1.);
+    let ime = h.compose("pin").ime_area.unwrap();
+    assert!((ime.x - caret.x).abs() < 1. && (ime.y - caret.y).abs() < 1.);
+    h.compose("");
+    h.type_text("新");
+    assert_eq!(
+        h.app.tabs.current().document.source,
+        raw.replacen('W', "新", 1)
+    );
+    h.key(Key::Undo);
+    assert_eq!(h.app.tabs.current().document.source, raw);
+}
+
+#[test]
+fn dragging_inside_active_inline_code_uses_its_visible_columns() {
+    let setup = Setup::new().theme(style::light()).fonts(style::fonts());
+    let mut h = Harness::with(setup, Fenlune::default());
+    let fonts = FontSystem::new(&style::fonts()).unwrap();
+    let raw = "前 `iiiiiiiiWWWW` 后";
+    h.type_text(raw);
+    h.settle();
+    let field = h.get(Role::MultilineTextInput, "当前段落").rect();
+    let start = field.x + fonts.measure(Font::ui(16.), "前 ");
+    let col = fonts.measure(Font::mono(13.6), "W");
+    let point = |n: f32| (start + col * n, field.y + 8.);
+    h.drag_at(point(6.), point(10.));
+    assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("iiWW"));
+    h.type_text("x");
+    assert_eq!(h.app.tabs.current().document.source, "前 `iiiiiixWW` 后");
+}
+
+#[test]
+fn inline_code_wraps_by_monospace_columns_for_vertical_movement() {
+    let mut h = Harness::with(
+        Setup::new()
+            .size(440, 600)
+            .theme(style::light())
+            .fonts(style::fonts()),
+        Fenlune::default(),
+    );
+    let raw = format!("`{}WW`", "i".repeat(78));
+    h.type_text(&raw);
+    h.app.tabs.current_mut().editor.jump(10);
+    h.settle();
+    let before = h.output().ime_area.unwrap();
+    h.key(Key::Down);
+    h.settle();
+    let after = h.output().ime_area.unwrap();
+    // 首行含有展开的反引号，下行停在距离原横坐标最近的字间。
+    let fonts = FontSystem::new(&style::fonts()).unwrap();
+    let cell = fonts.measure(Font::mono(13.6), "i");
+    let left = h.get(Role::MultilineTextInput, "当前段落").rect().x;
+    let nearest = left + ((before.x - left) / cell).round() * cell;
+    assert!(
+        after.y > before.y && (after.x - nearest).abs() < 1.,
+        "{before:?} {after:?}"
+    );
+    h.key(Key::Up);
+    h.settle();
+    assert_eq!(h.output().ime_area.unwrap(), before);
+    h.type_text("X");
+    let mut expected = raw;
+    expected.insert(10, 'X');
+    assert_eq!(h.app.tabs.current().document.source, expected);
+}
+
+#[test]
+fn a_long_inline_identifier_does_not_widen_the_paragraph_or_move_the_following_line() {
+    let setup = Setup::new()
+        .size(440, 600)
+        .theme(style::light())
+        .fonts(style::fonts());
+    let mut h = Harness::with(setup, Fenlune::default());
+    let word = "W".repeat(72);
+    let raw = format!("前 `{word}` 后\n\n下一段");
+    h.type_text(&raw);
+    h.settle();
+    let area = h.get(Role::Label, &format!("前 {word} 后")).rect();
+    let next = h.get(Role::MultilineTextInput, "当前段落").rect();
+    assert!(area.right() < 440. && area.h > 24., "{area:?}");
+    h.click_at((area.x + 12., area.y + 30.));
+    h.settle();
+    let field = h.get(Role::MultilineTextInput, "当前段落").rect();
+    assert_eq!(field.w, area.w);
+    assert_eq!(h.get(Role::Label, "下一段").rect().y, next.y);
+    assert_eq!(h.app.tabs.current().document.source, raw);
+}
+
 #[track_caller]
 fn assert_caret_visible(h: &Harness<Fenlune>) {
     let caret = h.output().ime_area.expect("正文应可继续输入");

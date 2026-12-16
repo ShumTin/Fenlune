@@ -3,7 +3,7 @@ use std::ops::Range;
 use cpui::{Font, Key, Place, Rect, Response, Sizing, TextSelection, Theme, Ui};
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::reader::{Block, Bullet, Reader, hit};
+use crate::reader::{Block, Bullet, InlineStyle, Reader, hit};
 
 use super::inline::{self, Projection};
 use super::search::Search;
@@ -12,6 +12,11 @@ use super::{MAX_TEXT_WIDTH, PAGE_PADDING_X};
 mod bullet;
 mod menu;
 mod wrap;
+
+struct Field {
+    input: Response,
+    caret: Option<Rect>,
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct ActiveParagraph {
@@ -22,6 +27,7 @@ pub(super) struct ActiveParagraph {
     len: usize,
     revealed: (usize, usize),
     bullet: Option<Bullet>,
+    mixed_caret: Option<Rect>,
 }
 
 impl ActiveParagraph {
@@ -37,7 +43,7 @@ impl ActiveParagraph {
             return false;
         };
         let area = self.input.rect();
-        let caret = selection.caret_rect;
+        let caret = self.mixed_caret.unwrap_or(selection.caret_rect);
         let collapsed = selection.anchor == selection.caret;
         input.keys.iter().any(|key| match key {
             Key::SelectAll | Key::Enter | Key::WordLeft | Key::WordRight => true,
@@ -54,7 +60,13 @@ impl ActiveParagraph {
 
     pub fn reveal_caret(&self, ui: &mut Ui<'_>, list: &Response, index: usize) {
         if let Some(selection) = ui.text_selection(&self.input) {
-            reveal_line(ui, list, index, self.row_top, selection.caret_rect);
+            reveal_line(
+                ui,
+                list,
+                index,
+                self.row_top,
+                self.mixed_caret.unwrap_or(selection.caret_rect),
+            );
         }
     }
 }
@@ -133,9 +145,28 @@ fn measure_source(ui: &mut Ui<'_>, source: &str, block: &Block) {
         .mt(block.source_top())
         .opacity(0.)
         .children(|ui| {
-            ui.text(&source[block.content_range()])
-                .aria_value("")
-                .w_fill();
+            let range = block.content_range();
+            if block
+                .inline
+                .iter()
+                .any(|part| part.style == InlineStyle::Code)
+            {
+                let shown = Projection::new(source, range.clone(), Some(block), range);
+                let width = ui.available_width();
+                let (line, advance) = line_metrics(ui);
+                let last = hit::inline_cursor(
+                    ui,
+                    &shown.text,
+                    &shown.code,
+                    shown.text.len(),
+                    width,
+                    advance,
+                )
+                .0;
+                ui.column().w_fill().h(last.y + line);
+            } else {
+                ui.text(&source[range]).aria_value("").w_fill();
+            }
         });
 }
 
@@ -322,20 +353,24 @@ impl RowLayout<'_> {
             full,
             Rect::new(caret.x - rect.x, caret.y - rect.y, 1., caret.h),
         );
-        // 全文输入框在屏幕外，跨段组词只在替换起点显示预编辑，提交仍由原生控件处理。
-        if !ui.input().preedit.is_empty() {
-            let preedit = ui.input().preedit.clone();
-            ui.overlay(Place::At(caret.x, caret.y))
-                .bg_surface()
-                .children(|ui| {
-                    ui.rich_text::<()>(|line| {
-                        line.text(&preedit).underline();
-                    })
-                    .text_size(self.style.font_size / self.style.text_scale)
-                    .line_height(caret.h);
-                });
-        }
+        preedit(ui, caret, self.style);
         caret
+    }
+}
+
+// 替换起点由实际排版决定，中文提交仍由原生控件处理。
+fn preedit(ui: &mut Ui<'_>, caret: Rect, style: Theme) {
+    if !ui.input().preedit.is_empty() {
+        let preedit = ui.input().preedit.clone();
+        ui.overlay(Place::At(caret.x, caret.y))
+            .bg_surface()
+            .children(|ui| {
+                ui.rich_text::<()>(|line| {
+                    line.text(&preedit).underline();
+                })
+                .text_size(style.font_size / style.text_scale)
+                .line_height(caret.h);
+            });
     }
 }
 
@@ -489,10 +524,11 @@ impl<'a> Paragraph<'a> {
                     .px(PAGE_PADDING_X)
                     .pt(top)
                     .children_with_response(|ui| ui.with_theme(style, show));
-                if let Some(input) = field {
+                let field = field.map(|Field { input, caret }| {
                     active = Some(ActiveParagraph {
                         start: row.range.start,
                         bullet,
+                        mixed_caret: caret,
                         input,
                         positioning: last.is_none_or(|last| last.rect().h != input.rect().h)
                             || input.focused() && !ui.input().keys.is_empty(),
@@ -500,7 +536,8 @@ impl<'a> Paragraph<'a> {
                         len: projection.text.len(),
                         revealed,
                     });
-                }
+                    input
+                });
                 let layout = RowLayout {
                     index,
                     style,
@@ -584,7 +621,7 @@ impl<'a> Paragraph<'a> {
             *drag = Some(Drag {
                 row: layout.index,
                 origin: point,
-                native: layout.field.is_some_and(|r| r.pressed()),
+                native: projection.code.is_empty() && layout.field.is_some_and(|r| r.pressed()),
                 viewport: list.rect(),
                 anchor: anchor(offset),
             });
@@ -619,7 +656,7 @@ impl<'a> Paragraph<'a> {
         full: &Response,
         previous: Option<Response>,
         projection: &Projection<'_>,
-    ) -> Response {
+    ) -> Field {
         if let Some(block) = block.filter(|b| !b.plain_text(self.source)) {
             let (line, advance) = line_metrics(ui);
             ui.column()
@@ -649,7 +686,7 @@ impl<'a> Paragraph<'a> {
         full: &Response,
         previous: Option<Response>,
         projection: &Projection<'_>,
-    ) -> Response {
+    ) -> Field {
         let mut value = projection.text.to_string();
         let expected = projection.selection(self.selection);
         if let Some(previous) = previous
@@ -658,30 +695,14 @@ impl<'a> Paragraph<'a> {
         {
             ui.select_text(&previous, expected.clone());
         }
-        let styled = projection.styled() && ui.input().preedit.is_empty();
-        let edge = wrap::line_end(ui, previous, projection, &expected);
-        let mut theme = ui.theme();
-        if styled {
-            theme.foreground = theme.foreground.alpha(0.);
-        }
-        if edge.is_some() {
-            theme.accent = theme.accent.alpha(0.);
-        }
-        let local = ui.with_theme(theme, |ui| {
-            self.textarea(ui, previous, &mut value, projection)
-        });
-        if styled {
-            projection.show_styles(ui);
-        }
-        if let Some(caret) = edge {
-            wrap::draw_caret(ui, &local, caret);
-        }
+        let field = self.draw_input(ui, previous, projection, &expected, &mut value);
+        let local = field.input;
         if previous.is_none() {
             if !self.search.focused {
                 ui.focus(&local);
             }
             ui.select_text(&local, expected);
-            return local;
+            return field;
         }
         if let Some(cursor) = ui.text_selection(&local) {
             if local.changed() {
@@ -695,6 +716,22 @@ impl<'a> Paragraph<'a> {
                 && let Some(range) = self.multi_click_selection(cursor.range(), projection)
             {
                 ui.select_text(full, range);
+            } else if !projection.code.is_empty()
+                && (ui.input().pressed || ui.input().down || ui.input().released || local.clicked())
+            {
+                if ui.input().pressed
+                    && (local.pressed() || local.clicked())
+                    && let Some(point) = ui.pointer()
+                {
+                    let i = projection.local_offset(ui, local.rect(), point, line_metrics(ui).1);
+                    let pos = projection.text_edge(i);
+                    let anchor = if ui.input().shift {
+                        self.selection.anchor
+                    } else {
+                        pos
+                    };
+                    ui.select_text(full, anchor..pos);
+                }
             } else if cursor.anchor == cursor.caret
                 && (local.clicked() || local.pressed() && ui.input().pressed)
             {
@@ -709,7 +746,72 @@ impl<'a> Paragraph<'a> {
                 );
             }
         }
-        local
+        field
+    }
+
+    fn draw_input(
+        &self,
+        ui: &mut Ui<'_>,
+        previous: Option<Response>,
+        projection: &Projection<'_>,
+        expected: &Range<usize>,
+        value: &mut String,
+    ) -> Field {
+        let (line, advance) = line_metrics(ui);
+        let edge = wrap::line_end(ui, previous, projection, expected);
+        let styled = projection.styled() && ui.input().preedit.is_empty();
+        let mixed = (!projection.code.is_empty()).then(|| projection.layout(ui, expected));
+        let height = match &mixed {
+            Some(layout) => Some(layout.height() + advance - line),
+            None => previous
+                .and_then(|field| ui.scroll_metrics(&field))
+                .map(|metrics| metrics.extent.max(advance)),
+        };
+        let mut theme = ui.theme();
+        if styled {
+            theme.foreground = theme.foreground.alpha(0.);
+        }
+        if edge.is_some() {
+            theme.accent = theme.accent.alpha(0.);
+        }
+        // 插入和移除反引号时保留同一个原生输入框，避免焦点与选区被重置。
+        let opacity = if mixed.is_some() { 0. } else { 1. };
+        let input =
+            ui.column().w_fill().opacity(opacity).children(|ui| {
+                ui.with_theme(theme, |ui| self.textarea(ui, height, value, projection))
+            });
+        let mut caret = edge;
+        if let Some(layout) = mixed {
+            layout.overlay(ui);
+            if input.focused() && caret.is_none() {
+                let pos = if ui.input().preedit.is_empty() {
+                    expected.end
+                } else {
+                    expected.start.min(expected.end)
+                };
+                caret = Some(
+                    hit::inline_cursor(
+                        ui,
+                        &projection.text,
+                        &projection.code,
+                        pos,
+                        input.rect().w,
+                        advance,
+                    )
+                    .0,
+                );
+            }
+        } else if styled {
+            projection.show_styles(ui);
+        }
+        let caret = caret.map(|rect| {
+            wrap::draw_caret(ui, &input, rect);
+            let area = input.rect();
+            let pos = Rect::new(area.x + rect.x, area.y + rect.y, rect.w, rect.h);
+            preedit(ui, pos, ui.theme());
+            pos
+        });
+        Field { input, caret }
     }
 
     // CPUI 在按下时完成多击选词或选段。只校正标记显隐造成的偏移。
@@ -743,16 +845,11 @@ impl<'a> Paragraph<'a> {
     fn textarea(
         &self,
         ui: &mut Ui<'_>,
-        previous: Option<Response>,
+        height: Option<f32>,
         value: &mut String,
         projection: &Projection<'_>,
     ) -> Response {
         // 末行也占完整行距，段落随内容展开，整篇只由列表滚动。
-        let (_, advance) = line_metrics(ui);
-        let height = previous
-            .and_then(|field| ui.scroll_metrics(&field))
-            .map(|metrics| metrics.extent.max(advance));
-        let code = ui.theme().muted;
         let highlight = ui.theme().selection;
         let mut field = ui
             .textarea(value)
@@ -764,9 +861,6 @@ impl<'a> Paragraph<'a> {
             .is_some_and(|i| !self.reader.blocks[i].editable())
         {
             field = field.mono();
-        }
-        for range in projection.code_ranges() {
-            field = field.highlight(range, code);
         }
         if let Some(range) = self.search.current()
             && range == self.selection.range()

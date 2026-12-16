@@ -3,7 +3,7 @@ use std::ops::Range;
 
 use cpui::{Font, Key, Rect, TextSelection, Ui};
 
-use crate::reader::{Block, Fragment, Inline, InlineStyle, draw_fragments, hit};
+use crate::reader::{Block, Fragment, Inline, InlineStyle, draw_fragments, hit, mixed};
 
 use super::format::Edit;
 use super::history::replacement;
@@ -43,6 +43,7 @@ pub(super) struct Projection<'a> {
     source: &'a str,
     start: usize,
     markers: Vec<Marker>,
+    pub code: Vec<Range<usize>>,
     block: Option<&'a Block>,
 }
 
@@ -89,11 +90,18 @@ impl<'a> Projection<'a> {
             text.push_str(&source[from..range.end]);
             Cow::Owned(text)
         };
+        // 行内代码中没有嵌套语法，两个相邻定界符之间是可见代码。
+        let code = markers
+            .windows(2)
+            .filter(|pair| pair[0].style == InlineStyle::Code && pair[0].edge == Edge::Open)
+            .map(|pair| pair[0].shown.end..pair[1].shown.start)
+            .collect();
         Self {
             text,
             source,
             start,
             markers,
+            code,
             block,
         }
     }
@@ -162,25 +170,36 @@ impl<'a> Projection<'a> {
         start..end
     }
 
-    pub fn font(&self, size: f32) -> Font {
-        if self.block.is_some_and(|b| !b.editable()) {
-            Font::mono(size)
+    pub fn content(&self, size: f32) -> hit::Content<'_> {
+        if !self.code.is_empty() {
+            hit::Content::Inline(&self.code)
+        } else if self.block.is_some_and(|b| !b.editable()) {
+            hit::Content::Raw(Font::mono(size))
         } else {
-            Font::ui(size)
+            hit::Content::Raw(Font::ui(size))
         }
     }
 
-    pub fn offset_at(&self, ui: &Ui<'_>, bounds: Rect, point: (f32, f32), advance: f32) -> usize {
-        let pos = hit::offset_at(
+    pub fn local_offset(
+        &self,
+        ui: &Ui<'_>,
+        bounds: Rect,
+        point: (f32, f32),
+        advance: f32,
+    ) -> usize {
+        hit::offset_at(
             ui,
             &self.text,
             0..self.text.len(),
-            hit::Content::Raw(self.font(ui.theme().font_size)),
+            self.content(ui.theme().font_size),
             bounds,
             point,
             advance,
-        );
-        self.caret(pos)
+        )
+    }
+
+    pub fn offset_at(&self, ui: &Ui<'_>, bounds: Rect, point: (f32, f32), advance: f32) -> usize {
+        self.caret(self.local_offset(ui, bounds, point, advance))
     }
 
     pub fn preview_selection(&self, anchor: usize, caret: usize) -> Range<usize> {
@@ -273,6 +292,7 @@ impl<'a> Projection<'a> {
                     bold: heading || styles.contains(&InlineStyle::Bold),
                     italic: styles.contains(&InlineStyle::Italic),
                     link: styles.contains(&InlineStyle::Link),
+                    code: styles.contains(&InlineStyle::Code),
                     ..Default::default()
                 });
             }
@@ -301,12 +321,21 @@ impl<'a> Projection<'a> {
         fragments
     }
 
-    // 行内代码内部没有嵌套语法。底色由输入框绘制，始终在选区和光标下方。
-    pub fn code_ranges(&self) -> impl Iterator<Item = Range<usize>> {
-        self.markers
-            .windows(2)
-            .filter(|pair| pair[0].style == InlineStyle::Code && pair[0].edge == Edge::Open)
-            .map(|pair| pair[0].shown.end..pair[1].shown.start)
+    pub fn layout(&self, ui: &mut Ui<'_>, selection: &Range<usize>) -> mixed::Layout<'_> {
+        let selected = selection.start.min(selection.end)..selection.start.max(selection.end);
+        let mut parts = Vec::new();
+        let mut start = 0;
+        for part in self.fragments() {
+            let end = start + part.text.len();
+            if selected.is_empty() || selected.start >= end || selected.end <= start {
+                parts.push(part);
+            } else {
+                let local = selected.start.saturating_sub(start)..selected.end.min(end) - start;
+                parts.extend(part.highlight(local, ui.theme().selection));
+            }
+            start = end;
+        }
+        mixed::Layout::live(ui, &parts)
     }
 
     pub fn show_styles(&self, ui: &mut Ui<'_>) {

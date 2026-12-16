@@ -23,7 +23,7 @@ pub(super) fn line_end(
     if input.pressed || !input.text.is_empty() || !input.preedit.is_empty() {
         return None;
     }
-    if previous.is_none() && input.keys.as_slice() != [Key::End] {
+    if previous.is_none() && projection.code.is_empty() && input.keys.as_slice() != [Key::End] {
         return None;
     }
     let width = field.rect().w;
@@ -31,23 +31,44 @@ pub(super) fn line_end(
     let mut edge = previous
         .filter(|e| e.line.end == selection.end && e.width == width && e.caret.h == advance);
     match input.keys.as_slice() {
-        &[key @ (Key::Home | Key::End)] if !input.command => {
+        &[key @ (Key::Home | Key::End | Key::Up | Key::Down)] if !input.command => {
             if key == Key::End && edge.is_none() {
-                let font = projection.font(ui.theme().font_size);
-                let (line, caret) =
-                    hit::wrap_end(ui, &projection.text, selection.end, width, font, advance)?;
-                edge = Some(Edge { line, caret, width });
+                let content = projection.content(ui.theme().font_size);
+                edge = hit::wrap_end(ui, &projection.text, selection.end, width, content, advance)
+                    .map(|(line, caret)| Edge { line, caret, width });
             }
-            let line = &edge.as_ref()?.line;
-            let pos = if key == Key::Home {
-                line.start
-            } else {
-                line.end
+            let pos = match (&edge, key) {
+                (Some(e), Key::End) => e.line.end,
+                (Some(e), Key::Home) => e.line.start,
+                _ if projection.code.is_empty() => return None,
+                _ => {
+                    // 混排行的行首、行尾和上下移动都使用真实字宽。
+                    let (caret, line) = match &edge {
+                        Some(e) => (e.caret, e.line.clone()),
+                        None => hit::inline_cursor(
+                            ui,
+                            &projection.text,
+                            &projection.code,
+                            selection.end,
+                            width,
+                            advance,
+                        ),
+                    };
+                    match key {
+                        Key::Home => line.start,
+                        Key::End => line.end,
+                        _ => {
+                            let y = caret.y + if key == Key::Up { -0.5 } else { 1.5 } * advance;
+                            let bounds = Rect::new(0., 0., width, field.rect().h);
+                            projection.local_offset(ui, bounds, (caret.x, y), advance)
+                        }
+                    }
+                }
             };
             let anchor = if input.shift { selection.start } else { pos };
             ui.take_key(key);
             ui.select_text(&field, anchor..pos);
-            if key == Key::Home {
+            if key != Key::End {
                 return None;
             }
         }
@@ -58,6 +79,7 @@ pub(super) fn line_end(
     ui.local_mut("wrap-end", || None, |slot| *slot = edge);
     Some(caret)
 }
+
 pub(super) fn draw_caret(ui: &mut Ui<'_>, field: &Response, caret: Rect) {
     ui.set_ime_caret(field, caret);
     let color = ui.theme().accent;
@@ -77,7 +99,7 @@ mod tests {
 
     use crate::app::Fenlune;
     use crate::style;
-    use crate::tests::draft;
+    use crate::tests::{draft, select_view};
 
     fn code_draft(source: &str) -> Harness<Fenlune> {
         let setup = Setup::new().theme(style::light()).fonts(style::fonts());
@@ -86,6 +108,44 @@ mod tests {
         h.type_text(source);
         h.settle();
         h
+    }
+
+    #[test]
+    fn code_size_follows_body_settings_once_in_every_view() {
+        let code = "iiiiiiWWWWWW";
+        let html = "<div>原样显示</div>";
+        let raw = format!("```rs\n{code}\n```\n\n{html}\n\n后文");
+        let fonts = FontSystem::new(&style::fonts()).unwrap();
+        for (body, size) in [(16, 13.6_f32), (20, 17.)] {
+            let mut h = code_draft(&raw);
+            h.resize(960, 680);
+            if body != 16 {
+                h.click(Role::Button, "写作设置");
+                for _ in 16..body {
+                    h.click(Role::Button, "增大字号");
+                }
+                h.key(Key::Escape);
+            }
+            h.settle();
+            let check = |h: &Harness<Fenlune>| {
+                let area = h.get(Role::Label, code).rect();
+                assert_eq!(area.h, (size * 1.5).round(), "{body}: {area:?}");
+                assert_eq!(h.get(Role::Label, html).rect().h, body as f32 * 1.5);
+                area
+            };
+            let area = check(&h);
+            let x = fonts.measure(Font::mono(size), "iiiiii");
+            h.click_at((area.x + x, area.y + 5.));
+            h.settle();
+            let field = h.get(Role::MultilineTextInput, "当前段落").rect();
+            let caret = h.output().ime_area.unwrap();
+            assert!((caret.x - field.x - x).abs() < 1., "{size}: {caret:?}");
+            for view in ["阅读视图", "分栏模式"] {
+                select_view(&mut h, view);
+                check(&h);
+            }
+            assert_eq!(h.app.tabs.current().document.source, raw);
+        }
     }
 
     #[test]
@@ -138,7 +198,7 @@ mod tests {
         let mut h = code_draft(&raw);
         let bounds = h.get(Role::Label, &code).rect();
         let fonts = FontSystem::new(&style::fonts()).unwrap();
-        let glyph = fonts.measure(Font::mono(16.), "i");
+        let glyph = fonts.measure(Font::mono(13.6), "i");
         let wrap = (bounds.w / glyph).floor() as usize;
         assert!(
             wrap + 5 < code.len() && code.len() <= 2 * wrap,

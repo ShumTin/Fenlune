@@ -7,6 +7,7 @@ use pulldown_cmark::{
 };
 
 pub(crate) mod hit;
+pub(crate) mod mixed;
 #[path = "pdf.rs"]
 pub(crate) mod pdf;
 mod update;
@@ -538,15 +539,26 @@ impl Block {
     }
 
     pub(crate) fn show(&self, ui: &mut Ui<'_>) {
-        self.layout(ui, |ui, heading, runs| {
-            show_prose(ui, heading, runs);
-            None
-        });
+        let draw = |ui: &mut Ui<'_>| {
+            self.layout(ui, |ui, heading, runs| {
+                show_prose(ui, heading, runs);
+                None
+            });
+        };
+        // 即时视图在整行进入布局前已调整字号，阅读与分栏预览在这里调整一次。
+        if self.is_code() {
+            let theme = ui.theme();
+            let size = self.live_size(theme.font_size / theme.text_scale);
+            ui.with_theme(theme.with_font_size(size), draw);
+        } else {
+            draw(ui);
+        }
     }
 
     pub(crate) fn live_size(&self, base: f32) -> f32 {
         match self.body {
             Body::Prose(Some(level), _) => heading_size(base, level),
+            Body::Code { .. } => crate::style::code_size(base),
             _ => base,
         }
     }
@@ -575,7 +587,12 @@ impl Block {
         self.live_body(ui, |ui, heading, runs| {
             let (_, area) = ui.stack().w_fill().children_with_response(|ui| {
                 let selected = |run: &Run| selection.and_then(|range| run.selected(source, range));
-                live_text(ui, heading, runs, selected);
+                let parts = live_fragments(ui, heading, runs, selected);
+                if parts.iter().any(|p| p.code) {
+                    mixed::Layout::live(ui, &parts).label(ui);
+                } else {
+                    draw_fragments(ui, &parts);
+                }
             });
             Some(area)
         })
@@ -584,7 +601,13 @@ impl Block {
     pub(crate) fn measure_live(&self, ui: &mut Ui<'_>) {
         self.live_body(ui, |ui, heading, runs| {
             ui.stack().w_fill().children(|ui| {
-                live_text(ui, heading, runs, |_| None).aria_value("");
+                let parts = live_fragments(ui, heading, runs, |_| None);
+                if parts.iter().any(|p| p.code) {
+                    let height = mixed::Layout::live(ui, &parts).height();
+                    ui.column().w_fill().h(height);
+                } else {
+                    draw_fragments(ui, &parts).aria_value("");
+                }
             });
             None
         });
@@ -719,13 +742,30 @@ fn show_prose(ui: &mut Ui<'_>, heading: Option<HeadingLevel>, runs: &[Run]) {
         }
         None => (base, (base * 1.9).round()),
     };
+    if runs.iter().any(|r| r.style == Style::Code) {
+        let parts: Vec<_> = runs
+            .iter()
+            .map(|run| Fragment {
+                text: &run.text,
+                code: run.style == Style::Code,
+                bold: run.bold || heading.is_some(),
+                italic: run.italic,
+                ..Default::default()
+            })
+            .collect();
+        ui.with_theme(theme.with_font_size(size), |ui| {
+            ui.column().w_fill().children(|ui| {
+                mixed::Layout::new(ui, &parts, height * theme.text_scale).label(ui);
+            });
+        });
+        return;
+    }
     ui.rich_text::<()>(|line| {
         for run in runs {
-            let mut span = match run.style {
-                Style::Code => line.code(&run.text),
-                Style::Plain => line.text(&run.text),
-                Style::Destination => line.text(&run.text).text_color(theme.accent),
-            };
+            let mut span = line.text(&run.text);
+            if run.style == Style::Destination {
+                span = span.text_color(theme.accent);
+            }
             if run.bold || heading.is_some() {
                 span = span.font_bold();
             }
@@ -747,15 +787,38 @@ pub(crate) struct Fragment<'a> {
     pub italic: bool,
     pub link: bool,
     pub syntax: bool,
+    pub code: bool,
     pub background: Option<Color>,
 }
 
-fn live_text<'u, 'a>(
-    ui: &'u mut Ui<'a>,
+impl<'a> Fragment<'a> {
+    pub fn highlight(self, range: Range<usize>, color: Color) -> impl Iterator<Item = Self> {
+        [
+            Self {
+                text: &self.text[..range.start],
+                ..self
+            },
+            Self {
+                text: &self.text[range.clone()],
+                background: Some(color),
+                ..self
+            },
+            Self {
+                text: &self.text[range.end..],
+                ..self
+            },
+        ]
+        .into_iter()
+        .filter(|p| !p.text.is_empty())
+    }
+}
+
+fn live_fragments<'a>(
+    ui: &Ui<'_>,
     heading: Option<HeadingLevel>,
-    runs: &[Run],
+    runs: &'a [Run],
     selected: impl Fn(&Run) -> Option<Range<usize>>,
-) -> Element<'u, 'a, RichText<()>> {
+) -> Vec<Fragment<'a>> {
     let theme = ui.theme();
     let mut parts = Vec::with_capacity(runs.len());
     for run in runs.iter().filter(|r| r.visible()) {
@@ -764,28 +827,16 @@ fn live_text<'u, 'a>(
             bold: run.bold || heading.is_some(),
             italic: run.italic,
             link: run.link,
-            background: (run.style == Style::Code).then_some(theme.muted),
+            code: run.style == Style::Code,
             ..Default::default()
         };
         let Some(range) = selected(run) else {
             parts.push(part);
             continue;
         };
-        for (text, background) in [
-            (&run.text[..range.start], part.background),
-            (&run.text[range.clone()], Some(theme.selection)),
-            (&run.text[range.end..], part.background),
-        ] {
-            if !text.is_empty() {
-                parts.push(Fragment {
-                    text,
-                    background,
-                    ..part
-                });
-            }
-        }
+        parts.extend(part.highlight(range, theme.selection));
     }
-    draw_fragments(ui, &parts)
+    parts
 }
 
 pub(crate) fn draw_fragments<'u, 'a>(
