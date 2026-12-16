@@ -1,6 +1,7 @@
 use cpui::{Align, Color, IconName, Painter, Path, Response, Shortcut, StrokeStyle, Theme, Ui};
 
 use crate::document::Document;
+use crate::reader::Reader;
 use crate::style::Palette;
 use crate::workflow::Command;
 
@@ -19,8 +20,8 @@ const HEADINGS: [(&str, &str); 6] = [
 const MARKS: [(IconName, &str, Mark); 5] = [
     (IconName::Bold, "加粗", Mark::Inline("**")),
     (IconName::Italic, "斜体", Mark::Inline("*")),
-    (IconName::Quote, "引用", Mark::Line("> ")),
-    (IconName::List, "无序列表", Mark::Line("- ")),
+    (IconName::Quote, "引用", Mark::Quote),
+    (IconName::List, "无序列表", Mark::Bullet),
     (IconName::Code, "行内代码", Mark::Inline("`")),
 ];
 
@@ -166,12 +167,13 @@ impl Editor {
         let Some(selection) = ui.text_selection(&field) else {
             return;
         };
-        let mut edit = mark.apply(source, selection.range());
-        if selection.caret < selection.anchor {
-            std::mem::swap(&mut edit.selection.start, &mut edit.selection.end);
+        let reader = self.reader.get_or_insert_with(|| Reader::parse(source));
+        if let Some(mut edit) = mark.apply(source, selection.range(), reader) {
+            if selection.caret < selection.anchor {
+                std::mem::swap(&mut edit.selection.start, &mut edit.selection.end);
+            }
+            self.apply_edit(ui, edit);
         }
-        ui.replace_text(&field, edit.target, &edit.text);
-        ui.select_text(&field, edit.selection);
         self.activate();
     }
 }

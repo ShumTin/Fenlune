@@ -24,7 +24,7 @@ pub(crate) struct Block {
     body: Body,
     depth: usize,
     marker: Option<String>,
-    quotes: usize,
+    pub(crate) quotes: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -475,6 +475,14 @@ fn prose<'a>(
 const QUOTE_PADDING: f32 = 6.;
 
 impl Block {
+    pub(crate) fn is_code(&self) -> bool {
+        matches!(self.body, Body::Code { .. })
+    }
+
+    pub(crate) fn ordered_item(&self) -> bool {
+        self.marker.is_some() && self.bullet.is_none()
+    }
+
     pub(crate) fn content_range(&self) -> Range<usize> {
         let start = self.bullet.map_or(self.range.start, |p| p.content);
         start..self.range.end

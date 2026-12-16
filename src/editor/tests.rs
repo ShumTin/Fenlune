@@ -5,6 +5,7 @@ use cpui_test::{Harness, Role};
 use tempfile::tempdir;
 
 use crate::app::Fenlune;
+use crate::reader::Reader;
 use crate::tests::select_view;
 
 use super::View;
@@ -77,12 +78,16 @@ fn multiline_actions_exclude_a_line_ending_exactly_at_its_start() {
     let start = "🌙".len();
     let end = original.find("其余").unwrap();
     let mut source = original.to_owned();
-    let action = Mark::Line("> ");
-    let edit = action.apply(&source, start..end);
+    let action = Mark::Quote;
+    let edit = action
+        .apply(&source, start..end, &Reader::parse(&source))
+        .unwrap();
     source.replace_range(edit.target, &edit.text);
     assert_eq!(source, "> 🌙第一行\n> 第二行\n其余");
     assert_eq!(&source[edit.selection.clone()], "第一行\n> 第二行\n");
-    let remove = action.apply(&source, edit.selection);
+    let remove = action
+        .apply(&source, edit.selection, &Reader::parse(&source))
+        .unwrap();
     source.replace_range(remove.target, &remove.text);
     assert_eq!(source, original);
     assert_eq!(remove.selection, start..end);

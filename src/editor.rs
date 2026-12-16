@@ -4,9 +4,11 @@ use cpui::{CursorIcon, Key, Response, Shortcut, Ui};
 
 use crate::reader::Reader;
 
+use self::format::Edit;
 use self::history::History;
 use self::live::Paragraph;
 
+mod commands;
 mod format;
 mod history;
 mod inline;
@@ -14,6 +16,8 @@ mod live;
 mod search;
 mod toolbar;
 
+#[cfg(test)]
+mod command_tests;
 #[cfg(test)]
 mod history_tests;
 #[cfg(test)]
@@ -110,6 +114,13 @@ impl Editor {
                 .map(|paragraph| paragraph.input)
                 .or(self.input.filter(Response::focused)),
             View::Read => None,
+        }
+    }
+
+    fn apply_edit(&mut self, ui: &mut Ui<'_>, edit: Edit) {
+        if let Some(input) = self.input {
+            ui.replace_text(&input, edit.target, &edit.text);
+            ui.select_text(&input, edit.selection);
         }
     }
 
@@ -220,6 +231,7 @@ impl Editor {
         if previous != self.view {
             self.activate();
         }
+        self.structure_key(ui, source);
         self.document_boundary(ui, source.len());
         let replayed = self.replay(ui, source);
         let jump = self.jump_to.take();
