@@ -738,7 +738,10 @@ impl<'a> Paragraph<'a> {
         }
         if let Some(cursor) = ui.text_selection(&local) {
             if local.changed() {
-                let edit = projection.edit(self.selection, &value, cursor.caret);
+                let mut edit = projection.edit(self.selection, &value, cursor.caret);
+                if !local.pasted() && !ui.input().text.is_empty() {
+                    edit.complete_fence(self.source, self.reader);
+                }
                 ui.replace_text(full, edit.target, &edit.text);
                 ui.select_text(full, edit.selection);
             } else if ui.input().pressed

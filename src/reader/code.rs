@@ -4,15 +4,23 @@ use cpui::accesskit::Role;
 use cpui::{Color, Font, Painter, Response, Sizing, Theme, Ui};
 use winc_syntax::{MAX_LINE_CHARS, TokenKind, detect, find, highlight_line};
 
+use self::Kind::{Operator, Punctuation, Token};
 #[cfg(test)]
 use super::Reader;
 use super::{Block, Body, hit};
 use crate::style::{CODE_SCALE, code_line_height, code_size};
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kind {
+    Token(TokenKind),
+    Operator,
+    Punctuation,
+}
+
 #[derive(Debug, PartialEq)]
 pub(super) struct Highlight {
     bytes: Range<usize>,
-    kind: TokenKind,
+    kind: Kind,
 }
 
 pub(super) fn language_name(info: &str) -> &str {
@@ -27,10 +35,15 @@ pub(super) fn highlight(name: &str, text: &str) -> Vec<Highlight> {
     if name.is_empty() {
         return Vec::new();
     }
-    let key = if name.eq_ignore_ascii_case("pwsh") {
-        "powershell"
-    } else {
-        name
+    let key = match name.to_ascii_lowercase().as_str() {
+        "pwsh" => "powershell",
+        "console" => "shell",
+        "golang" => "go",
+        "objc" => "objective-c",
+        "docker" => "dockerfile",
+        "make" => "makefile",
+        "terraform" => "hcl",
+        _ => name,
     };
     let language = find(key).unwrap_or_else(|| detect(&format!("x.{key}")));
     if language.id == "text" {
@@ -41,6 +54,21 @@ pub(super) fn highlight(name: &str, text: &str) -> Vec<Highlight> {
     let mut chars = Vec::new();
     let mut offsets = Vec::new();
     let mut tokens = Vec::new();
+    // Winc 不单列运算符。只在相应语言的未标记区间补色，避免把命令参数当成减号。
+    let symbols = matches!(
+        language.id,
+        "javascript"
+            | "typescript"
+            | "rust"
+            | "python"
+            | "go"
+            | "c"
+            | "cpp"
+            | "java"
+            | "kotlin"
+            | "swift"
+            | "csharp"
+    );
     let mut start = 0;
     for line in text.split('\n') {
         let base = start;
@@ -57,24 +85,70 @@ pub(super) fn highlight(name: &str, text: &str) -> Vec<Highlight> {
         }
         offsets.push(base + line.len());
         state = highlight_line(language, &chars, state, &mut tokens);
-        highlights.extend(tokens.iter().map(|t| Highlight {
-            bytes: offsets[t.start]..offsets[t.end],
-            kind: t.kind,
-        }));
+        let mut from = base;
+        for token in &tokens {
+            let bytes = offsets[token.start]..offsets[token.end];
+            if symbols && from < bytes.start {
+                mark_symbols(text, from..bytes.start, &mut highlights);
+            }
+            from = bytes.end;
+            // 字符串中的反斜杠转义沿用字符串颜色。标记语言中的实体仍保留独立配色。
+            let kind = match token.kind {
+                TokenKind::Escape if chars[token.start] == '\\' => TokenKind::String,
+                kind => kind,
+            };
+            highlights.push(Highlight {
+                bytes,
+                kind: Token(kind),
+            });
+        }
+        if symbols && from < base + line.len() {
+            mark_symbols(text, from..base + line.len(), &mut highlights);
+        }
     }
     highlights
 }
 
-fn ink(theme: &Theme, kind: TokenKind) -> Color {
+fn mark_symbols(text: &str, range: Range<usize>, marks: &mut Vec<Highlight>) {
+    for (offset, byte) in text[range.clone()].bytes().enumerate() {
+        let kind = if b"+-*/%=!<>&|^~?".contains(&byte) {
+            Operator
+        } else if b"()[]{},.;:".contains(&byte) {
+            Punctuation
+        } else {
+            continue;
+        };
+        let at = range.start + offset;
+        if let Some(last) = marks.last_mut()
+            && last.kind == kind
+            && last.bytes.end == at
+        {
+            last.bytes.end += 1;
+        } else {
+            marks.push(Highlight {
+                bytes: at..at + 1,
+                kind,
+            });
+        }
+    }
+}
+
+fn ink(theme: &Theme, kind: Kind) -> Color {
     let (light, dark) = match kind {
-        TokenKind::Keyword => (0xb32c70, 0xfa99cd),
-        TokenKind::String | TokenKind::Inserted => (0x187541, 0x66d88b),
-        TokenKind::Function | TokenKind::Link => (0x896008, 0xe0de71),
-        TokenKind::Number | TokenKind::Builtin | TokenKind::Type => (0x7044c2, 0xbd9bff),
-        TokenKind::Attribute | TokenKind::Property | TokenKind::Variable => (0x007779, 0x64d6d4),
-        TokenKind::Tag | TokenKind::Deleted => (0xbd3246, 0xff7880),
-        TokenKind::Escape | TokenKind::Decorator | TokenKind::Warning => (0xa2500a, 0xe9a153),
-        TokenKind::Comment | TokenKind::Separator => return theme.muted_foreground,
+        Token(TokenKind::Keyword) => (0xb32c70, 0xfa99cd),
+        Token(TokenKind::String | TokenKind::Inserted) => (0x187541, 0x66d88b),
+        Token(TokenKind::Function | TokenKind::Link) => (0x896008, 0xe0de71),
+        Token(TokenKind::Number | TokenKind::Builtin | TokenKind::Type) => (0x7044c2, 0xbd9bff),
+        Token(TokenKind::Attribute | TokenKind::Property | TokenKind::Variable) => {
+            (0x007779, 0x64d6d4)
+        }
+        Operator | Token(TokenKind::Tag | TokenKind::Deleted) => (0xbd3246, 0xff7880),
+        Token(TokenKind::Escape | TokenKind::Decorator | TokenKind::Warning) => {
+            (0xa2500a, 0xe9a153)
+        }
+        Punctuation | Token(TokenKind::Comment | TokenKind::Separator) => {
+            return theme.muted_foreground;
+        }
         _ => return theme.foreground,
     };
     Color::hex(if theme.is_dark() { dark } else { light })
@@ -92,14 +166,71 @@ fn highlights_follow_utf8_ranges_and_multiline_comments_through_quote_prefixes()
         .map(|c| (&source.text[c.bytes.clone()], c.kind))
         .collect::<Vec<_>>();
     assert!(
-        runs.contains(&("仍是注释 */", TokenKind::Comment)),
+        runs.contains(&("仍是注释 */", Token(TokenKind::Comment))),
         "{runs:?}"
     );
-    assert!(runs.contains(&("let", TokenKind::Keyword)), "{runs:?}");
     assert!(
-        runs.contains(&("\"中文🌙\"", TokenKind::String)),
+        runs.contains(&("let", Token(TokenKind::Keyword))),
         "{runs:?}"
     );
+    assert!(
+        runs.contains(&("\"中文🌙\"", Token(TokenKind::String))),
+        "{runs:?}"
+    );
+}
+
+#[test]
+fn language_rules_keep_windows_paths_intact_without_coloring_shell_flags() {
+    let code = r#"cargo run --release --locked -- "D:\笔记\月光 -- 草稿.md""#;
+    let path = code.find('"').unwrap();
+    for lang in [
+        "javascript",
+        "JS",
+        "ts",
+        "powershell",
+        "pwsh",
+        "ps1",
+        "bash",
+        "console",
+    ] {
+        let marks = highlight(lang, code);
+        let operators: Vec<_> = marks
+            .iter()
+            .filter(|m| m.kind == Operator)
+            .map(|m| &code[m.bytes.clone()])
+            .collect();
+        if matches!(lang, "javascript" | "JS" | "ts") {
+            assert_eq!(operators, ["--"; 3], "{lang}");
+        } else {
+            assert!(operators.is_empty(), "{lang}");
+        }
+        for (i, _) in code[path..].char_indices() {
+            let mark = marks
+                .iter()
+                .find(|m| m.bytes.contains(&(path + i)))
+                .unwrap();
+            assert_eq!(mark.kind, Token(TokenKind::String), "{lang} {i}");
+        }
+    }
+}
+
+#[test]
+fn javascript_operators_do_not_leak_into_strings_or_comments() {
+    let code = r#"const msg = "a + b"; // x -- y"#;
+    let marks = highlight("js", code);
+    assert_eq!(marks, highlight("JavaScript", code));
+    let ops: Vec<_> = marks
+        .iter()
+        .filter(|m| m.kind == Operator)
+        .map(|m| &code[m.bytes.clone()])
+        .collect();
+    assert_eq!(ops, ["="]);
+    assert!(
+        marks
+            .iter()
+            .any(|m| m.kind == Token(TokenKind::Keyword) && &code[m.bytes.clone()] == "const")
+    );
+    assert!(!highlight("py", code).iter().any(|m| m.bytes.contains(&0)));
 }
 
 #[test]
@@ -114,7 +245,7 @@ fn unknown_languages_and_long_lines_keep_their_text_without_guessing() {
     assert!(
         tokens
             .iter()
-            .any(|t| t.kind == TokenKind::Number && &input[t.bytes.clone()] == "123")
+            .any(|t| t.kind == Token(TokenKind::Number) && &input[t.bytes.clone()] == "123")
     );
 }
 
@@ -205,8 +336,8 @@ fn paint(
                 }
                 let (end, kind) = match marks.peek() {
                     Some(mark) if mark.bytes.start <= from => (mark.bytes.end, mark.kind),
-                    Some(mark) => (mark.bytes.start, TokenKind::Text),
-                    None => (piece.bytes.end, TokenKind::Text),
+                    Some(mark) => (mark.bytes.start, Token(TokenKind::Text)),
+                    None => (piece.bytes.end, Token(TokenKind::Text)),
                 };
                 let to = end.min(piece.bytes.end);
                 let run = &text[from..to];

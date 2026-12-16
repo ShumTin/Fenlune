@@ -237,6 +237,134 @@ fn empty_nested_item_leaves_one_level_without_erasing_the_parent() {
 }
 
 #[test]
+fn typing_three_backticks_opens_two_lines_and_enter_stays_inside() {
+    let mut h = draft("");
+    h.type_text("`");
+    h.type_text("`");
+    assert_eq!(h.app.tabs.current().document.source, "``");
+    h.type_text("`");
+    h.settle();
+    let paired = "```\n```";
+    assert_eq!(h.app.tabs.current().document.source, paired);
+    let field = h.get(Role::MultilineTextInput, "当前段落");
+    assert_eq!(field.node.value(), Some(paired));
+    let area = field.rect();
+    let first = h.output().ime_area.unwrap();
+    assert!(first.x > area.x && first.y < area.y + area.h / 2.);
+    h.type_text("powershell");
+    assert_eq!(h.app.tabs.current().document.source, "```powershell\n```");
+    h.key(Key::Enter);
+    h.settle();
+    assert_eq!(
+        h.get(Role::MultilineTextInput, "当前段落").node.value(),
+        Some("```powershell\n\n```")
+    );
+    let body = h.output().ime_area.unwrap();
+    assert!(body.y > first.y && (body.x - area.x).abs() < 1.);
+    h.type_text("cargo run");
+    let raw = "```powershell\ncargo run\n```";
+    assert_eq!(h.app.tabs.current().document.source, raw);
+    select_view(&mut h, "阅读视图");
+    h.get(Role::Label, "cargo run");
+    h.get(Role::Label, "powershell");
+    assert_eq!(h.app.tabs.current().document.source, raw);
+}
+
+#[test]
+fn paired_fences_preserve_the_following_paragraph_and_undo_as_one_edit() {
+    let raw = "前文\n\n\n后文";
+    let mut h = draft(raw);
+    let at = "前文\n\n".len();
+    h.app.tabs.current_mut().editor.jump(at);
+    h.settle();
+    h.type_text("```");
+    let paired = "前文\n\n```\n```\n后文";
+    assert_eq!(h.app.tabs.current().document.source, paired);
+    h.key(Key::Undo);
+    assert_eq!(h.app.tabs.current().document.source, raw);
+    h.key(Key::Redo);
+    assert_eq!(h.app.tabs.current().document.source, paired);
+    h.key(Key::Enter);
+    h.type_text("第一行");
+    h.key(Key::Enter);
+    h.type_text("第二行");
+    assert_eq!(
+        h.app.tabs.current().document.source,
+        "前文\n\n```\n第一行\n第二行\n```\n后文"
+    );
+    h.get(Role::Label, "后文");
+}
+
+#[test]
+fn unclosed_fences_keep_the_first_newline_in_the_active_code_block() {
+    for opening in ["```rust", "~~~md"] {
+        let mut h = draft("");
+        h.ctx.input.text.push_str(opening);
+        h.shortcut(Shortcut::command('v'));
+        h.key(Key::Enter);
+        h.settle();
+        let text = format!("{opening}\n");
+        assert_eq!(
+            h.get(Role::MultilineTextInput, "当前段落").node.value(),
+            Some(text.as_str())
+        );
+        h.type_text("第一行");
+        assert_eq!(
+            h.app.tabs.current().document.source,
+            format!("{text}第一行")
+        );
+    }
+}
+
+#[test]
+fn longer_fences_stay_matched_without_absorbing_the_text_below() {
+    let mut h = draft("  ");
+    for _ in 0..4 {
+        h.type_text("`");
+    }
+    assert_eq!(h.app.tabs.current().document.source, "  ````\n  ````");
+    h.type_text("md");
+    h.key(Key::Enter);
+    h.type_text("```");
+    assert_eq!(
+        h.app.tabs.current().document.source,
+        "  ````md\n  ```\n  ````"
+    );
+    h.shortcut(Shortcut::command(Key::End));
+    h.key(Key::Enter);
+    h.type_text("后文");
+    h.settle();
+    assert_eq!(
+        h.get(Role::MultilineTextInput, "当前段落").node.value(),
+        Some("  后文")
+    );
+}
+
+#[test]
+fn literal_backticks_in_paste_prose_and_existing_code_are_left_alone() {
+    let mut h = draft("");
+    h.ctx.input.text.push_str("```");
+    h.shortcut(Shortcut::command('v'));
+    assert_eq!(h.app.tabs.current().document.source, "```");
+    for prefix in ["文字 ", "    ", "~~~md\n示例\n", "```md\n示例\n"] {
+        let mut h = draft(prefix);
+        for _ in 0..3 {
+            h.type_text("`");
+        }
+        assert_eq!(h.app.tabs.current().document.source, format!("{prefix}```"));
+    }
+    let mut h = draft("```rust\n示例\n");
+    h.type_text("```");
+    assert_eq!(h.app.tabs.current().document.source, "```rust\n示例\n```");
+    for view in ["源码视图", "分栏模式"] {
+        let mut h = draft("");
+        select_view(&mut h, view);
+        h.type_text("```");
+        assert_eq!(h.app.tabs.current().document.source, "```");
+    }
+}
+
+#[test]
 fn fenced_code_rejects_formatting_and_continues_only_indentation() {
     let raw = "```md\n  - 示例\n```";
     let mut h = draft(raw);

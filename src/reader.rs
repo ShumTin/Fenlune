@@ -225,6 +225,15 @@ impl Reader {
         let mut quotes = 0;
         let mut previous_end = 0;
         while let Some((event, mut range)) = events.next() {
+            // 已闭合的围栏范围止于结束标记。未闭合时，文末的换行仍是代码的一部分。
+            let open_fence = range.end == source.len()
+                && source.ends_with('\n')
+                && quotes == 0
+                && lists.is_empty()
+                && matches!(
+                    &event,
+                    Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(_)))
+                );
             let mut inline = Vec::new();
             let body = match event {
                 Event::Start(Tag::List(first)) => {
@@ -273,7 +282,10 @@ impl Reader {
                 Event::Rule => Body::Rule,
                 first => prose(source, first, &mut range, &mut events, &mut inline)?,
             };
-            let range = source_lines(source, range)?;
+            let mut range = source_lines(source, range)?;
+            if open_fence {
+                range.end = source.len();
+            }
             if range.start < previous_end {
                 return None;
             }

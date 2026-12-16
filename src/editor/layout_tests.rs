@@ -93,6 +93,43 @@ fn code_label_and_highlight_keep_the_command_in_place_when_editing() {
 }
 
 #[test]
+fn changing_only_the_fence_language_recolors_the_live_code_and_undo_restores_it() {
+    let setup = Setup::new()
+        .size(850, 460)
+        .scale(1.)
+        .theme(style::light())
+        .fonts(style::fonts());
+    let mut h = Harness::with(setup, Fenlune::default());
+    let raw = "```text\nconst total = 42;\n```";
+    h.type_text(raw);
+    h.app.tabs.current_mut().editor.reveal(3..7);
+    h.settle();
+    let colored = |h: &mut Harness<Fenlune>| {
+        let area = h.get(Role::MultilineTextInput, "当前段落").rect();
+        let frame = h.snapshot();
+        let top = (area.y + area.h / 3.) as usize;
+        (top..top + (area.h / 3.) as usize).any(|y| {
+            (area.x as usize..area.right() as usize).any(|x| {
+                let [b, g, r, _] = frame.pixels[y * frame.width as usize + x].to_le_bytes();
+                r.max(g).max(b) - r.min(g).min(b) > 20
+            })
+        })
+    };
+    assert!(!colored(&mut h));
+    h.type_text("javascript");
+    h.settle();
+    assert!(colored(&mut h));
+    assert_eq!(
+        h.app.tabs.current().document.source,
+        raw.replace("text", "javascript")
+    );
+    h.key(Key::Undo);
+    h.settle();
+    assert!(!colored(&mut h));
+    assert_eq!(h.app.tabs.current().document.source, raw);
+}
+
+#[test]
 fn inline_code_keeps_monospace_widths_in_preview_selection_and_composition() {
     let fonts = FontSystem::new(&style::fonts()).unwrap();
     let setup = Setup::new()

@@ -7,6 +7,44 @@ use crate::reader::{Block, Reader};
 use super::Editor;
 use super::format::Edit;
 
+impl Edit {
+    // 输入第三个反引号时一次写入两行。沿用原插入点，语言名仍写在首行。
+    pub(super) fn complete_fence(&mut self, source: &str, reader: &Reader) {
+        if !self.target.is_empty() || !self.text.starts_with('`') || self.text.contains('\n') {
+            return;
+        }
+        let at = self.target.start;
+        if !matches!(source.as_bytes().get(at), None | Some(b'\n')) {
+            return;
+        }
+        let start = source[..at].rfind('\n').map_or(0, |i| i + 1);
+        let line = &source[start..at];
+        let ticks = line.trim_start_matches(' ');
+        let indent = &line[..line.len() - ticks.len()];
+        let info = self.text.trim_start_matches('`');
+        let width = ticks.len() + self.text.len() - info.len();
+        if width < 3 || indent.len() > 3 || !ticks.bytes().all(|b| b == b'`') || info.contains('`')
+        {
+            return;
+        }
+        if let Some(block) = Line::new(line, start, reader).block
+            && !block.editable()
+        {
+            // 继续敲第四个反引号时，只同步紧邻且完全匹配的空围栏。
+            if !block.is_code()
+                || block.range.start != start
+                || source.get(at + 1..block.range.end) != Some(line)
+            {
+                return;
+            }
+            self.target.end = block.range.end;
+        }
+        self.text.push('\n');
+        self.text.push_str(indent);
+        self.text.extend(std::iter::repeat_n('`', width));
+    }
+}
+
 // 同一块可能含多行，行内位置相对当前行，提交时再换算为全文位置。
 pub(super) struct Line<'a> {
     pub text: &'a str,
