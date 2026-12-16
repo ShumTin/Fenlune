@@ -55,7 +55,7 @@ impl<'a> Line<'a> {
         Some(start..self.text.len() - rest.len())
     }
 
-    fn newline(&self, caret: usize) -> Option<Edit> {
+    fn newline(&self, source: &str, reader: &Reader, caret: usize) -> Option<Edit> {
         let line = self.text;
         let mut text = String::from("\n");
         if self.is_code() {
@@ -66,7 +66,8 @@ impl<'a> Line<'a> {
                 return None;
             }
             if line[item.end..].trim().is_empty() {
-                return Some(self.outdent(caret).unwrap_or_else(|| self.exit(item.start)));
+                return shift_items(source, reader, caret..caret, ListLevel::outdent)
+                    .or_else(|| Some(self.exit(item.start)));
             }
             let prefix = &line[item.clone()];
             if let Some(i) = prefix.find(['.', ')']) {
@@ -108,35 +109,127 @@ impl<'a> Line<'a> {
         }
     }
 
-    fn indent(&self, caret: usize) -> Option<Edit> {
-        let item = self.item()?;
-        let marker = self.start + item.start;
-        let width = item.len().max(2);
-        Some(Edit {
-            target: marker..marker,
-            text: " ".repeat(width),
-            selection: caret + width..caret + width,
-        })
-    }
-
-    fn outdent(&self, caret: usize) -> Option<Edit> {
-        let item = self.item()?;
+    fn level(&self, source: &'a str) -> Option<ListLevel<'a>> {
+        let item = self.item().filter(|_| !self.is_code())?;
         let prefix = &self.text[..item.start];
         // 引用符后的首个空格属于引用，不计入列表缩进。
         let indent = prefix
             .rsplit_once('>')
-            .map_or(prefix, |(_, s)| s.strip_prefix(' ').unwrap_or(s));
-        let width = indent.len().min(item.len().max(2));
-        if width == 0 || !indent.trim_matches([' ', '\t']).is_empty() {
+            .map_or(prefix, |(_, s)| s.strip_prefix([' ', '\t']).unwrap_or(s));
+        if !indent.trim_matches([' ', '\t']).is_empty() {
             return None;
         }
-        let marker = self.start + item.start;
-        let after = caret.saturating_sub(width).max(marker - width);
-        Some(Edit {
-            target: marker - width..marker,
-            text: String::new(),
-            selection: after..after,
+        Some(ListLevel {
+            above: &source[..self.start],
+            quote: &prefix[..prefix.len() - indent.len()],
+            indent: indent.len(),
+            width: item.len().max(2),
         })
+    }
+}
+
+struct ListLevel<'a> {
+    above: &'a str,
+    quote: &'a str,
+    indent: usize,
+    width: usize,
+}
+
+impl ListLevel<'_> {
+    fn previous<'a>(&'a self, reader: &'a Reader) -> impl Iterator<Item = ListLevel<'a>> {
+        let index = reader.block_at(self.above.len());
+        reader.blocks[..index].iter().rev().map_while(|block| {
+            let start = block.range.start;
+            let raw = self.above[start..].split('\n').next()?;
+            let level = Line::new(raw, start, reader).level(self.above)?;
+            (level.quote == self.quote).then_some(level)
+        })
+    }
+
+    fn indent(&self, reader: &Reader) -> isize {
+        // 缩进到前一同级项的正文起点。无上级时避免四空格变成代码。
+        match self.previous(reader).find(|p| p.indent <= self.indent) {
+            Some(sibling) if sibling.indent == self.indent => sibling.width as isize,
+            _ => self.width.min(3usize.saturating_sub(self.indent)) as isize,
+        }
+    }
+
+    fn outdent(&self, reader: &Reader) -> isize {
+        if self.indent == 0 {
+            return 0;
+        }
+        // 子项和父项的标记可能不同，退回上一层的实际缩进。
+        let parent = self
+            .previous(reader)
+            .find(|p| p.indent < self.indent)
+            .map_or(0, |p| p.indent);
+        parent as isize - self.indent as isize
+    }
+}
+
+// 同一组列表的子项跟随所选上级等量移动，整个选区只产生一次修改。
+fn shift_items<'a>(
+    source: &'a str,
+    reader: &'a Reader,
+    selection: Range<usize>,
+    step: impl Fn(&ListLevel<'a>, &Reader) -> isize,
+) -> Option<Edit> {
+    let low = selection.start.min(selection.end);
+    let high = selection.start.max(selection.end);
+    let first = source[..low].rfind('\n').map_or(0, |i| i + 1);
+    let mut edit = Edit {
+        target: first..first,
+        text: String::new(),
+        selection: selection.clone(),
+    };
+    let mut start = first;
+    let mut group: Option<ListLevel> = None;
+    let mut delta = 0;
+    for raw in source[first..].split('\n') {
+        if start >= high && start != first {
+            break;
+        }
+        let line = Line::new(raw, start, reader);
+        start += raw.len() + 1;
+        let Some(level) = line.level(source) else {
+            group = None;
+            continue;
+        };
+        let marker = line.start + level.quote.len() + level.indent;
+        if group
+            .as_ref()
+            .is_none_or(|root| root.quote != level.quote || root.indent > level.indent)
+        {
+            delta = step(&level, reader);
+            group = Some(level);
+        }
+        if delta != 0 {
+            append_indent(&mut edit, source, &selection, marker, delta);
+        }
+    }
+    (!edit.target.is_empty() || !edit.text.is_empty()).then_some(edit)
+}
+
+fn append_indent(
+    edit: &mut Edit,
+    source: &str,
+    selection: &Range<usize>,
+    marker: usize,
+    delta: isize,
+) {
+    let at = marker.saturating_add_signed(delta.min(0));
+    edit.text.push_str(&source[edit.target.end..at]);
+    edit.text
+        .extend(std::iter::repeat_n(' ', delta.max(0) as usize));
+    edit.target.end = marker;
+    // 整行选择包含新增缩进，行内的两个端点保持原方向并跟随文字。
+    for (offset, mapped) in [
+        (selection.start, &mut edit.selection.start),
+        (selection.end, &mut edit.selection.end),
+    ] {
+        if offset > at || offset == at && offset == selection.start.max(selection.end) {
+            *mapped = edit.target.start + edit.text.len() + offset.saturating_sub(marker);
+        }
     }
 }
 
@@ -160,16 +253,14 @@ impl Editor {
         let Some(reader) = &self.reader else { return };
         let selected = self.selection(ui);
         let caret = selected.end;
-        if selected.start != caret {
-            return;
-        }
-        let start = source[..caret].rfind('\n').map_or(0, |p| p + 1);
-        let raw = source[start..].split('\n').next().unwrap_or_default();
-        let line = Line::new(raw, start, reader);
         let edit = match key {
-            Key::Enter if !input.shift => line.newline(caret),
-            Key::Tab if input.shift => line.outdent(caret),
-            Key::Tab => line.indent(caret),
+            Key::Enter if !input.shift && selected.start == caret => {
+                let start = source[..caret].rfind('\n').map_or(0, |p| p + 1);
+                let raw = source[start..].split('\n').next().unwrap_or_default();
+                Line::new(raw, start, reader).newline(source, reader, caret)
+            }
+            Key::Tab if input.shift => shift_items(source, reader, selected, ListLevel::outdent),
+            Key::Tab => shift_items(source, reader, selected, ListLevel::indent),
             _ => None,
         };
         if let Some(edit) = edit {

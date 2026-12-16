@@ -92,6 +92,142 @@ fn tab_nests_and_shift_tab_restores_a_list_item_without_losing_focus() {
 }
 
 #[test]
+fn tab_moves_selected_items_once_and_preserves_both_selection_directions() {
+    let raw = "- 甲\n- 乙\n- 丙\n- 丁";
+    let nested = "- 甲\n  - 乙\n  - 丙\n- 丁";
+    let start = raw.find('乙').unwrap();
+    let end = raw.find('丙').unwrap() + '丙'.len_utf8();
+    for selection in [start..end, end..start] {
+        let mut h = draft(raw);
+        h.app.tabs.current_mut().editor.reveal(selection.clone());
+        h.settle();
+        h.key(Key::Tab);
+        assert_eq!(h.app.tabs.current().document.source, nested);
+        assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("乙\n  - 丙"));
+        h.key(Key::Undo);
+        assert_eq!(h.app.tabs.current().document.source, raw);
+        assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("乙\n- 丙"));
+        h.key(Key::Redo);
+        assert_eq!(h.app.tabs.current().document.source, nested);
+        h.shortcut(Shortcut::new(Key::Tab).shift());
+        assert_eq!(h.app.tabs.current().document.source, raw);
+        h.shortcut(Shortcut::new(Key::Right).shift());
+        let expected = if selection.start < selection.end {
+            "乙\n- 丙\n"
+        } else {
+            "\n- 丙"
+        };
+        assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some(expected));
+        assert_eq!(h.app.tabs.current().editor.view, View::Live);
+    }
+}
+
+#[test]
+fn list_indentation_excludes_the_line_at_the_selection_end() {
+    let raw = "1) 甲\n2) 乙\n3) 丙\n4) 丁";
+    let mut h = draft(raw);
+    h.app
+        .tabs
+        .current_mut()
+        .editor
+        .reveal(raw.find("2)").unwrap()..raw.find("4)").unwrap());
+    h.settle();
+    h.key(Key::Tab);
+    assert_eq!(
+        h.app.tabs.current().document.source,
+        "1) 甲\n   2) 乙\n   3) 丙\n4) 丁"
+    );
+    assert_eq!(
+        h.key(Key::Copy).clipboard.as_deref(),
+        Some("   2) 乙\n   3) 丙\n")
+    );
+    h.shortcut(Shortcut::new(Key::Tab).shift());
+    assert_eq!(h.app.tabs.current().document.source, raw);
+}
+
+#[test]
+fn tab_in_mixed_selection_preserves_non_list_text_and_quote_prefixes() {
+    let raw = "正文\n\n+ 首\n*\t次\n\n> - 引用\n> - 后文\n\n```md\n- 代码\n```\n";
+    let nested = "正文\n\n  + 首\n  *\t次\n\n>   - 引用\n>   - 后文\n\n```md\n- 代码\n```\n";
+    let mut h = draft(raw);
+    h.key(Key::SelectAll);
+    h.key(Key::Tab);
+    assert_eq!(h.app.tabs.current().document.source, nested);
+    assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some(nested));
+    h.shortcut(Shortcut::new(Key::Tab).shift());
+    assert_eq!(h.app.tabs.current().document.source, raw);
+    assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some(raw));
+}
+
+#[test]
+fn shift_tab_dedents_to_the_parent_even_when_markers_have_different_widths() {
+    for (raw, plain) in [
+        ("1. 甲\n   + 乙", "1. 甲\n+ 乙"),
+        ("- 甲\n  * 乙\n    1. 丙", "- 甲\n  * 乙\n  1. 丙"),
+    ] {
+        let mut h = draft(raw);
+        h.shortcut(Shortcut::new(Key::Tab).shift());
+        assert_eq!(h.app.tabs.current().document.source, plain);
+        h.type_text("末");
+        assert_eq!(h.app.tabs.current().document.source, format!("{plain}末"));
+    }
+}
+
+#[test]
+fn tab_keeps_the_selected_subtree_together_without_turning_lists_into_code() {
+    let raw = "- 甲\n- 乙\n  1. 子\n- 丙";
+    let mut h = draft(raw);
+    h.app
+        .tabs
+        .current_mut()
+        .editor
+        .reveal(raw.find('乙').unwrap()..raw.len());
+    h.settle();
+    h.key(Key::Tab);
+    assert_eq!(
+        h.app.tabs.current().document.source,
+        "- 甲\n  - 乙\n    1. 子\n  - 丙"
+    );
+    h.shortcut(Shortcut::new(Key::Tab).shift());
+    assert_eq!(h.app.tabs.current().document.source, raw);
+
+    let mut h = draft("10. 甲");
+    h.key(Key::Tab);
+    h.key(Key::Enter);
+    assert!(h.app.tabs.current().document.source.ends_with("11. "));
+}
+
+#[test]
+fn tab_follows_the_width_of_the_previous_sibling() {
+    for (raw, nested) in [
+        ("9) 甲\n10) 乙", "9) 甲\n   10) 乙"),
+        ("1. 甲\n+ 乙", "1. 甲\n   + 乙"),
+        ("- 甲\n1. 乙", "- 甲\n  1. 乙"),
+    ] {
+        let mut h = draft(raw);
+        h.key(Key::Tab);
+        assert_eq!(h.app.tabs.current().document.source, nested);
+        h.shortcut(Shortcut::new(Key::Tab).shift());
+        assert_eq!(h.app.tabs.current().document.source, raw);
+    }
+}
+
+#[test]
+fn shift_tab_never_treats_a_parent_marker_as_indentation() {
+    for raw in [
+        "- - 子",
+        "> + - 子",
+        "1. * 子",
+        "- 甲\n\n```md\n  - 代码\n```",
+    ] {
+        let mut h = draft(raw);
+        h.key(Key::SelectAll);
+        h.shortcut(Shortcut::new(Key::Tab).shift());
+        assert_eq!(h.app.tabs.current().document.source, raw);
+    }
+}
+
+#[test]
 fn empty_nested_item_leaves_one_level_without_erasing_the_parent() {
     let mut h = draft("- 甲\n  - 乙\n  - ");
     h.key(Key::Enter);
