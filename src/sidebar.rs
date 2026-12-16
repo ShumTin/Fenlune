@@ -336,7 +336,7 @@ impl Item<'_> {
             .my(1)
             .h(32)
             .rounded(6)
-            .when(self.selected, |row| row.bg(colors.select).font_semibold())
+            .when(self.selected, |row| row.bg(colors.select))
             .when(!self.selected, |row| row.hover(|s| s.bg(colors.mist)))
             .pl(self.indent)
             .items_center()
@@ -372,10 +372,9 @@ impl Item<'_> {
         let mut selected = self.selected;
         let item = ui.sidebar_item(&mut selected, true, self.label);
         let item = match self.kind {
-            Some(EntryKind::File) => item.icon(IconName::FileText),
             Some(EntryKind::Expanded) => item.icon(IconName::FolderOpen),
             Some(EntryKind::Collapsed) => item.icon(IconName::Folder),
-            None => item,
+            Some(EntryKind::File) | None => item,
         };
         let item = if self.dirty {
             item.badge(" ").aria_description("未保存")

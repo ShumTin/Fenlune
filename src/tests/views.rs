@@ -1,6 +1,7 @@
 use std::fs;
 use std::time::Duration;
 
+use cpui::accesskit::Toggled;
 use cpui::{Key, Shortcut};
 use cpui_test::{Harness, Role, Setup};
 use tempfile::tempdir;
@@ -69,23 +70,74 @@ fn view_tooltip_explains_the_current_view_and_the_actual_click_target() {
 }
 
 #[test]
+fn view_checks_follow_switches_and_clear_in_live_mode() {
+    let mut h = Harness::new(Fenlune::default());
+    for (current, target) in [
+        (None, "阅读视图"),
+        (Some("阅读视图"), "源码视图"),
+        (Some("源码视图"), "分栏模式"),
+        (Some("分栏模式"), "分栏模式"),
+    ] {
+        h.click(Role::Button, "更多操作");
+        h.settle();
+        let items = h.all(Role::MenuItemCheckBox);
+        assert_eq!(items.len(), 3);
+        for item in &items {
+            assert_eq!(
+                item.node.toggled(),
+                Some(Toggled::from(item.name() == current))
+            );
+        }
+        h.click(Role::MenuItemCheckBox, target);
+        h.settle();
+        assert!(h.all(Role::MenuItemCheckBox).is_empty());
+    }
+    assert_eq!(h.app.tabs.current().editor.view, View::Live);
+    h.click(Role::Button, "更多操作");
+    h.settle();
+    assert!(
+        h.all(Role::MenuItemCheckBox)
+            .iter()
+            .all(|item| item.node.toggled() == Some(Toggled::False))
+    );
+}
+
+#[test]
+fn view_menu_keys_choose_the_view_without_editing_the_document() {
+    let mut h = Harness::new(Fenlune::default());
+    h.type_text("第一行\n第二行");
+    for expected in [View::Source, View::Live] {
+        h.click(Role::Button, "更多操作");
+        h.settle();
+        h.key(Key::Down);
+        h.key(Key::Down);
+        h.key(Key::Enter);
+        h.settle();
+        assert_eq!(h.app.tabs.current().editor.view, expected);
+        assert!(h.all(Role::MenuItemCheckBox).is_empty());
+        assert_eq!(h.app.tabs.current().document.source, "第一行\n第二行");
+    }
+}
+
+#[test]
 fn document_menu_fits_the_smallest_window_and_toggles_each_view() {
     let mut h = Harness::new(Fenlune::default());
     h.resize(440, 300);
     h.settle();
     h.click(Role::Button, "更多操作");
     h.settle();
+    assert!(h.find(Role::MenuItem, "即时模式").is_none());
     let mut bottom = 0.;
-    for name in [
-        "阅读视图",
-        "源码视图",
-        "分栏模式",
-        "导出为 PDF",
-        "查找",
-        "替换",
-        REVEAL,
+    for (role, name) in [
+        (Role::MenuItemCheckBox, "阅读视图"),
+        (Role::MenuItemCheckBox, "源码视图"),
+        (Role::MenuItemCheckBox, "分栏模式"),
+        (Role::MenuItem, "导出为 PDF"),
+        (Role::MenuItem, "查找"),
+        (Role::MenuItem, "替换"),
+        (Role::MenuItem, REVEAL),
     ] {
-        let item = h.get(Role::MenuItem, name);
+        let item = h.get(role, name);
         assert_eq!(item.node.is_disabled(), name == REVEAL, "{name}");
         let rect = item.rect();
         assert!(rect.x >= 0. && rect.right() <= 440., "{name} {rect:?}");
@@ -101,7 +153,7 @@ fn document_menu_fits_the_smallest_window_and_toggles_each_view() {
     ] {
         select_view(&mut h, name);
         assert_eq!(h.app.tabs.current().editor.view, view);
-        assert!(h.find(Role::MenuItem, name).is_none());
+        assert!(h.find(Role::MenuItemCheckBox, name).is_none());
         select_view(&mut h, name);
         assert_eq!(h.app.tabs.current().editor.view, View::Live);
     }

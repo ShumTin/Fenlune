@@ -1,12 +1,13 @@
 use std::fs;
 use std::path::Path;
 
-use cpui::{App, Key, Shortcut, Window};
-use cpui_test::{Harness, Role};
+use cpui::{App, Key, Shortcut, TextScale, Window};
+use cpui_test::{Harness, Role, Setup};
 use tempfile::tempdir;
 
 use crate::app::Fenlune;
 use crate::editor::View;
+use crate::style;
 use crate::workflow::Flow;
 
 use super::{choose_path, select_view};
@@ -532,6 +533,39 @@ fn conflict_copy_during_bulk_save_stops_before_the_next_write() {
     assert_eq!(fs::read_to_string(second).unwrap(), "乙");
     assert_eq!(h.app.tabs.current().document.source, "改乙");
     assert!(h.app.tabs.current().document.dirty());
+}
+
+#[test]
+fn file_shortcuts_leave_room_inside_the_hovered_row() {
+    for scale in [1., 1.25, 1.5] {
+        let setup = Setup::new().size(440, 540).scale(1.).theme(style::light());
+        let mut h = Harness::with(setup, Fenlune::default());
+        h.ctx.set_text_scale(TextScale::Fixed(scale));
+        h.click(Role::Button, "文件");
+        h.settle();
+        for label in ["打开文件夹…", "另存为…"] {
+            h.hover(Role::MenuItem, label);
+            h.settle();
+            let row = h.get(Role::MenuItem, label).rect();
+            let frame = h.snapshot();
+            let width = frame.width as usize;
+            let right = row.right() as usize;
+            assert!(right < width && row.bottom() <= frame.height as f32);
+            // 快捷键应可见，最后一个字母和悬停底色右边缘之间仍有留白。
+            let end = (right - 32..right)
+                .rev()
+                .find(|x| {
+                    (row.y as usize..row.bottom() as usize)
+                        .any(|y| frame.pixels[y * width + x] & 255 < 195)
+                })
+                .unwrap();
+            assert!(
+                right - end >= 6,
+                "{label} × {scale}，右边距为 {}",
+                right - end
+            );
+        }
+    }
 }
 
 #[test]

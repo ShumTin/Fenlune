@@ -169,11 +169,10 @@ pub(crate) fn file_menu(ui: &mut Ui<'_>) -> Option<Command> {
         .tooltip("文件")
         .response();
     let mut command = None;
-    ui.popover(&trigger).w(234).children(|ui| {
+    ui.dropdown_menu(&trigger).children(|ui| {
         for (action, label, icon, shortcut) in commands() {
             if ui.menu_item(label).icon(icon).shortcut(shortcut).clicked() {
                 command = Some(action);
-                ui.close_popover();
             }
         }
     });

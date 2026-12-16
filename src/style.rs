@@ -5,6 +5,7 @@ use cpui::{Font, FontSystem};
 use cpui_test::{Harness, Setup};
 
 pub(crate) const CODE_SCALE: f32 = 0.85;
+pub(crate) const SMALL_TEXT: f32 = 11.;
 
 pub(crate) fn code_size(size: f32) -> f32 {
     size * CODE_SCALE
@@ -85,7 +86,8 @@ impl Palette {
             border_strong: self.edge,
             secondary: self.mist,
             secondary_foreground: self.ink,
-            ..base.with_accent(self.accent).with_font_size(13)
+            font_size_sm: SMALL_TEXT,
+            ..base.with_accent(self.accent).with_font_size(12)
         }
     }
 }

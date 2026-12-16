@@ -293,9 +293,9 @@ impl TabInfo<'_> {
     fn caption(&self, ui: &mut Ui<'_>, active: u64) {
         let palette = Palette::get(ui);
         ui.row().w_fill().items_center().gap(6).children(|ui| {
-            ui.text(self.name).truncate().when(self.id == active, |t| {
-                t.font_semibold().text_color(palette.accent)
-            });
+            ui.text(self.name)
+                .truncate()
+                .when(self.id == active, |t| t.text_color(palette.accent));
             if self.dirty {
                 ui.column().size(6, 6).rounded_full().bg(palette.dirty);
             }
@@ -338,7 +338,7 @@ impl TabInfo<'_> {
     fn close(&self, ui: &mut Ui<'_>) -> Response {
         let theme = Theme {
             control_height_sm: 22.0,
-            font_size_sm: 13.0,
+            font_size_sm: ui.theme().font_size,
             ..controls(ui)
         };
         ui.with_theme(theme, |ui| {

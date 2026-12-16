@@ -60,8 +60,8 @@ impl Editor {
         let theme = Theme {
             foreground: colors.muted,
             control_height_sm: 28.,
-            font_size_sm: 13.,
-            spacing: 6.,
+            font_size_sm: ui.theme().font_size,
+            spacing: 2.,
             ..ui.theme()
         };
         ui.with_theme(theme, |ui| {
@@ -82,9 +82,13 @@ impl Editor {
                     self.view_button(ui);
                     let more = drawn_button(ui, "更多操作", dots);
                     ui.tooltip(&more, "更多操作");
-                    ui.dropdown_menu(&more)
+                    ui.popover(&more)
                         .align(Align::End)
-                        .children(|ui| self.document_menu(ui, document))
+                        .children(|ui| {
+                            ui.column()
+                                .min_w(184)
+                                .children(|ui| self.document_menu(ui, document))
+                        })
                         .flatten()
                 })
         })
@@ -159,9 +163,14 @@ impl Editor {
             (View::Split, IconName::SplitView),
         ] {
             let selected = self.view == view;
-            let icon = if selected { IconName::Check } else { icon };
-            if ui.menu_item(view.title()).icon(icon).clicked() {
+            if ui
+                .menu_item(view.title())
+                .icon(icon)
+                .checked(selected)
+                .clicked()
+            {
                 self.view = if selected { View::Live } else { view };
+                ui.close_popover();
             }
         }
         ui.menu_separator();

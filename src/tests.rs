@@ -21,7 +21,7 @@ pub(crate) fn draft(source: &str) -> Harness<Fenlune> {
 
 pub(crate) fn select_view(h: &mut Harness<Fenlune>, label: &str) {
     h.click(Role::Button, "更多操作");
-    h.click(Role::MenuItem, label);
+    h.click(Role::MenuItemCheckBox, label);
     h.settle();
 }
 
