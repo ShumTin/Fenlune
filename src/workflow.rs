@@ -29,11 +29,17 @@ pub(crate) enum Command {
     Reveal,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy)]
+pub(crate) enum CloseTarget {
+    Tabs,
+    Window,
+}
+
+#[derive(Clone, Copy)]
 enum After {
     Stay,
     CloseTab,
-    Quit,
+    CloseAll(CloseTarget),
 }
 
 #[derive(Clone, Copy)]
@@ -229,22 +235,26 @@ impl Fenlune {
         }
     }
 
-    pub(crate) fn confirm_quit(&mut self) -> bool {
-        if !matches!(self.flow, Flow::Idle) {
-            return false;
-        }
-        if let Some(task) = self.next_dirty() {
+    pub(crate) fn request_close_all(&mut self, ui: &mut Ui<'_>, target: CloseTarget) {
+        if let Some(task) = self.next_dirty(target) {
             self.flow = Flow::Unsaved(task);
-            return false;
+        } else {
+            self.finish_close_all(ui, target);
         }
-        true
     }
 
-    fn next_dirty(&self) -> Option<Save> {
+    fn finish_close_all(&mut self, ui: &mut Ui<'_>, target: CloseTarget) {
+        match target {
+            CloseTarget::Tabs => self.tabs.close_all(),
+            CloseTarget::Window => ui.close_window(),
+        }
+    }
+
+    fn next_dirty(&self, target: CloseTarget) -> Option<Save> {
         let tab = self.tabs.pages.iter().find(|tab| tab.document.dirty())?;
         Some(Save {
             id: tab.id,
-            after: After::Quit,
+            after: After::CloseAll(target),
         })
     }
 
@@ -365,19 +375,19 @@ impl Fenlune {
             Ok(()) => match task.after {
                 After::Stay => self.tabs.current_mut().editor.activate(),
                 After::CloseTab => self.tabs.remove(task.id),
-                After::Quit => {
-                    if let Some(next) = self.next_dirty() {
+                After::CloseAll(target) => {
+                    if let Some(next) = self.next_dirty(target) {
                         self.flow = Flow::Saving(next);
                     } else {
-                        ui.close_window();
+                        self.finish_close_all(ui, target);
                     }
                 }
             },
             Err(err) if err.is_conflict() => {
                 let name = self.tabs.get(task.id).map_or("", Tab::name);
-                // 批量保存遇到外部改动时中止退出，另存副本不继续写入其余文稿。
+                // 批量保存遇到外部改动时中止关闭，另存副本不继续写入其余文稿。
                 let mut copy = task;
-                if task.after == After::Quit && self.tabs.pages.len() > 1 {
+                if matches!(task.after, After::CloseAll(_)) && self.tabs.pages.len() > 1 {
                     copy.after = After::Stay;
                 }
                 self.flow = Flow::Conflict(format!("《{name}》\n{err}"), copy);
@@ -398,7 +408,8 @@ impl Fenlune {
                     .pages
                     .iter()
                     .filter(|tab| {
-                        tab.id == task.id || task.after == After::Quit && tab.document.dirty()
+                        tab.id == task.id
+                            || matches!(task.after, After::CloseAll(_)) && tab.document.dirty()
                     })
                     .map(|tab| match &tab.document.path {
                         Some(path) => path.display().to_string(),
@@ -410,8 +421,12 @@ impl Fenlune {
                 } else {
                     "保存"
                 };
+                let title = match task.after {
+                    After::CloseAll(CloseTarget::Tabs) => "关闭所有标签页前保存更改？",
+                    _ => "保存更改？",
+                };
                 (
-                    "保存更改？",
+                    title,
                     format!("{}\n\n不保存将丢失以上文稿的更改。", names.join("\n")),
                     confirm,
                 )
@@ -474,7 +489,7 @@ impl Fenlune {
         match (std::mem::take(&mut self.flow), choice) {
             (Flow::Unsaved(task), Choice::Discard) => match task.after {
                 After::CloseTab => self.tabs.remove(task.id),
-                After::Quit => ui.close_window(),
+                After::CloseAll(target) => self.finish_close_all(ui, target),
                 After::Stay => {}
             },
             (Flow::Unsaved(task), Choice::Accept) => self.flow = Flow::Saving(task),

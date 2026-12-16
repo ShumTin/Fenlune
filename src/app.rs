@@ -7,7 +7,7 @@ use crate::editor::View;
 use crate::sidebar::{SideAction, Sidebar};
 use crate::style::Palette;
 use crate::tabs::{Tab, Tabs};
-use crate::workflow::{self, Flow};
+use crate::workflow::{self, CloseTarget, Flow};
 
 const SIDEBAR: f32 = 210.0;
 const NARROW: f32 = 700.0;
@@ -84,6 +84,7 @@ impl Fenlune {
             TitleAction::File(command) => self.command(ui, command),
             TitleAction::Activate(id) => self.tabs.activate(id),
             TitleAction::Close(id) => self.close_tab(id),
+            TitleAction::CloseAll => self.request_close_all(ui, CloseTarget::Tabs),
             TitleAction::Move(from, to) => self.tabs.reorder(from, to),
             TitleAction::ToggleSidebar => {
                 if ui.window_size().0 < NARROW {
@@ -304,11 +305,7 @@ impl Fenlune {
         match action {
             // 视图需在布局前切换，其他操作等编辑器写回后再执行。
             DocumentAction::View(_) => {}
-            DocumentAction::Quit => {
-                if self.confirm_quit() {
-                    ui.close_window();
-                }
-            }
+            DocumentAction::Quit => self.request_close_all(ui, CloseTarget::Window),
             DocumentAction::Title(title) => self.navigation(ui, title),
             DocumentAction::Sidebar(side) => self.sidebar_action(side),
             DocumentAction::Cycle(step) => self.tabs.cycle(step),

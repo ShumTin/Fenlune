@@ -25,6 +25,7 @@ pub(crate) enum TitleAction {
     File(Command),
     Activate(u64),
     Close(u64),
+    CloseAll,
     Move(u64, u64),
     ToggleSidebar,
 }
@@ -135,7 +136,22 @@ fn tab_controls(ui: &mut Ui<'_>, tabs: &[TabInfo<'_>], active: u64) -> Option<Ti
             icon(ui, "所有文稿", IconName::ChevronDown).response(),
         )
     });
-    all_tabs(ui, &menu, tabs, active).or(new.then_some(TitleAction::File(Command::New)))
+    let colors = Palette::get(ui);
+    let theme = Theme {
+        surface: colors.chrome,
+        muted: colors.mist,
+        accent: colors.muted,
+        spacing: 2.,
+        row_height: ui.theme().row_height - 2.,
+        ..ui.theme()
+    };
+    let chosen = ui.with_theme(theme, |ui| {
+        ui.popover(&menu)
+            .align(Align::End)
+            .children(|ui| all_tabs(ui, tabs, active))
+            .flatten()
+    });
+    chosen.or(new.then_some(TitleAction::File(Command::New)))
 }
 
 fn window_controls(ui: &mut Ui<'_>) {
@@ -354,23 +370,24 @@ impl TabInfo<'_> {
 
     fn menu_item(&self, ui: &mut Ui<'_>, active: u64) -> bool {
         ui.stack().w_fill().children(|ui| {
-            // 菜单项默认不换行，长路径用省略号收尾，悬停可看完整路径。
             let chosen = ui
                 .menu_item("")
+                .icon(IconName::File)
+                .checked(self.id == active)
+                .aria_role(Role::MenuItemRadio)
                 .aria_label(self.name)
-                .when(self.id == active, |m| m.icon(IconName::Check))
                 .when_some(self.path, |m, path| {
-                    m.description("")
-                        .aria_description(path.display())
-                        .tooltip(path.display())
+                    m.aria_description(path.display()).tooltip(path.display())
                 })
                 .clicked();
-            ui.column().pl(32).pr(12).py(6).w_fill().children(|ui| {
-                self.caption(ui, active);
-                if let Some(path) = self.path {
-                    ui.text(path.display()).text_sm().muted().truncate();
-                }
-            });
+            // 文件名与未保存标记共用一行，两侧为菜单自带的图标和勾选留位。
+            let icon = ui.theme().font_size + 2.;
+            ui.row()
+                .fill()
+                .items_center()
+                .pl(16. + icon)
+                .pr(26)
+                .children(|ui| self.caption(ui, active));
             chosen
         })
     }
@@ -410,25 +427,30 @@ fn document_tab(
     (label.changed() || label.clicked() || whole.clicked()).then_some(TitleAction::Activate(tab.id))
 }
 
-fn all_tabs(
-    ui: &mut Ui<'_>,
-    trigger: &Response,
-    tabs: &[TabInfo<'_>],
-    active: u64,
-) -> Option<TitleAction> {
-    let mut action = None;
-    ui.dropdown_menu(trigger).align(Align::End).children(|ui| {
-        let (width, height) = ui.window_size();
-        ui.scroll()
-            .w((width - 32.0).min(360.0))
-            .max_h((height - 60.0).max(32.0))
-            .children(|ui| {
+fn all_tabs(ui: &mut Ui<'_>, tabs: &[TabInfo<'_>], active: u64) -> Option<TitleAction> {
+    let (width, height) = ui.window_size();
+    let row = ui.theme().row_height;
+    // 为顶部操作、分隔线和边距留空，列表高度取整行，打开时不截断末行。
+    let rows = ((height - HEIGHT - row - 44.) / row).floor().max(1.);
+    ui.column()
+        .min_w(120)
+        .max_w((width - 32.).min(320.))
+        .children(|ui| {
+            let mut action = ui
+                .menu_item("全部关闭")
+                .icon(IconName::Close)
+                .my(2)
+                .clicked()
+                .then_some(TitleAction::CloseAll);
+            ui.menu_separator();
+            ui.scroll().w_fill().max_h(rows * row).children(|ui| {
                 for tab in tabs {
                     if tab.menu_item(ui, active) {
                         action = Some(TitleAction::Activate(tab.id));
+                        ui.close_popover();
                     }
                 }
             });
-    });
-    action
+            action
+        })
 }

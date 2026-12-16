@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::Path;
 
+use cpui::accesskit::Toggled;
 use cpui::{App, Key, Shortcut, TextScale, Window};
 use cpui_test::{Harness, Role, Setup};
 use tempfile::tempdir;
@@ -15,6 +16,14 @@ use super::{choose_path, select_view};
 fn open(h: &mut Harness<Fenlune>, path: &Path) {
     h.shortcut(Shortcut::command('o'));
     choose_path(h, vec![path.to_owned()]);
+    h.settle();
+}
+
+fn close_all(h: &mut Harness<Fenlune>) {
+    h.click(Role::Button, "所有文稿");
+    h.settle();
+    h.click(Role::MenuItem, "全部关闭");
+    assert!(!h.output().close_window);
     h.settle();
 }
 
@@ -421,15 +430,117 @@ fn narrow_dropdown_reveals_an_offscreen_tab_and_close_works_independently() {
     assert!(last.x > 70. && last.x + last.w < 315., "{last:?}");
     h.click(Role::Button, "所有文稿");
     h.settle();
-    h.click(Role::MenuItem, "未命名");
+    h.click(Role::MenuItemRadio, "未命名");
     h.settle();
     assert_eq!(h.app.tabs.current().id, first);
-    assert!(h.find(Role::MenuItem, "未命名").is_none());
+    assert!(h.find(Role::MenuItemRadio, "未命名").is_none());
     let rect = h.get(Role::Tab, "未命名").rect();
     assert!(rect.x > 70. && rect.x + rect.w < 315., "{rect:?}");
     h.click(Role::Button, "关闭 未命名");
     assert!(h.app.tabs.get(first).is_none());
     assert_eq!(h.app.tabs.pages.len(), 10);
+    h.click(Role::Button, "所有文稿");
+    h.settle();
+    let header = h.get(Role::MenuItem, "全部关闭").rect();
+    let point = h.get(Role::MenuItemRadio, "未命名 2").center();
+    h.scroll_at(point, 0., 400.);
+    h.settle();
+    assert!(h.get(Role::MenuItemRadio, "未命名 11").rect().bottom() <= 300.);
+    assert_eq!(h.get(Role::MenuItem, "全部关闭").rect(), header);
+    h.click(Role::MenuItem, "全部关闭");
+    assert!(!h.output().close_window);
+    h.settle();
+    assert_eq!(h.app.tabs.pages.len(), 1);
+    assert!(matches!(h.app.flow, Flow::Idle));
+    h.type_text("新页");
+    assert_eq!(h.app.tabs.current().document.source, "新页");
+}
+
+#[test]
+fn tab_menu_checks_only_the_current_document_and_switches_with_the_keyboard() {
+    let mut h = Harness::new(Fenlune::default());
+    h.shortcut(Shortcut::command('n'));
+    for current in ["未命名 2", "未命名"] {
+        h.click(Role::Button, "所有文稿");
+        h.settle();
+        let close = h.get(Role::MenuItem, "全部关闭").rect();
+        let items = h.all(Role::MenuItemRadio);
+        assert_eq!(items.len(), 2);
+        for item in items {
+            assert!(item.rect().y > close.bottom());
+            assert_eq!(
+                item.node.toggled(),
+                Some(Toggled::from(item.name() == Some(current)))
+            );
+        }
+        h.key(Key::Down);
+        h.key(Key::Down);
+        h.key(Key::Enter);
+        h.settle();
+        assert!(h.all(Role::MenuItemRadio).is_empty());
+        assert_eq!(h.app.tabs.pages.len(), 2);
+        assert_eq!(h.app.tabs.current().name(), "未命名");
+    }
+}
+
+#[test]
+fn close_all_can_cancel_or_discard_without_changing_the_file() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("原稿.md");
+    fs::write(&path, "原稿").unwrap();
+    let mut h = Harness::new(Fenlune::start(Some(path.clone())));
+    h.type_text("修改");
+    h.shortcut(Shortcut::command('n'));
+    let active = h.app.tabs.current().id;
+    close_all(&mut h);
+    h.click(Role::Button, "取消");
+    h.settle();
+    assert_eq!(h.app.tabs.current().id, active);
+    assert_eq!(h.app.tabs.pages[0].document.source, "修改原稿");
+    close_all(&mut h);
+    h.click(Role::Button, "不保存");
+    assert!(!h.output().close_window);
+    h.settle();
+    assert_eq!(fs::read_to_string(path).unwrap(), "原稿");
+    assert_eq!(h.app.tabs.pages.len(), 1);
+    assert!(h.app.tabs.get(active).is_none());
+    h.key(Key::Undo);
+    assert!(h.app.tabs.current().document.source.is_empty());
+}
+
+#[test]
+fn close_all_keeps_every_tab_until_the_last_save_finishes() {
+    let dir = tempdir().unwrap();
+    let first = dir.path().join("甲.md");
+    let second = dir.path().join("乙.md");
+    let mut h = Harness::new(Fenlune::default());
+    h.type_text("甲稿");
+    h.shortcut(Shortcut::command('n'));
+    h.type_text("乙稿");
+    close_all(&mut h);
+    h.click(Role::Button, "全部保存");
+    choose_path(&mut h, vec![first.clone()]);
+    choose_path(&mut h, vec![]);
+    h.settle();
+    assert_eq!(h.app.tabs.pages.len(), 2);
+    assert_eq!(fs::read_to_string(&first).unwrap(), "甲稿");
+    assert_eq!(h.app.tabs.current().document.source, "乙稿");
+    h.type_text("续");
+    h.shortcut(Shortcut::command(Key::Tab));
+    h.key(Key::End);
+    h.type_text("改");
+    close_all(&mut h);
+    h.click(Role::Button, "全部保存");
+    assert_eq!(fs::read_to_string(first).unwrap(), "甲稿改");
+    choose_path(&mut h, vec![second.clone()]);
+    assert!(!h.output().close_window);
+    h.settle();
+    assert_eq!(fs::read_to_string(second).unwrap(), "乙稿续");
+    assert_eq!(h.app.tabs.pages.len(), 1);
+    assert!(h.app.tabs.current().document.path.is_none());
+    assert!(h.app.tabs.current().document.source.is_empty());
+    h.type_text("再写");
+    assert_eq!(h.app.tabs.current().document.source, "再写");
 }
 
 #[test]

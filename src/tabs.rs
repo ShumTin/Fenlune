@@ -147,6 +147,11 @@ impl Tabs {
         }
     }
 
+    pub fn close_all(&mut self) {
+        self.pages.clear();
+        self.new_draft();
+    }
+
     pub fn new_draft(&mut self) {
         let mut name = String::from("未命名");
         let mut number = 1;
