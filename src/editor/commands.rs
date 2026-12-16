@@ -4,8 +4,8 @@ use cpui::{Key, Ui};
 
 use crate::reader::{Block, Reader};
 
+use super::Editor;
 use super::format::Edit;
-use super::{Editor, View};
 
 // 同一块可能含多行，行内位置相对当前行，提交时再换算为全文位置。
 pub(super) struct Line<'a> {
@@ -234,22 +234,8 @@ fn append_indent(
 }
 
 impl Editor {
-    pub(super) fn structure_key(&mut self, ui: &mut Ui<'_>, source: &str) {
+    pub(super) fn structure_key(&mut self, ui: &mut Ui<'_>, source: &str, key: Key) {
         let input = ui.input();
-        let &[key @ (Key::Enter | Key::Tab)] = input.keys.as_slice() else {
-            return;
-        };
-        if self.view != View::Live
-            || self.search.focused
-            || input.command
-            || !input.text.is_empty()
-            || !input.preedit.is_empty()
-            || !self
-                .editing_field()
-                .is_some_and(|r| ui.key_pressed_on(&r, key))
-        {
-            return;
-        }
         let Some(reader) = &self.reader else { return };
         let selected = self.selection(ui);
         let caret = selected.end;

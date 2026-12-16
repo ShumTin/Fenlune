@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use cpui::{Font, Key, Place, Rect, Response, TextSelection, Theme, Ui};
+use cpui::{Font, Key, Place, Rect, Response, Sizing, TextSelection, Theme, Ui};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::reader::{Block, Bullet, Reader, hit};
@@ -9,7 +9,9 @@ use super::inline::{self, Projection};
 use super::search::Search;
 use super::{MAX_TEXT_WIDTH, PAGE_PADDING_X};
 
+mod bullet;
 mod menu;
+mod wrap;
 
 #[derive(Clone, Copy)]
 pub(super) struct ActiveParagraph {
@@ -23,24 +25,6 @@ pub(super) struct ActiveParagraph {
 }
 
 impl ActiveParagraph {
-    // 在条目正文开头按退格时一次移除项目符号及空白，向左移动直接回到上一行。
-    pub fn prepare_document_key(&self, ui: &mut Ui<'_>, full: &Response) {
-        let Some(bullet) = self.bullet else {
-            return;
-        };
-        let Some(selection) = ui.text_selection(&self.input) else {
-            return;
-        };
-        if selection.anchor != 0 || selection.caret != 0 {
-            return;
-        }
-        match ui.input().keys.as_slice() {
-            [Key::Backspace] => ui.select_text(full, bullet.marker..bullet.content),
-            [Key::Left] if !ui.input().shift => ui.select_text(full, self.start..self.start),
-            _ => {}
-        }
-    }
-
     // 段内按可见输入框的字号和折行移动，只有跨越边界时才把按键交给全文。
     pub fn uses_document_keys(&self, ui: &Ui<'_>) -> bool {
         let input = ui.input();
@@ -56,12 +40,7 @@ impl ActiveParagraph {
         let caret = selection.caret_rect;
         let collapsed = selection.anchor == selection.caret;
         input.keys.iter().any(|key| match key {
-            Key::SelectAll
-            | Key::Enter
-            | Key::PageUp
-            | Key::PageDown
-            | Key::WordLeft
-            | Key::WordRight => true,
+            Key::SelectAll | Key::Enter | Key::WordLeft | Key::WordRight => true,
             Key::Up => batch || caret.y <= area.y + 1.,
             // 光标只占字高，输入框还包括最后一行的行距。
             Key::Down => batch || caret.bottom() + caret.h / 2. >= area.bottom(),
@@ -113,28 +92,30 @@ impl Row {
         let Some(block) = block else {
             let text = &source[self.range.clone()];
             let color = ui.theme().selection;
-            let (_, area) = ui
-                .column()
-                .w_fill()
-                .min_h(line)
-                .children_with_response(|ui| {
-                    if let Some(range) = selection {
-                        if text.is_empty() {
-                            ui.column().w(5).h(line).bg(color).children(|_| {});
-                            return;
-                        }
-                        let start = range.start.saturating_sub(self.range.start).min(text.len());
-                        let end = range.end.saturating_sub(self.range.start).min(text.len());
-                        ui.rich_text::<()>(|line| {
-                            line.text(&text[..start]);
-                            line.text(&text[start..end]).bg(color);
-                            line.text(&text[end..]);
-                        })
-                        .w_fill();
-                    } else if !text.is_empty() {
-                        ui.text(text).w_fill();
+            let area = ui.row().w_fill().overflow_hidden().min_h(line);
+            let area = if self.block.is_some() {
+                area.mono()
+            } else {
+                area
+            };
+            let (_, area) = area.children_with_response(|ui| {
+                if let Some(range) = selection {
+                    if text.is_empty() {
+                        ui.column().w(5).h(line).bg(color).children(|_| {});
+                        return;
                     }
-                });
+                    let start = range.start.saturating_sub(self.range.start).min(text.len());
+                    let end = range.end.saturating_sub(self.range.start).min(text.len());
+                    ui.rich_text::<()>(|line| {
+                        line.text(&text[..start]);
+                        line.text(&text[start..end]).bg(color);
+                        line.text(&text[end..]);
+                    })
+                    .w(Sizing::Percent(1.));
+                } else if !text.is_empty() {
+                    ui.text(text).w(Sizing::Percent(1.));
+                }
+            });
             return Some(area);
         };
         let bounds = block.show_live(ui, source, selection);
@@ -237,27 +218,43 @@ struct RowLayout<'a> {
     area: Response,
     field: Option<Response>,
     bounds: Option<Response>,
+    dot: Option<bullet::Dot>,
     preview: Option<&'a Block>,
 }
 
 impl RowLayout<'_> {
+    fn content(&self, row: &Row) -> hit::Content<'_> {
+        let size = self.style.font_size;
+        match self.preview {
+            Some(block) => hit::Content::Preview(block),
+            None if row.block.is_some() => hit::Content::Raw(Font::mono(size)),
+            None => hit::Content::Raw(Font::ui(size)),
+        }
+    }
+
     fn text_rect(&self) -> Rect {
         self.field.or(self.bounds).unwrap_or(self.area).rect()
     }
 
     fn clicked(&self) -> bool {
-        self.area.clicked() || self.bounds.is_some_and(|r| r.clicked())
+        self.area.clicked()
+            || self.bounds.is_some_and(|r| r.clicked())
+            || self.dot.is_some_and(|d| d.area.clicked())
     }
 
     fn under_pointer(&self, ui: &Ui<'_>, point: (f32, f32), drag: Option<Drag>, pad: f32) -> bool {
         if self.clicked()
             || ui.input().pressed
-                && (self.area.pressed() || self.field.or(self.bounds).is_some_and(|r| r.pressed()))
+                && (self.area.pressed()
+                    || self.field.or(self.bounds).is_some_and(|r| r.pressed())
+                    || self.dot.is_some_and(|d| d.area.pressed()))
         {
             return true;
         }
         let Some(d) = drag else { return false };
-        if !d.moved(point) || d.native && self.field.is_some() {
+        if !d.moved(point)
+            || d.native && self.field.is_some() && !self.dot.is_some_and(|dot| dot.before(point))
+        {
             return false;
         }
         let rect = self.area.rect();
@@ -273,6 +270,9 @@ impl RowLayout<'_> {
         point: (f32, f32),
         projection: &Projection<'_>,
     ) -> usize {
+        if let Some(dot) = self.dot.filter(|d| d.before(point)) {
+            return dot.prefix.marker;
+        }
         let bounds = self.text_rect();
         ui.with_theme(self.style, |ui| {
             let advance = line_metrics(ui).1;
@@ -283,7 +283,7 @@ impl RowLayout<'_> {
                 ui,
                 source,
                 row.range.clone(),
-                self.preview,
+                self.content(row),
                 bounds,
                 point,
                 advance,
@@ -303,17 +303,20 @@ impl RowLayout<'_> {
         row: &Row,
         start: usize,
     ) -> Rect {
-        let caret = ui.with_theme(self.style, |ui| {
+        let mut caret = ui.with_theme(self.style, |ui| {
             hit::caret_at(
                 ui,
                 source,
                 row.range.clone(),
-                self.preview,
+                self.content(row),
                 self.text_rect(),
                 start,
                 line_metrics(ui).1,
             )
         });
+        if let Some(dot) = self.dot.filter(|d| start <= d.prefix.marker) {
+            caret.x = dot.caret_x();
+        }
         let rect = full.rect();
         ui.set_ime_caret(
             full,
@@ -336,7 +339,7 @@ impl RowLayout<'_> {
     }
 }
 
-fn line_metrics(ui: &Ui<'_>) -> (f32, f32) {
+pub(super) fn line_metrics(ui: &Ui<'_>) -> (f32, f32) {
     let size = ui.theme().font_size;
     let metrics = ui.font_system().metrics(Font::ui(size));
     let line = (metrics.ascent + metrics.descent).ceil();
@@ -402,11 +405,16 @@ impl<'a> Paragraph<'a> {
         let inline = block.map_or(&[][..], |b| b.inline.as_slice());
         let range = block.map_or_else(|| row.range.clone(), Block::content_range);
         // 被折叠的列表前缀也属于文稿。局部框无法表达的选区交给全文处理。
-        let across = !selected.is_empty()
-            && (selected.start < range.start
-                || selected.end > range.end
-                || drag.is_some_and(|d| !d.native && d.row == self.index));
-        if selected.is_empty() && selected.start < range.start {
+        let before_marker = selected.is_empty()
+            && block
+                .and_then(|b| b.bullet)
+                .is_some_and(|b| b.marker == selected.start);
+        let across = before_marker
+            || !selected.is_empty()
+                && (selected.start < range.start
+                    || selected.end > range.end
+                    || drag.is_some_and(|d| !d.native && d.row == self.index));
+        if !across && selected.start < range.start {
             ui.select_text(full, range.start..range.start);
         }
         let shown = if previous.is_some_and(|p| p.input.focused())
@@ -458,15 +466,17 @@ impl<'a> Paragraph<'a> {
                         (None, bounds)
                     }
                 };
+                let mut dot = None;
                 let show = |ui: &mut Ui<'_>| {
                     // 圆点和缩进只创建一次，文本测量、预览与输入框共享剩余宽度。
-                    if let Some(b) = block.filter(|b| b.bullet.is_some()) {
-                        // 圆点与正文各自补齐末行行距，折行时以较高的一侧为准。
-                        let (line, advance) = line_metrics(ui);
+                    if let (Some(b), Some(prefix)) = (block, bullet) {
+                        let marker = |ui: &mut Ui<'_>, text: &str| {
+                            dot = Some(bullet::Dot::show(ui, text, prefix, &selected, full));
+                        };
                         ui.stack()
                             .w_fill()
                             .max_w(MAX_TEXT_WIDTH)
-                            .children(|ui| b.frame(ui, advance - line, content))
+                            .children(|ui| b.frame(ui, marker, content))
                     } else {
                         content(ui)
                     }
@@ -497,9 +507,15 @@ impl<'a> Paragraph<'a> {
                     area,
                     field,
                     bounds,
+                    dot,
                     preview,
                 };
-                for surface in field.or(bounds).into_iter().chain([area]) {
+                for surface in field
+                    .or(bounds)
+                    .into_iter()
+                    .chain(dot.map(|d| d.area))
+                    .chain([area])
+                {
                     menu.track(surface, || {
                         Some(layout.offset_at(ui, self.source, row, ui.pointer()?, &projection))
                     });
@@ -586,6 +602,7 @@ impl<'a> Paragraph<'a> {
             if layout.index == d.row
                 && !shift
                 && let Some(b) = layout.preview
+                && d.anchor.min(offset) >= b.content_range().start
             {
                 let preview = Projection::new(self.source, b.content_range(), Some(b), 0..0);
                 return Some(preview.preview_selection(d.anchor, offset));
@@ -642,15 +659,22 @@ impl<'a> Paragraph<'a> {
             ui.select_text(&previous, expected.clone());
         }
         let styled = projection.styled() && ui.input().preedit.is_empty();
+        let edge = wrap::line_end(ui, previous, projection, &expected);
         let mut theme = ui.theme();
         if styled {
             theme.foreground = theme.foreground.alpha(0.);
+        }
+        if edge.is_some() {
+            theme.accent = theme.accent.alpha(0.);
         }
         let local = ui.with_theme(theme, |ui| {
             self.textarea(ui, previous, &mut value, projection)
         });
         if styled {
             projection.show_styles(ui);
+        }
+        if let Some(caret) = edge {
+            wrap::draw_caret(ui, &local, caret);
         }
         if previous.is_none() {
             if !self.search.focused {

@@ -770,9 +770,11 @@ fn bullet_prefix_is_one_step_for_navigation_backspace_and_undo() {
     h.type_text(raw);
     h.key(Key::Home);
     h.key(Key::Left);
+    h.key(Key::Left);
     h.type_text("末");
     assert_eq!(h.app.tabs.current().document.source, "- 上一项末\n- 下一项");
     h.key(Key::Undo);
+    h.key(Key::Right);
     h.key(Key::Right);
     h.type_text("首");
     assert_eq!(h.app.tabs.current().document.source, "- 上一项\n- 首下一项");
@@ -783,6 +785,7 @@ fn bullet_prefix_is_one_step_for_navigation_backspace_and_undo() {
     h.key(Key::Undo);
     assert_eq!(h.app.tabs.current().document.source, raw);
     h.shortcut(Shortcut::command(Key::Home));
+    h.key(Key::Right);
     h.type_text("首");
     assert_eq!(h.app.tabs.current().document.source, "- 首上一项\n- 下一项");
 }
@@ -1454,4 +1457,86 @@ fn cancelled_drag_and_a_single_frame_click_do_not_extend_the_selection() {
     assert_eq!(h.app.tabs.current().editor.view, View::Live);
     h.type_text("新");
     assert_eq!(h.app.tabs.current().document.source, "新第一段\n\n末段");
+}
+
+#[test]
+fn page_keys_move_by_the_current_viewport_and_keep_the_shift_anchor() {
+    let raw = (0..100)
+        .map(|i| format!("{i:02} 正文\n\n"))
+        .collect::<String>();
+    for view in [None, Some("源码视图"), Some("分栏模式")] {
+        let mut h = crate::tests::draft(&raw);
+        if let Some(label) = view {
+            select_view(&mut h, label);
+        }
+        let revision = h.app.tabs.current().revision;
+        let mut previous = 0;
+        for height in [300, 660] {
+            h.resize(960, height);
+            h.shortcut(Shortcut::command(Key::Home));
+            h.settle();
+            h.key(Key::PageDown);
+            h.settle();
+            let caret = h.output().ime_area.expect("翻页后光标可见");
+            assert!(caret.y > 0. && caret.bottom() <= height as f32, "{caret:?}");
+            h.shortcut(Shortcut::new(Key::PageUp).shift());
+            h.settle();
+            let copied = h.key(Key::Copy).clipboard.unwrap_or_default();
+            assert!(
+                raw.starts_with(&copied) && copied.len() > previous && copied.len() < raw.len(),
+                "{view:?} 高度 {height} 上次 {previous} 当前 {copied:?}"
+            );
+            previous = copied.len();
+        }
+        assert_eq!(h.app.tabs.current().revision, revision);
+        assert_eq!(h.app.tabs.current().document.source, raw);
+    }
+}
+
+#[test]
+fn live_horizontal_keys_move_and_extend_by_grapheme() {
+    for cluster in ["e\u{301}", "👨‍👩‍👧‍👦", "🇨🇳", "👍🏽"] {
+        let raw = format!("**甲{cluster}乙**");
+        let mut h = crate::tests::draft(&raw);
+        h.app.tabs.current_mut().editor.jump("**甲".len());
+        h.settle();
+        h.key(Key::Right);
+        h.shortcut(Shortcut::new(Key::Left).shift());
+        assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some(cluster));
+        h.key(Key::Left);
+        h.shortcut(Shortcut::new(Key::Right).shift());
+        assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some(cluster));
+        h.type_text("新");
+        assert_eq!(h.app.tabs.current().document.source, "**甲新乙**");
+    }
+}
+
+#[test]
+fn live_end_and_home_stay_on_the_same_wrapped_line() {
+    let raw = "春夏秋冬".repeat(32);
+    let mut h = crate::tests::draft(&raw);
+    h.resize(440, 600);
+    h.shortcut(Shortcut::command(Key::Home));
+    h.settle();
+    h.key(Key::Down);
+    h.settle();
+    let start = h.output().ime_area.unwrap();
+    h.shortcut(Shortcut::new(Key::Down).shift());
+    let row = h.key(Key::Copy).clipboard.unwrap();
+    assert!(!row.is_empty() && row.len() < raw.len());
+    h.key(Key::Left);
+    for _ in 0..2 {
+        h.key(Key::End);
+        h.settle();
+        let end = h.output().ime_area.unwrap();
+        assert!(
+            end.x > start.x && (end.y - start.y).abs() < 1.,
+            "{start:?} → {end:?}"
+        );
+    }
+    h.key(Key::Home);
+    h.settle();
+    assert_eq!(h.output().ime_area.unwrap(), start);
+    h.shortcut(Shortcut::new(Key::End).shift());
+    assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some(row.as_str()));
 }

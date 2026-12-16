@@ -3,7 +3,7 @@ use std::ops::Range;
 use cpui::accesskit::Role;
 use cpui::{CursorIcon, Element, Key, Response, Shortcut, TextInput, Ui};
 
-use crate::reader::Reader;
+use crate::reader::{Reader, hit};
 
 use self::format::Edit;
 use self::history::History;
@@ -167,6 +167,49 @@ impl Editor {
         }
     }
 
+    fn edit_key(&mut self, ui: &mut Ui<'_>, source: &str) {
+        let input = ui.input();
+        let &[key] = input.keys.as_slice() else {
+            return;
+        };
+        if self.search.focused
+            || input.command
+            || !input.text.is_empty()
+            || !input.preedit.is_empty()
+            || !self
+                .editing_field()
+                .is_some_and(|field| ui.key_pressed_on(&field, key))
+        {
+            return;
+        }
+        match key {
+            Key::PageUp | Key::PageDown => self.page_key(ui, source, key),
+            Key::Enter | Key::Tab if self.view == View::Live => self.structure_key(ui, source, key),
+            Key::Left | Key::Right | Key::Delete | Key::Backspace if self.view == View::Live => {
+                self.bullet_key(ui, key)
+            }
+            _ => {}
+        }
+    }
+
+    fn page_key(&mut self, ui: &mut Ui<'_>, source: &str, key: Key) {
+        let Some(input) = self.input else { return };
+        let Some(selection) = ui.text_selection(&input) else {
+            return;
+        };
+        let height = live::line_metrics(ui).1;
+        let rows = (input.rect().h / height).floor().max(1.) as isize;
+        let delta = if key == Key::PageDown { rows } else { -rows };
+        let end = hit::move_lines(ui, source, selection.caret, input.rect().w, delta);
+        let start = if ui.input().shift {
+            selection.anchor
+        } else {
+            end
+        };
+        ui.take_key(key);
+        self.reveal(start..end);
+    }
+
     pub fn inactive(&mut self, ui: &mut Ui<'_>, source: &mut String) {
         if self.snapshot.take().is_some()
             && self.view.shows_source()
@@ -252,7 +295,7 @@ impl Editor {
         if previous != self.view {
             self.activate();
         }
-        self.structure_key(ui, source);
+        self.edit_key(ui, source);
         self.document_boundary(ui, source.len());
         let replayed = self.replay(ui, source);
         let jump = self.jump_to.take();
@@ -272,9 +315,6 @@ impl Editor {
         let forward =
             self.view == View::Live && self.active.is_some_and(|p| p.uses_document_keys(ui));
         if forward && let Some(input) = self.input {
-            if let Some(active) = self.active {
-                active.prepare_document_key(ui, &input);
-            }
             ui.focus(&input);
             self.active = None;
         }

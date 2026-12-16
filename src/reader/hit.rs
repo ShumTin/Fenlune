@@ -7,6 +7,13 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use super::{Block, Body};
 
+// 代码预览隐藏围栏，活动段和跨段选择则保留原文，但三者使用同一等宽字体。
+#[derive(Clone, Copy)]
+pub(crate) enum Content<'a> {
+    Preview(&'a Block),
+    Raw(Font),
+}
+
 struct Span {
     visible: Range<usize>,
     source: Range<usize>,
@@ -40,17 +47,12 @@ struct Paragraph<'a> {
 }
 
 impl<'a> Paragraph<'a> {
-    fn new(
-        ui: &'a Ui<'_>,
-        source: &'a str,
-        range: Range<usize>,
-        preview: Option<&'a Block>,
-    ) -> Self {
+    fn new(ui: &'a Ui<'_>, source: &'a str, range: Range<usize>, content: Content<'a>) -> Self {
         let size = ui.theme().font_size;
-        let font = if preview.is_some_and(|b| !b.editable()) {
-            Font::mono(size)
-        } else {
-            Font::ui(size)
+        let (preview, font) = match content {
+            Content::Raw(font) => (None, font),
+            Content::Preview(block) if block.editable() => (Some(block), Font::ui(size)),
+            Content::Preview(block) => (Some(block), Font::mono(size)),
         };
         let mut spans = Vec::new();
         let text = match preview.map(|b| &b.body) {
@@ -191,7 +193,7 @@ pub(crate) fn offset_at(
     ui: &Ui<'_>,
     source: &str,
     range: Range<usize>,
-    preview: Option<&Block>,
+    content: Content<'_>,
     bounds: Rect,
     point: (f32, f32),
     advance: f32,
@@ -200,14 +202,14 @@ pub(crate) fn offset_at(
     if y < bounds.y || range.is_empty() {
         return range.start;
     }
-    let paragraph = Paragraph::new(ui, source, range.clone(), preview);
+    let paragraph = Paragraph::new(ui, source, range.clone(), content);
     let row = ((y - bounds.y) / advance) as usize;
     let (_, line) = paragraph.line(bounds.w, |i, _| i == row);
     let text = &paragraph.text[line.clone()];
     let dx = x - bounds.x;
     if line.end == paragraph.text.len()
         && dx > paragraph.width(line.clone())
-        && !preview.is_some_and(Block::is_code)
+        && !matches!(content, Content::Preview(block) if block.is_code())
     {
         return range.end;
     }
@@ -220,16 +222,52 @@ pub(crate) fn offset_at(
         .clamp(range.start, range.end)
 }
 
+// 仅从一页以内的行首开始折行，向前翻页时不必测量整篇文稿。
+pub(crate) fn move_lines(
+    ui: &Ui<'_>,
+    source: &str,
+    caret: usize,
+    width: f32,
+    delta: isize,
+) -> usize {
+    let from = source[..caret]
+        .rmatch_indices('\n')
+        .nth(delta.min(0).unsigned_abs())
+        .map_or(0, |(i, _)| i + 1);
+    let body = Content::Raw(Font::ui(ui.theme().font_size));
+    let paragraph = Paragraph::new(ui, source, from..source.len(), body);
+    let (row, line) = paragraph.line(width, |_, end| end > caret - from);
+    let Some(goal) = row.checked_add_signed(delta) else {
+        return 0;
+    };
+    let (actual, next) = paragraph.line(width, |i, _| i == goal);
+    if actual < goal {
+        return source.len();
+    }
+    let text = &paragraph.text[line.clone()];
+    let x = paragraph.fonts.caret_x(
+        paragraph.font,
+        text,
+        TextDirection::of(text),
+        caret - from - line.start,
+    );
+    let text = &paragraph.text[next.clone()];
+    from + next.start
+        + paragraph
+            .fonts
+            .index_at(paragraph.font, text, TextDirection::of(text), x)
+}
+
 pub(crate) fn caret_at(
     ui: &Ui<'_>,
     source: &str,
     range: Range<usize>,
-    preview: Option<&Block>,
+    content: Content<'_>,
     bounds: Rect,
     offset: usize,
     advance: f32,
 ) -> Rect {
-    let paragraph = Paragraph::new(ui, source, range, preview);
+    let paragraph = Paragraph::new(ui, source, range, content);
     let pos = paragraph
         .spans
         .iter()
@@ -242,4 +280,30 @@ pub(crate) fn caret_at(
         .fonts
         .caret_x(paragraph.font, text, TextDirection::of(text), index);
     Rect::new(bounds.x + x, bounds.y + row as f32 * advance, 1., advance)
+}
+
+pub(crate) fn wrap_end(
+    ui: &Ui<'_>,
+    text: &str,
+    caret: usize,
+    width: f32,
+    font: Font,
+    advance: f32,
+) -> Option<(Range<usize>, Rect)> {
+    let paragraph = Paragraph::new(ui, text, 0..text.len(), Content::Raw(font));
+    let (row, line) = paragraph.line(width, |_, end| end > caret);
+    if line.end == text.len() || text[line.end..].starts_with('\n') {
+        return None;
+    }
+    let visible = &text[line.clone()];
+    let x = paragraph
+        .fonts
+        .caret_x(font, visible, TextDirection::of(visible), visible.len());
+    let caret = Rect::new(
+        x.min((width - 1.5).max(0.)),
+        row as f32 * advance,
+        1.,
+        advance,
+    );
+    Some((line, caret))
 }

@@ -71,9 +71,10 @@ fn resizing_and_clicking_back_to_source_restore_typing() {
     harness.click(Role::Button, "阅读视图");
     assert_eq!(harness.app.tabs.current().editor.view, View::Read);
     harness.resize(400, 280);
+    assert!(harness.find(role, "Markdown 源码").is_none());
+    select_view(&mut harness, "源码视图");
     let after = harness.get(role, "Markdown 源码").rect();
     assert!(after.w < before.w && after.h < before.h);
-    select_view(&mut harness, "源码视图");
     harness.key(Key::Enter);
     harness.type_text("第二行");
     assert_eq!(harness.app.tabs.current().document.source, "第一行\n第二行");

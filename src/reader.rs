@@ -1,7 +1,7 @@
 use std::iter::Peekable;
 use std::ops::Range;
 
-use cpui::{Color, Element, Font, Response, RichText, Ui};
+use cpui::{Color, Element, Font, Response, RichText, Sizing, Ui};
 use pulldown_cmark::{
     CodeBlockKind, Event, HeadingLevel, OffsetIter, Options, Parser, Tag, TagEnd,
 };
@@ -604,15 +604,24 @@ impl Block {
         }
     }
 
+    fn marker(ui: &mut Ui<'_>, text: &str) {
+        let theme = ui.theme();
+        let size = theme.font_size / theme.text_scale;
+        ui.text(text)
+            .font_semibold()
+            .text_color(theme.accent)
+            .text_size(size)
+            .line_height((size * 1.9).round());
+    }
+
     pub(crate) fn frame<T>(
         &self,
         ui: &mut Ui<'_>,
-        marker_bottom: f32,
+        show_marker: impl FnOnce(&mut Ui<'_>, &str),
         content: impl FnOnce(&mut Ui<'_>) -> T,
     ) -> T {
         let level = self.depth.saturating_sub(1) + self.quotes.saturating_sub(1);
         let theme = ui.theme();
-        let size = theme.font_size / theme.text_scale;
         let mut row = ui
             .row()
             .w_fill()
@@ -638,12 +647,7 @@ impl Block {
                     .children(|_| {});
             }
             if let Some(marker) = &self.marker {
-                ui.text(marker)
-                    .font_semibold()
-                    .text_color(theme.accent)
-                    .text_size(size)
-                    .mb(marker_bottom)
-                    .line_height((size * 1.9).round());
+                show_marker(ui, marker);
             } else if self.depth > 0 {
                 ui.column().w(8).children(|_| {});
             }
@@ -656,7 +660,7 @@ impl Block {
         ui: &mut Ui<'_>,
         render: impl FnOnce(&mut Ui<'_>, Option<HeadingLevel>, &[Run]) -> Option<Response>,
     ) -> Option<Response> {
-        self.frame(ui, 0., |ui| {
+        self.frame(ui, Self::marker, |ui| {
             let theme = ui.theme();
             let size = theme.font_size / theme.text_scale;
             match &self.body {
@@ -686,12 +690,17 @@ impl Block {
 
 // 普通标签不提供命中区域，使用只包住代码正文的容器定位鼠标。
 fn mono_text(ui: &mut Ui<'_>, text: &str, size: f32) -> Response {
-    let (_, bounds) = ui.column().w_fill().children_with_response(|ui| {
-        ui.text(text)
-            .mono()
-            .line_height((size * 1.5).round())
-            .w_fill();
-    });
+    // 让长标识符按可用行宽折行，避免最长单词反过来撑宽整个编辑区。
+    let (_, bounds) = ui
+        .row()
+        .w_fill()
+        .overflow_hidden()
+        .children_with_response(|ui| {
+            ui.text(text)
+                .mono()
+                .line_height((size * 1.5).round())
+                .w(Sizing::Percent(1.));
+        });
     bounds
 }
 

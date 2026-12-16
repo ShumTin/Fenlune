@@ -315,3 +315,85 @@ fn composing_after_select_all_in_a_long_document_reveals_the_insertion_point() {
     assert_eq!(h.app.tabs.current().document.source, source);
     assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some(source.as_str()));
 }
+
+#[test]
+fn bullet_click_places_the_caret_before_the_whole_prefix() {
+    for prefix in ["- ", "+   ", "*\t"] {
+        let raw = format!("{prefix}正文\n\n后文");
+        let mut h = draft(&raw);
+        let dot = h.get(Role::Label, "•").rect();
+        h.click_at((dot.x + dot.w / 4., dot.y + dot.h / 2.));
+        h.settle();
+        let caret = h.output().ime_area.unwrap();
+        assert!((caret.x - dot.x).abs() < 2., "{prefix:?} {caret:?} {dot:?}");
+        h.shortcut(Shortcut::new(Key::Right).shift());
+        assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some(prefix));
+        assert_eq!(h.key(Key::Cut).clipboard.as_deref(), Some(prefix));
+        assert_eq!(h.app.tabs.current().document.source, "正文\n\n后文");
+        h.key(Key::Undo);
+        assert_eq!(h.app.tabs.current().document.source, raw);
+        assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some(prefix));
+    }
+}
+
+#[test]
+fn bullet_shift_left_from_body_selects_the_original_separator() {
+    let mut h = draft("前文\n\n*   正文");
+    h.key(Key::Home);
+    h.shortcut(Shortcut::new(Key::Left).shift());
+    assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("*   "));
+    h.shortcut(Shortcut::new(Key::Right).shift());
+    h.shortcut(Shortcut::new(Key::Right).shift());
+    assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("正"));
+    h.type_text("新");
+    assert_eq!(h.app.tabs.current().document.source, "前文\n\n*   新文");
+}
+
+#[test]
+fn bullet_drag_from_a_nested_marker_excludes_parent_indentation() {
+    let raw = "1. 父项\n   + 子项目\n\n后文";
+    let mut h = draft(raw);
+    let dot = h.get(Role::Label, "•").rect();
+    let body = h.get(Role::Label, "子项目").rect();
+    h.drag_at((dot.x + 1., dot.y + dot.h / 2.), after(body, "子项"));
+    assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("+ 子项"));
+    h.type_text("新");
+    assert_eq!(
+        h.app.tabs.current().document.source,
+        "1. 父项\n   新目\n\n后文"
+    );
+    h.key(Key::Undo);
+    assert_eq!(h.app.tabs.current().document.source, raw);
+    assert_eq!(h.app.tabs.current().editor.view, View::Live);
+}
+
+#[test]
+fn bullet_can_be_selected_backwards_from_the_active_text() {
+    let mut h = draft("+   第一项");
+    let field = h.get(Role::MultilineTextInput, "当前段落").rect();
+    let dot = h.get(Role::Label, "•").rect();
+    h.drag_at(after(field, "第一"), (dot.x + 1., dot.y + 7.));
+    assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("+   第一"));
+    h.shortcut(Shortcut::new(Key::Right).shift());
+    assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("第一"));
+    h.type_text("新");
+    assert_eq!(h.app.tabs.current().document.source, "+   新项");
+}
+
+#[test]
+fn bullet_delete_and_composition_use_the_same_boundary() {
+    let mut h = draft("-   事项");
+    h.key(Key::Home);
+    h.key(Key::Left);
+    h.settle();
+    let dot = h.get(Role::Label, "•").rect();
+    h.compose("yi");
+    h.settle();
+    assert!((h.output().ime_area.unwrap().x - dot.x).abs() < 2.);
+    assert_eq!(h.app.tabs.current().document.source, "-   事项");
+    h.compose("");
+    h.key(Key::Delete);
+    assert_eq!(h.app.tabs.current().document.source, "事项");
+    h.key(Key::Undo);
+    assert_eq!(h.app.tabs.current().document.source, "-   事项");
+}

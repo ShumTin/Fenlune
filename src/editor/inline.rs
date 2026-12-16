@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
-use cpui::{Key, Rect, TextSelection, Ui};
+use cpui::{Font, Key, Rect, TextSelection, Ui};
 
 use crate::reader::{Block, Fragment, Inline, InlineStyle, draw_fragments, hit};
 
@@ -162,12 +162,20 @@ impl<'a> Projection<'a> {
         start..end
     }
 
+    pub fn font(&self, size: f32) -> Font {
+        if self.block.is_some_and(|b| !b.editable()) {
+            Font::mono(size)
+        } else {
+            Font::ui(size)
+        }
+    }
+
     pub fn offset_at(&self, ui: &Ui<'_>, bounds: Rect, point: (f32, f32), advance: f32) -> usize {
         let pos = hit::offset_at(
             ui,
             &self.text,
             0..self.text.len(),
-            None,
+            hit::Content::Raw(self.font(ui.theme().font_size)),
             bounds,
             point,
             advance,
