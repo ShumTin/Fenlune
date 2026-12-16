@@ -453,6 +453,100 @@ fn ink(h: &Harness<Fenlune>, area: Rect) -> usize {
 }
 
 #[test]
+fn neighbouring_bold_english_and_inline_code_keep_chinese_glyphs_unchanged() {
+    let setup = Setup::new()
+        .size(960, 460)
+        .scale(1.)
+        .theme(style::light())
+        .fonts(style::fonts());
+    let mut h = Harness::with(setup, Fenlune::default());
+    let chinese = "在系统资源管理器中显示";
+    let raw =
+        format!("**{chinese}**\n\n**{chinese}** **PDF**\n\n**{chinese}** **PDF** `Ctrl`\n\n末段");
+    h.type_text(&raw);
+    h.settle();
+    let width = FontSystem::new(&style::fonts())
+        .unwrap()
+        .measure(Font::ui(16.), chinese);
+    let pixels = |label: &str| {
+        let area = h.get(Role::Label, label).rect();
+        ink(&h, Rect::new(area.x, area.y, width, area.h))
+    };
+    let expected = pixels(chinese);
+    assert!(expected > 0);
+    assert_eq!(pixels(&format!("{chinese} PDF")), expected);
+    assert_eq!(pixels(&format!("{chinese} PDF Ctrl")), expected);
+}
+
+#[test]
+fn removing_a_bullet_keeps_the_next_lines_and_bold_glyphs_in_place() {
+    for above in ["**导出为 PDF**", "按 `Ctrl+F` 查找"] {
+        let setup = Setup::new()
+            .size(980, 480)
+            .scale(1.)
+            .theme(style::light())
+            .fonts(style::fonts());
+        let mut h = Harness::with(setup, Fenlune::default());
+        let text =
+            format!("前文\n\n- {above}\n- **在系统资源管理器中显示**打开文稿。\n- 末项\n\n后文");
+        let start = text.find("- **在").unwrap();
+        h.type_text(&text);
+        h.app.tabs.current_mut().editor.jump(start + 2);
+        h.settle();
+        let baseline = h.get(Role::Label, "前文").rect();
+        let below = h.get(Role::Label, "末项").rect();
+        let before = h.output().ime_area.unwrap();
+        assert_eq!(before.x - baseline.x, 24.);
+        let sample = |caret: Rect| Rect::new(caret.x + 4., caret.y, 148., caret.h);
+        let bold = ink(&h, sample(before));
+        assert!(bold > 0);
+        h.key(Key::Backspace);
+        h.settle();
+        let after = h.output().ime_area.unwrap();
+        assert_eq!(
+            h.app.tabs.current().document.source,
+            text.replacen("- **在", "**在", 1)
+        );
+        assert_eq!((after.y, after.h), (before.y, before.h));
+        assert_eq!(h.get(Role::Label, "末项").rect(), below);
+        assert_eq!(ink(&h, sample(after)), bold, "{above}");
+        assert_eq!(after.x, baseline.x);
+        h.key(Key::Undo);
+        h.settle();
+        assert_eq!(h.app.tabs.current().document.source, text);
+        assert_eq!(h.output().ime_area.unwrap(), before);
+    }
+}
+
+#[test]
+fn hidden_list_markup_does_not_reserve_an_extra_wrapped_line() {
+    let setup = Setup::new()
+        .size(884, 540)
+        .scale(1.)
+        .theme(style::light())
+        .fonts(style::fonts());
+    let mut h = Harness::with(setup, Fenlune::default());
+    let line = format!("按 `Ctrl+F`，{}", "**查找** 资料。".repeat(6));
+    let text = format!("- {line}\n- 下一项\n- 末项\n\n后文");
+    h.type_text(&text);
+    h.settle();
+    let first = h.get(Role::Label, &line.replace(['`', '*'], "")).rect();
+    let next = h.get(Role::Label, "下一项").rect();
+    let last = h.get(Role::Label, "末项").rect();
+    assert_eq!(next.y - first.bottom(), last.y - next.bottom());
+    h.app
+        .tabs
+        .current_mut()
+        .editor
+        .jump(text.find("下一项").unwrap());
+    h.settle();
+    h.key(Key::Backspace);
+    h.settle();
+    assert_eq!(h.output().ime_area.unwrap().y, next.y);
+    assert_eq!(h.get(Role::Label, "末项").rect(), last);
+}
+
+#[test]
 fn heading_and_bold_text_keep_their_weight_and_width_after_activation() {
     let fonts = FontSystem::new(&cpui_test::fonts()).unwrap();
     let sample = "WiilllWiilllWiilll";

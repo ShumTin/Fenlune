@@ -1,7 +1,7 @@
 use cpui::accesskit::Role;
 use cpui::{Font, Metrics, Painter, Rect, Sizing, Ui};
 
-use super::{Fragment, hit};
+use super::{Fragment, Weight, hit};
 use crate::style::code_size;
 
 // CPUI 的富文本只能给整段设置字号。含行内代码的段落改用命中测试的分行结果，
@@ -154,13 +154,15 @@ impl<'a> Layout<'a> {
                 theme.foreground
             };
             if part.text != "\t" {
-                let font = if part.italic {
-                    span.font.italic()
-                } else {
-                    span.font
-                };
+                let mut font = span.font;
+                if part.italic {
+                    font = font.italic();
+                }
+                if part.weight == Weight::Bold {
+                    font = font.bold();
+                }
                 p.text(font, (rect.x, span.top), part.text, ink);
-                if part.bold && !part.code {
+                if part.weight == Weight::Overprint {
                     p.text(font, (rect.x + 0.8, span.top), part.text, ink);
                 }
             }

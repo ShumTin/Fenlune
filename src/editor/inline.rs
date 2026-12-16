@@ -116,10 +116,6 @@ impl<'a> Projection<'a> {
         self.markers.iter().filter(|m| m.shown.is_empty())
     }
 
-    pub fn folded(&self) -> bool {
-        self.hidden().next().is_some()
-    }
-
     fn visible(&self, pos: usize) -> usize {
         let hidden: usize = self
             .hidden()
@@ -282,21 +278,24 @@ impl<'a> Projection<'a> {
         }
     }
 
-    fn fragments(&self) -> Vec<Fragment<'_>> {
+    fn fragments(&self, ui: &Ui<'_>) -> Vec<Fragment<'_>> {
         let heading = self.block.is_some_and(Block::is_heading);
         let mut from = 0;
         let mut styles = Vec::new();
         let mut fragments = Vec::new();
         for marker in &self.markers {
             if marker.shown.start > from {
-                fragments.push(Fragment {
+                let mut part = Fragment {
                     text: &self.text[from..marker.shown.start],
-                    bold: heading || styles.contains(&InlineStyle::Bold),
                     italic: styles.contains(&InlineStyle::Italic),
                     link: styles.contains(&InlineStyle::Link),
                     code: styles.contains(&InlineStyle::Code),
                     ..Default::default()
-                });
+                };
+                if heading || styles.contains(&InlineStyle::Bold) {
+                    part = part.bold(ui);
+                }
+                fragments.push(part);
             }
             if !marker.shown.is_empty() {
                 fragments.push(Fragment {
@@ -314,11 +313,11 @@ impl<'a> Projection<'a> {
             from = marker.shown.end;
         }
         if from < self.text.len() {
-            fragments.push(Fragment {
+            let part = Fragment {
                 text: &self.text[from..],
-                bold: heading,
                 ..Default::default()
-            });
+            };
+            fragments.push(if heading { part.bold(ui) } else { part });
         }
         fragments
     }
@@ -327,7 +326,7 @@ impl<'a> Projection<'a> {
         let selected = selection.start.min(selection.end)..selection.start.max(selection.end);
         let mut parts = Vec::new();
         let mut start = 0;
-        for part in self.fragments() {
+        for part in self.fragments(ui) {
             let end = start + part.text.len();
             if selected.is_empty() || selected.start >= end || selected.end <= start {
                 parts.push(part);
@@ -341,6 +340,6 @@ impl<'a> Projection<'a> {
     }
 
     pub fn show_styles(&self, ui: &mut Ui<'_>) {
-        draw_fragments(ui, &self.fragments()).aria_value("");
+        draw_fragments(ui, &self.fragments(ui)).aria_value("");
     }
 }

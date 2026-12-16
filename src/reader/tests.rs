@@ -134,6 +134,32 @@ fn byte_offsets_point_to_the_whole_item_without_its_children() {
 }
 
 #[test]
+fn live_list_parts_preserve_document_offsets_links_and_intended_continuations() {
+    let source = "前文\n\n- [链接][id]\n**中文**\n\n[id]: example.md";
+    let reader = Reader::parse(source);
+    let item = &reader.blocks[1];
+    let [listed, plain] = item.list_parts(source).unwrap();
+    assert_eq!(&source[listed.range.clone()], "- [链接][id]");
+    assert_eq!(listed.bullet, item.bullet);
+    let Body::Prose(_, runs) = &listed.body else {
+        panic!()
+    };
+    assert!(runs.iter().any(|r| r.link && r.text == "链接"));
+    assert_eq!(&source[plain.range.clone()], "**中文**");
+    assert_eq!(&source[plain.inline[0].inner.clone()], "中文");
+    assert!(plain.bullet.is_none());
+    for raw in [
+        "- 甲\n  缩进续行",
+        "- **跨行\n粗体**",
+        "> - 引用\n> 续行",
+        "- `跨行\n代码`",
+    ] {
+        let reader = Reader::parse(raw);
+        assert!(reader.blocks[0].list_parts(raw).is_none(), "{raw}");
+    }
+}
+
+#[test]
 fn mapping_rejects_invalid_boundaries_and_keeps_blank_documents_editable() {
     assert!(source_lines("🌙", 1..4).is_none());
     assert!(source_lines("🌙", 0..5).is_none());

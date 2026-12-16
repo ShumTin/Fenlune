@@ -2,7 +2,8 @@ use std::iter::Peekable;
 use std::ops::Range;
 use std::sync::OnceLock;
 
-use cpui::{Color, Element, Font, Response, RichText, Sizing, Ui};
+use cpui::accesskit::Role;
+use cpui::{Color, Element, Font, Rect, Response, RichText, Sizing, Ui};
 use pulldown_cmark::{
     CodeBlockKind, Event, HeadingLevel, OffsetIter, Options, Parser, Tag, TagEnd,
 };
@@ -40,6 +41,24 @@ pub(crate) struct Bullet {
     pub content: usize,
 }
 
+impl Bullet {
+    // 圆点只在首行居中绘制，不让字体的符号字形决定缩进和行高。
+    pub(crate) fn draw(ui: &mut Ui<'_>, line: f32) {
+        let size = ui.theme().font_size;
+        let diameter = (size * 0.3).round();
+        ui.canvas(size, line)
+            .pointer_events_none()
+            .aria_role(Role::Label)
+            .aria_value("•")
+            .paint(|p| {
+                let (w, h) = p.size();
+                let dot = Rect::new((w - diameter) / 2., (h - diameter) / 2., diameter, diameter);
+                let color = p.theme().foreground.alpha(0.4);
+                p.rounded(dot, diameter / 2., color);
+            });
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Inline {
     pub outer: Range<usize>,
@@ -74,6 +93,7 @@ struct CodeSpan {
     source: Range<usize>,
 }
 
+#[derive(Clone)]
 #[cfg_attr(test, derive(Debug, PartialEq))]
 struct Run {
     span: Range<usize>,
@@ -85,6 +105,20 @@ struct Run {
 }
 
 impl Run {
+    fn fragment(&self, ui: &Ui<'_>, heading: Option<HeadingLevel>) -> Fragment<'_> {
+        let part = Fragment {
+            text: &self.text,
+            code: self.style == Style::Code,
+            italic: self.italic,
+            ..Default::default()
+        };
+        if self.bold || heading.is_some() {
+            part.bold(ui)
+        } else {
+            part
+        }
+    }
+
     // 只折叠已确认能展开的行内链接目标。阅读与导出始终保留完整地址。
     fn visible(&self) -> bool {
         self.style != Style::Destination || !self.link
@@ -119,7 +153,7 @@ impl Run {
     }
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 #[cfg_attr(test, derive(Debug))]
 enum Style {
     Plain,
@@ -646,6 +680,10 @@ impl Block {
     fn marker(ui: &mut Ui<'_>, text: &str) {
         let theme = ui.theme();
         let size = theme.font_size / theme.text_scale;
+        if text == "•" {
+            Bullet::draw(ui, (size * 1.9).round() * theme.text_scale);
+            return;
+        }
         ui.text(text)
             .font_semibold()
             .text_color(theme.accent)
@@ -676,6 +714,9 @@ impl Block {
                 .gap(14)
                 .rounded_r(4);
         }
+        if self.bullet.is_some() {
+            row = row.gap(0);
+        }
         row.children(|ui| {
             if self.quotes > 0 {
                 ui.column()
@@ -686,7 +727,16 @@ impl Block {
                     .children(|_| {});
             }
             if let Some(marker) = &self.marker {
-                show_marker(ui, marker);
+                if self.bullet.is_some() {
+                    let inset = if self.quotes > 0 {
+                        14.
+                    } else {
+                        theme.font_size / 2.
+                    };
+                    ui.stack().ml(inset).children(|ui| show_marker(ui, marker));
+                } else {
+                    show_marker(ui, marker);
+                }
             } else if self.depth > 0 {
                 ui.column().w(8).children(|_| {});
             }
@@ -757,17 +807,8 @@ fn show_prose(ui: &mut Ui<'_>, heading: Option<HeadingLevel>, runs: &[Run]) {
         None => (base, (base * 1.9).round()),
     };
     if runs.iter().any(|r| r.style == Style::Code) {
-        let parts: Vec<_> = runs
-            .iter()
-            .map(|run| Fragment {
-                text: &run.text,
-                code: run.style == Style::Code,
-                bold: run.bold || heading.is_some(),
-                italic: run.italic,
-                ..Default::default()
-            })
-            .collect();
         ui.with_theme(theme.with_font_size(size), |ui| {
+            let parts: Vec<_> = runs.iter().map(|run| run.fragment(ui, heading)).collect();
             ui.column().w_fill().children(|ui| {
                 mixed::Layout::new(ui, &parts, height * theme.text_scale).label(ui);
             });
@@ -794,10 +835,18 @@ fn show_prose(ui: &mut Ui<'_>, heading: Option<HeadingLevel>, runs: &[Run]) {
 }
 
 // 即时模式的预览、选区和编辑框使用同一套字形与字宽。
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Weight {
+    #[default]
+    Normal,
+    Bold,
+    Overprint,
+}
+
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Fragment<'a> {
     pub text: &'a str,
-    pub bold: bool,
+    pub weight: Weight,
     pub italic: bool,
     pub link: bool,
     pub syntax: bool,
@@ -806,6 +855,23 @@ pub(crate) struct Fragment<'a> {
 }
 
 impl<'a> Fragment<'a> {
+    // 在折行和选区切分前逐段确定字重，只有改变字宽的片段才需要原位重描。
+    pub fn bold(mut self, ui: &Ui<'_>) -> Self {
+        if self.code {
+            return self;
+        }
+        let fonts = ui.font_system();
+        let face = Font::ui(ui.theme().font_size);
+        self.weight =
+            if (fonts.measure(face, self.text) - fonts.measure(face.bold(), self.text)).abs() > 0.1
+            {
+                Weight::Overprint
+            } else {
+                Weight::Bold
+            };
+        self
+    }
+
     pub fn highlight(self, range: Range<usize>, color: Color) -> impl Iterator<Item = Self> {
         [
             Self {
@@ -836,14 +902,8 @@ fn live_fragments<'a>(
     let theme = ui.theme();
     let mut parts = Vec::with_capacity(runs.len());
     for run in runs.iter().filter(|r| r.visible()) {
-        let part = Fragment {
-            text: &run.text,
-            bold: run.bold || heading.is_some(),
-            italic: run.italic,
-            link: run.link,
-            code: run.style == Style::Code,
-            ..Default::default()
-        };
+        let mut part = run.fragment(ui, heading);
+        part.link = run.link;
         let Some(range) = selected(run) else {
             parts.push(part);
             continue;
@@ -858,13 +918,8 @@ pub(crate) fn draw_fragments<'u, 'a>(
     parts: &[Fragment<'_>],
 ) -> Element<'u, 'a, RichText<()>> {
     let theme = ui.theme();
-    let fonts = ui.font_system();
-    let face = Font::ui(theme.font_size);
-    // 粗体会改变进宽时，在原位重描，避免实际字间和原生输入光标错位。
-    let overprint = parts.iter().any(|p| {
-        p.bold && (fonts.measure(face, p.text) - fonts.measure(face.bold(), p.text)).abs() > 0.1
-    });
-    if overprint {
+    let layered = parts.iter().any(|part| part.weight == Weight::Overprint);
+    if layered {
         ui.rich_text::<()>(|line| {
             for part in parts {
                 let mut span = line.text(part.text);
@@ -875,7 +930,7 @@ pub(crate) fn draw_fragments<'u, 'a>(
                 if let Some(color) = part.background {
                     span = span.bg(color);
                 }
-                if !part.bold {
+                if part.weight != Weight::Overprint {
                     span.text_color(theme.foreground.alpha(0.));
                 }
             }
@@ -890,7 +945,7 @@ pub(crate) fn draw_fragments<'u, 'a>(
             if part.syntax {
                 span = span.text_color(theme.muted_foreground.alpha(0.75));
             }
-            if part.bold && !overprint {
+            if part.weight == Weight::Bold {
                 span = span.font_bold();
             }
             if part.italic {
@@ -899,7 +954,7 @@ pub(crate) fn draw_fragments<'u, 'a>(
             if part.link {
                 span = span.underline();
             }
-            if !overprint && let Some(color) = part.background {
+            if !layered && let Some(color) = part.background {
                 span.bg(color);
             }
         }

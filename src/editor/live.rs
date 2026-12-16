@@ -3,7 +3,7 @@ use std::ops::Range;
 use cpui::{Font, Key, Place, Rect, Response, Sizing, TextSelection, Theme, Ui};
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::reader::{Block, Bullet, InlineStyle, Reader, hit};
+use crate::reader::{Block, Bullet, Reader, hit};
 use crate::style::{CODE_SCALE, code_line_height};
 
 use super::inline::{self, Projection};
@@ -90,10 +90,22 @@ pub(super) struct LivePage {
 
 pub(super) struct Row {
     range: Range<usize>,
-    block: Option<usize>,
+    block: Option<RowBlock>,
+}
+
+enum RowBlock {
+    Parsed(usize),
+    Part(Box<Block>),
 }
 
 impl Row {
+    fn block<'a>(&'a self, reader: &'a Reader) -> Option<&'a Block> {
+        match self.block.as_ref()? {
+            RowBlock::Parsed(i) => Some(&reader.blocks[*i]),
+            RowBlock::Part(block) => Some(block),
+        }
+    }
+
     fn preview(
         &self,
         ui: &mut Ui<'_>,
@@ -132,14 +144,16 @@ impl Row {
             return Some(area);
         };
         let bounds = block.show_live(ui, source, selection);
-        if block.is_code() || block.editable() && !block.plain_text(source) {
+        if block.is_code()
+            || block.editable() && block.inline.is_empty() && !block.plain_text(source)
+        {
             measure_source(ui, source, block);
         }
         bounds
     }
 }
 
-// 标记与渲染文本可能在不同位置折行。收起标记时也保留完整源码需要的高度。
+// 为块级标记保留编辑高度。折叠的行内标记不参与折行和占位。
 fn measure_source(ui: &mut Ui<'_>, source: &str, block: &Block) {
     ui.column()
         .w_fill()
@@ -160,27 +174,7 @@ fn measure_source(ui: &mut Ui<'_>, source: &str, block: &Block) {
                 });
                 return;
             }
-            if block
-                .inline
-                .iter()
-                .any(|part| part.style == InlineStyle::Code)
-            {
-                let shown = Projection::new(source, range.clone(), Some(block), range);
-                let width = ui.available_width();
-                let (line, advance) = line_metrics(ui);
-                let last = hit::inline_cursor(
-                    ui,
-                    &shown.text,
-                    &shown.code,
-                    shown.text.len(),
-                    width,
-                    advance,
-                )
-                .0;
-                ui.column().w_fill().h(last.y + line);
-            } else {
-                ui.text(&source[range]).aria_value("").w_fill();
-            }
+            ui.text(&source[range]).aria_value("").w_fill();
         });
 }
 
@@ -203,10 +197,17 @@ fn collect_rows(rows: &mut Vec<Row>, source: &str, reader: &Reader) {
             if start < block.range.start {
                 push_gap_rows(rows, start, &source[start..block.range.start - 1]);
             }
-            rows.push(Row {
-                range: block.range.clone(),
-                block: Some(i),
-            });
+            if let Some(parts) = block.list_parts(source) {
+                rows.extend(parts.map(|part| Row {
+                    range: part.range.clone(),
+                    block: Some(RowBlock::Part(Box::new(part))),
+                }));
+            } else {
+                rows.push(Row {
+                    range: block.range.clone(),
+                    block: Some(RowBlock::Parsed(i)),
+                });
+            }
             start = block.range.end + 1;
         }
     }
@@ -458,7 +459,7 @@ impl<'a> Paragraph<'a> {
         let revealed = previous
             .filter(|p| p.start == row.range.start && ui.input().down)
             .map_or((selected.start, selected.end), |p| p.revealed);
-        let block = row.block.map(|i| &self.reader.blocks[i]);
+        let block = row.block(self.reader);
         let inline = block.map_or(&[][..], |b| b.inline.as_slice());
         let range = block.map_or_else(|| row.range.clone(), Block::content_range);
         // 被折叠的列表前缀也属于文稿。局部框无法表达的选区交给全文处理。
@@ -493,7 +494,7 @@ impl<'a> Paragraph<'a> {
             .h_fill()
             .show(|ui, index| {
                 let row = &self.rows[index];
-                let block = row.block.map(|i| &self.reader.blocks[i]);
+                let block = row.block(self.reader);
                 let style = match block {
                     Some(b) => theme.with_font_size(b.live_size(base)),
                     None => theme,
@@ -535,8 +536,8 @@ impl<'a> Paragraph<'a> {
                 let show = |ui: &mut Ui<'_>| {
                     // 圆点和缩进只创建一次，文本测量、预览与输入框共享剩余宽度。
                     if let (Some(b), Some(prefix)) = (block, bullet) {
-                        let marker = |ui: &mut Ui<'_>, text: &str| {
-                            dot = Some(bullet::Dot::show(ui, text, prefix, &selected, full));
+                        let marker = |ui: &mut Ui<'_>, _: &str| {
+                            dot = Some(bullet::Dot::show(ui, prefix, &selected, full));
                         };
                         ui.stack()
                             .w_fill()
@@ -694,12 +695,6 @@ impl<'a> Paragraph<'a> {
                 .pb(if block.is_code() { 0. } else { advance - line })
                 .opacity(0.)
                 .children(|ui| block.measure_live(ui));
-            if projection.folded() {
-                ui.column()
-                    .w_fill()
-                    .pb(advance - line)
-                    .children(|ui| measure_source(ui, self.source, block));
-            }
         }
         let margin = block.map_or(0., Block::source_top);
         let code_pad = ui.theme().font_size / CODE_SCALE;
@@ -796,9 +791,9 @@ impl<'a> Paragraph<'a> {
         let edge = wrap::line_end(ui, previous, projection, expected);
         let styled = projection.styled() && ui.input().preedit.is_empty();
         let source = self.rows[self.index]
-            .block
+            .block(self.reader)
             .filter(|_| ui.input().preedit.is_empty())
-            .and_then(|i| self.reader.blocks[i].highlighted_source(self.source));
+            .and_then(|block| block.highlighted_source(self.source));
         let mixed = (!projection.code.is_empty()).then(|| projection.layout(ui, expected));
         let height = match &mixed {
             Some(layout) => Some(layout.height() + advance - line),
@@ -861,7 +856,7 @@ impl<'a> Paragraph<'a> {
         local: Range<usize>,
         projection: &Projection<'_>,
     ) -> Option<Range<usize>> {
-        let block = &self.reader.blocks[self.rows[self.index].block?];
+        let block = self.rows[self.index].block(self.reader)?;
         // 三击选中当前段的完整正文，包含两端隐藏的标记，保留列表圆点。
         if local == (0..projection.text.len()) {
             return Some(block.content_range());
@@ -898,8 +893,8 @@ impl<'a> Paragraph<'a> {
             .unframed()
             .multiline(1);
         if self.rows[self.index]
-            .block
-            .is_some_and(|i| !self.reader.blocks[i].editable())
+            .block(self.reader)
+            .is_some_and(|block| !block.editable())
         {
             field = field.mono();
         }

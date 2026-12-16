@@ -30,7 +30,76 @@ impl Reader {
     }
 }
 
+// 复用全文解析得到的链接和样式，只切开合并过换行符的普通文字。
+fn split_runs(source: &str, runs: &[Run], at: usize) -> Option<[Vec<Run>; 2]> {
+    let mut parts = [Vec::new(), Vec::new()];
+    for run in runs {
+        if run.span.end <= at {
+            parts[0].push(run.clone());
+        } else if run.span.start > at {
+            parts[1].push(run.clone());
+        } else if run.text != "\n" {
+            run.origin(source)?;
+            let ranges = [run.span.start..at, at + 1..run.span.end];
+            for (part, span) in parts.iter_mut().zip(ranges) {
+                if !span.is_empty() {
+                    part.push(Run {
+                        text: source[span.clone()].to_owned(),
+                        span,
+                        bold: run.bold,
+                        italic: run.italic,
+                        link: run.link,
+                        style: Style::Plain,
+                    });
+                }
+            }
+        }
+    }
+    Some(parts)
+}
+
 impl Block {
+    // 删除圆点后，Markdown 仍可把顶格的下一行解析为前一项的续行。
+    // 即时编辑按实际缩进分开布局，保留显式缩进和跨行格式，阅读和导出仍用原块。
+    pub(crate) fn list_parts(&self, source: &str) -> Option<[Block; 2]> {
+        let bullet = self.bullet?;
+        let Body::Prose(None, runs) = &self.body else {
+            return None;
+        };
+        if self.depth != 1 || self.quotes != 0 {
+            return None;
+        }
+        let at = source[bullet.content..self.range.end]
+            .match_indices('\n')
+            .map(|(i, _)| bullet.content + i)
+            .find(|&pos| !source[pos + 1..].starts_with([' ', '\t']))?;
+        if self.inline.iter().any(|m| m.outer.contains(&at)) {
+            return None;
+        }
+        let [head, tail] = split_runs(source, runs, at)?;
+        let i = self.inline.partition_point(|m| m.outer.start < at);
+        Some([
+            Block {
+                range: self.range.start..at,
+                bullet: self.bullet,
+                inline: self.inline[..i].to_vec(),
+                body: Body::Prose(None, head),
+                depth: self.depth,
+                marker: self.marker.clone(),
+                quotes: 0,
+            },
+            Block {
+                range: at + 1..self.range.end,
+                bullet: None,
+                inline: self.inline[i..].to_vec(),
+                body: Body::Prose(None, tail),
+                depth: 0,
+                marker: None,
+                quotes: 0,
+            },
+        ])
+    }
+
     fn plain_run(&self) -> Option<&Run> {
         let Body::Prose(_, runs) = &self.body else {
             return None;

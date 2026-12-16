@@ -59,7 +59,6 @@ impl Dot {
 
     pub fn show(
         ui: &mut Ui<'_>,
-        text: &str,
         prefix: Bullet,
         selection: &Range<usize>,
         full: &Response,
@@ -84,13 +83,9 @@ impl Dot {
                     .absolute()
                     .inset(0)
                     .left(Self::CARET_X)
-                    .right(-10)
                     .bg(theme.selection);
             }
-            ui.text(text)
-                .font_semibold()
-                .text_color(theme.muted_foreground)
-                .line_height(line / theme.text_scale);
+            Bullet::draw(ui, line);
         });
         Self { prefix, area }
     }
