@@ -1,7 +1,7 @@
 use std::ops::RangeInclusive;
 
 use cpui::accesskit::Role;
-use cpui::{CursorIcon, Key, Rect, Response, Sizing, Ui};
+use cpui::{Color, CursorIcon, FillRule, Key, Painter, Path, Response, Sizing, Ui};
 
 use crate::style::Palette;
 
@@ -59,13 +59,7 @@ impl Splitter {
             .paint(|p| {
                 let response = p.response();
                 if response.hovered() || response.pressed() || response.focus_ring() > 0. {
-                    let (w, h) = p.size();
-                    let bar = if w < h {
-                        Rect::new((w - 3.) / 2., 0., 3., h)
-                    } else {
-                        Rect::new(0., (h - 3.) / 2., w, 3.)
-                    };
-                    p.rect(bar, highlight);
+                    draw_highlight(p, highlight);
                 }
             });
         ui.grab(&response);
@@ -110,4 +104,23 @@ impl Splitter {
             ui.request_repaint();
         }
     }
+}
+
+fn draw_highlight(p: &mut Painter<'_>, color: Color) {
+    let (w, h) = p.size();
+    let (x, y) = (w / 2., h / 2.);
+    let mut path = Path::new();
+    // 两侧用对称的二次曲线，端点半宽 0.5，中点半宽 (0.5 + 2.5) / 2 = 1.5。
+    if w > h {
+        path.move_to(0., y - 0.5)
+            .quad_to(x, y - 2.5, w, y - 0.5)
+            .line_to(w, y + 0.5)
+            .quad_to(x, y + 2.5, 0., y + 0.5);
+    } else {
+        path.move_to(x - 0.5, 0.)
+            .quad_to(x - 2.5, y, x - 0.5, h)
+            .line_to(x + 0.5, h)
+            .quad_to(x + 2.5, y, x + 0.5, 0.);
+    }
+    p.fill_path(path.close(), FillRule::NonZero, color);
 }

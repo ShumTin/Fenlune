@@ -35,7 +35,7 @@ fn docked_separator_meets_the_top_edge_and_disappears_with_the_sidebar() {
 }
 
 #[test]
-fn hovering_each_splitter_highlights_three_pixels_without_moving_content() {
+fn hovered_splitters_taper_from_three_pixels_at_the_center_towards_both_ends() {
     for theme in [style::light(), style::dark()] {
         let setup = Setup::new().size(960, 680).scale(1.).theme(theme);
         let mut h = Harness::with(setup, Fenlune::with_draft());
@@ -43,6 +43,7 @@ fn hovering_each_splitter_highlights_three_pixels_without_moving_content() {
         h.settle();
         let original = h.snapshot().pixels.to_vec();
         for (name, step) in [("最近打开高度", 960), ("侧栏宽度", 1)] {
+            let rect = h.get(Role::Splitter, name).rect();
             let center = h.get(Role::Splitter, name).center();
             let offset = center.1 as usize * 960 + center.0 as usize;
             h.move_to(center);
@@ -53,6 +54,16 @@ fn hovering_each_splitter_highlights_three_pixels_without_moving_content() {
                 let pos = offset - 3 * step + i * step;
                 assert_eq!(active.pixels[pos] != original[pos], (2..=4).contains(&i));
             }
+            // 沿中心线两侧各取一列像素，越靠近端点，灰线覆盖应越少。
+            let span = rect.w.max(rect.h) as usize;
+            let along = 960 / step;
+            let delta = |i: usize| (active.pixels[i] & 255).abs_diff(original[i] & 255);
+            for side in [offset - step, offset + step] {
+                let mid = span / 4 * along;
+                let end = (span / 2 - 3) * along;
+                assert!(delta(side) > delta(side - mid) && delta(side - mid) > delta(side - end));
+                assert!(delta(side) > delta(side + mid) && delta(side + mid) > delta(side + end));
+            }
             h.move_to((700., 400.));
             h.settle();
             assert_eq!(h.snapshot().pixels[offset], original[offset]);
@@ -62,7 +73,11 @@ fn hovering_each_splitter_highlights_three_pixels_without_moving_content() {
 
 #[test]
 fn splitters_follow_release_and_restore_sizes_after_a_small_window() {
+    let dir = tempdir().unwrap();
+    let root = dir.path().join("目录");
+    fs::create_dir(&root).unwrap();
     let mut h = Harness::new(Fenlune::start(None));
+    h.app.sidebar.add_folder(root).unwrap();
     h.resize(1024, 700);
     h.settle();
     let edge = h.get(Role::Splitter, "侧栏宽度").center();
@@ -79,7 +94,7 @@ fn splitters_follow_release_and_restore_sizes_after_a_small_window() {
     h.resize(700, 300);
     h.settle();
     assert!(h.get(Role::Splitter, "侧栏宽度").center().0 <= 260.);
-    assert!(h.get(Role::Button, "文件夹").rect().bottom() + 34. <= 300. - 32.);
+    assert!(h.get(Role::Link, "目录").rect().bottom() <= 300. - 32.);
     h.resize(1024, 700);
     h.settle();
     assert_eq!(h.get(Role::Splitter, "侧栏宽度").center().0, wide);
@@ -113,6 +128,9 @@ fn group_headers_fold_independently_and_retain_the_dragged_height() {
     let origin = h.get(Role::Splitter, "最近打开高度").center();
     let first = h.get(Role::Link, "10.md").rect();
     let seventh = h.get(Role::Link, "4.md").rect();
+    assert!(first.h >= 24. && first.h <= 28.);
+    assert_eq!(first.h, h.get(Role::Link, "文件树").rect().h);
+    assert!(seventh.y - first.y <= 6. * 28.);
     assert!(seventh.bottom() <= origin.1);
     assert!(origin.1 < seventh.bottom() + first.h);
     assert_eq!(h.move_to(origin).cursor, CursorIcon::ResizeVertical);
@@ -225,6 +243,9 @@ fn hovered_folders_create_distinct_files_without_toggling_or_overwriting() {
     h.settle();
     let button = h.get(Role::Button, create).rect();
     assert!(button.x > h.get(Role::Link, "随记").center().0);
+    let row = h.get(Role::Link, "随记").rect();
+    assert!(button.y >= row.y && button.bottom() <= row.bottom());
+    assert!((button.y + button.h / 2. - row.y - row.h / 2.).abs() <= 0.5);
     h.click(Role::Button, create);
     h.settle();
     let path = child.join("未命名 2.md");

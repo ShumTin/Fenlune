@@ -17,7 +17,8 @@ mod splitter;
 #[cfg(test)]
 mod tests;
 
-const ROW_HEIGHT: f32 = 34.;
+const FILE_ROW: f32 = 28.;
+const OUTLINE_ROW: f32 = 34.;
 const GROUP_HEADER: f32 = 36.;
 const HEADER: f32 = 45.;
 pub(crate) const FOOTER: f32 = 32.;
@@ -33,7 +34,7 @@ impl Default for FileGroups {
         Self {
             recent_open: true,
             folders_open: true,
-            height: Splitter::new(GROUP_HEADER + 7. * ROW_HEIGHT + 6.),
+            height: Splitter::new(GROUP_HEADER + 7. * FILE_ROW + 6.),
         }
     }
 }
@@ -302,7 +303,7 @@ impl Sidebar {
         let mut action = None;
         ui.list(self.headings.len())
             .h_fill()
-            .row_height(ROW_HEIGHT)
+            .row_height(OUTLINE_ROW)
             .show(|ui, index| {
                 let heading = &self.headings[index];
                 let title = if heading.title.trim().is_empty() {
@@ -327,8 +328,8 @@ impl Sidebar {
 
     fn files(&mut self, ui: &mut Ui<'_>, tabs: &[TabInfo<'_>], active: u64) -> Option<SideAction> {
         let room = ui.window_size().1.floor() - chrome::HEIGHT - HEADER - FOOTER - 1.;
-        let min = GROUP_HEADER + ROW_HEIGHT + 6.;
-        let limits = min..=(room - GROUP_HEADER - ROW_HEIGHT).max(min);
+        let min = GROUP_HEADER + FILE_ROW + 6.;
+        let limits = min..=(room - GROUP_HEADER - FILE_ROW).max(min);
         group_header(ui, "最近打开", &mut self.groups.recent_open);
         let height = if !self.groups.recent_open {
             GROUP_HEADER
@@ -381,7 +382,7 @@ impl Sidebar {
         let mut action = None;
         ui.list(self.recent.paths.len())
             .h_fill()
-            .row_height(ROW_HEIGHT)
+            .row_height(FILE_ROW)
             .show(|ui, row| {
                 let path = &self.recent.paths[row];
                 if show_path(ui, path, 0, EntryKind::File, tabs, active).is_some() {
@@ -401,7 +402,7 @@ impl Sidebar {
         let mut toggle = None;
         ui.list(self.entries.len())
             .h_fill()
-            .row_height(ROW_HEIGHT)
+            .row_height(FILE_ROW)
             .show(|ui, index| {
                 let entry = &self.entries[index];
                 match show_path(ui, &entry.path, entry.depth, entry.kind, tabs, active) {
@@ -490,6 +491,10 @@ struct Item<'a> {
 impl Item<'_> {
     fn show(&self, ui: &mut Ui<'_>) -> Option<ItemAction> {
         let colors = Palette::get(ui);
+        let (height, base) = match self.kind {
+            Some(_) => (FILE_ROW, ui.theme().with_font_size(12)),
+            None => (OUTLINE_ROW, ui.theme()),
+        };
         let theme = Theme {
             foreground: if self.selected {
                 colors.accent
@@ -501,9 +506,9 @@ impl Item<'_> {
             } else {
                 colors.mist
             },
-            row_height: 32.0,
+            row_height: height - 2.,
             radius_sm: 6.0,
-            ..ui.theme()
+            ..base
         };
         let composing = !ui.input().preedit.is_empty();
         let folder = matches!(self.kind, Some(EntryKind::Expanded | EntryKind::Collapsed));
@@ -513,7 +518,7 @@ impl Item<'_> {
             .w_fill()
             .mx(10)
             .my(1)
-            .h(32)
+            .h(theme.row_height)
             .rounded(6)
             .when(self.selected, |row| row.bg(colors.select))
             .when(!self.selected, |row| row.hover(|s| s.bg(colors.mist)))
@@ -573,7 +578,7 @@ impl Item<'_> {
                 .aria_label(format_args!("在{}中新建文件", self.label))
                 .absolute()
                 .right(14)
-                .top(5)
+                .top((FILE_ROW - theme.control_height_sm) / 2.)
                 .clicked()
         })
     }
@@ -598,10 +603,11 @@ impl Item<'_> {
         };
         let response = item.response();
         if self.dirty {
+            let top = (ui.theme().row_height - 7.) / 2.;
             ui.column()
                 .absolute()
                 .right(12)
-                .top(13)
+                .top(top)
                 .size(7, 7)
                 .rounded_full()
                 .bg(colors.dirty);
