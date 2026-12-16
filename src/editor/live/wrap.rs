@@ -103,7 +103,7 @@ mod tests {
 
     fn code_draft(source: &str) -> Harness<Fenlune> {
         let setup = Setup::new().theme(style::light()).fonts(style::fonts());
-        let mut h = Harness::with(setup, Fenlune::default());
+        let mut h = Harness::with(setup, Fenlune::with_draft());
         h.resize(440, 600);
         h.type_text(source);
         h.settle();

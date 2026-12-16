@@ -9,6 +9,8 @@ use crate::style::Palette;
 use crate::tabs::{Tab, Tabs};
 use crate::workflow::{self, CloseTarget, Flow};
 
+mod welcome;
+
 const SIDEBAR: f32 = 210.0;
 const NARROW: f32 = 700.0;
 
@@ -82,6 +84,7 @@ impl Fenlune {
     fn navigation(&mut self, ui: &mut Ui<'_>, action: TitleAction) {
         match action {
             TitleAction::File(command) => self.command(ui, command),
+            TitleAction::NewTab => self.tabs.new_tab(),
             TitleAction::Activate(id) => self.tabs.activate(id),
             TitleAction::Close(id) => self.close_tab(id),
             TitleAction::CloseAll => self.request_close_all(ui, CloseTarget::Tabs),
@@ -225,7 +228,7 @@ impl Fenlune {
             });
     }
 
-    fn writing_area(&mut self, ui: &mut Ui<'_>, previous: View) {
+    fn editor_controls(&mut self, ui: &mut Ui<'_>, previous: View) {
         let blocked = self.blocked();
         let line = Palette::get(ui).line;
         ui.column().w_fill().h(44).disabled(blocked).children(|ui| {
@@ -244,13 +247,23 @@ impl Fenlune {
             tab.editor
                 .search_bar(ui, &tab.document.source, tab.revision);
         });
+    }
+
+    fn writing_area(&mut self, ui: &mut Ui<'_>, previous: View) {
+        let start = self.tabs.current().is_start();
+        if !start {
+            self.editor_controls(ui, previous);
+        }
         // 侧栏显隐和文稿排序都不能改变输入框身份。
         ui.key("pages", |ui| {
             ui.stack().fill().overflow_hidden().children(|ui| {
+                if start {
+                    self.start_page(ui);
+                }
                 let active = self.tabs.current().id;
                 let theme = ui.theme().with_font_size(self.font_size);
                 ui.with_theme(theme, |ui| {
-                    for tab in &mut self.tabs.pages {
+                    for tab in self.tabs.pages.iter_mut().filter(|tab| !tab.is_start()) {
                         ui.key(tab.id, |ui| {
                             if tab.id == active {
                                 if tab.editor.show(ui, &mut tab.document.source, previous) {
@@ -264,11 +277,15 @@ impl Fenlune {
                 });
             });
         });
-        self.status(ui);
+        if !start {
+            self.status(ui);
+        }
     }
 
     fn keyboard(&mut self, ui: &mut Ui<'_>) -> Option<DocumentAction> {
-        if ui.shortcut_pressed(Shortcut::command(Key::Tab)) {
+        if ui.shortcut_pressed(Shortcut::command('t')) {
+            return Some(DocumentAction::Title(TitleAction::NewTab));
+        } else if ui.shortcut_pressed(Shortcut::command(Key::Tab)) {
             ui.take_key(Key::Tab);
             return Some(DocumentAction::Cycle(1));
         } else if ui.shortcut_pressed(Shortcut::command(Key::Tab).shift()) {
@@ -288,7 +305,10 @@ impl Fenlune {
         if self.blocked() {
             return;
         }
-        if self.pending.is_none() && ui.shortcut_pressed(Shortcut::command('e')) {
+        if self.pending.is_none()
+            && !self.tabs.current().is_start()
+            && ui.shortcut_pressed(Shortcut::command('e'))
+        {
             self.pending = Some(DocumentAction::View(self.tabs.current().editor.view.next()));
         }
         if !editing(ui)

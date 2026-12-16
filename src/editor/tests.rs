@@ -13,7 +13,7 @@ use super::format::Mark;
 
 #[test]
 fn source_toolbar_and_keyboard_share_history_and_backward_selection() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     select_view(&mut h, "源码视图");
     h.resize(960, 680);
     h.type_text("潮汐 🌙");
@@ -38,7 +38,7 @@ fn source_toolbar_and_keyboard_share_history_and_backward_selection() {
 
 #[test]
 fn heading_menu_changes_the_active_live_paragraph_without_losing_focus() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     h.resize(960, 680);
     h.type_text("开头\n\n# 标题");
     h.click(Role::Button, "标题");
@@ -56,7 +56,7 @@ fn heading_menu_changes_the_active_live_paragraph_without_losing_focus() {
 
 #[test]
 fn narrow_menu_keeps_inline_insertion_and_view_controls_available() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     select_view(&mut h, "源码视图");
     h.resize(440, 300);
     h.type_text("脚本 ");
@@ -110,7 +110,7 @@ fn saving_mid_sentence_keeps_the_saved_revision_reachable_by_undo() {
 
 #[test]
 fn switching_long_documents_preserves_the_source_caret_and_the_reading_viewport() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     select_view(&mut h, "源码视图");
     h.resize(960, 680);
     let paragraphs = (0..240)
@@ -148,7 +148,7 @@ fn switching_long_documents_preserves_the_source_caret_and_the_reading_viewport(
 
 #[test]
 fn jumping_from_the_outline_reveals_and_selects_the_matching_utf8_position() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     let source = (0..120)
         .map(|i| format!("# 第 {i} 章\n\n正文🌙\n\n"))
         .collect::<String>();
@@ -207,7 +207,7 @@ fn jumping_from_the_outline_reveals_and_selects_the_matching_utf8_position() {
 
 #[test]
 fn document_ends_reveal_the_caret_and_shift_keeps_the_original_anchor() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     select_view(&mut h, "源码视图");
     let text = format!("月光🌙\n\n{}末尾", "段落\n\n".repeat(120));
     h.type_text(&text);
@@ -236,7 +236,7 @@ fn document_ends_reveal_the_caret_and_shift_keeps_the_original_anchor() {
 
 #[test]
 fn live_document_navigation_reveals_the_last_editable_block_and_selects_across_blocks() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     let source = format!("# 起点\n\n{}末段🌙", "正文\n\n".repeat(120));
     h.type_text(&source);
     h.app.tabs.current_mut().editor.jump(0);
@@ -269,7 +269,7 @@ fn active_paragraph(h: &mut Harness<Fenlune>, start: usize, text: &str) -> Rect 
 
 #[test]
 fn hovering_short_live_paragraphs_keeps_both_edges_clear() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     for (addition, text) in [("", ""), ("请问", "请问"), ("\n第二行", "请问\n第二行")] {
         if !addition.is_empty() {
             h.type_text(addition);
@@ -301,7 +301,7 @@ fn hovering_short_live_paragraphs_keeps_both_edges_clear() {
 
 #[test]
 fn live_text_cursor_covers_empty_drafts_paragraphs_and_page_margins() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     h.resize(1920, 720);
     let empty = active_paragraph(&mut h, 0, "");
     let center = empty.x + empty.w / 2.;
@@ -340,7 +340,7 @@ fn live_text_cursor_covers_empty_drafts_paragraphs_and_page_margins() {
 #[test]
 fn source_text_cursor_includes_padding_and_stops_at_the_split_preview() {
     for view in ["源码视图", "分栏模式"] {
-        let mut h = Harness::new(Fenlune::default());
+        let mut h = Harness::new(Fenlune::with_draft());
         h.resize(960, 680);
         h.type_text("正文");
         select_view(&mut h, view);
@@ -369,7 +369,7 @@ fn source_text_cursor_includes_padding_and_stops_at_the_split_preview() {
 
 #[test]
 fn live_margin_click_below_an_empty_draft_keeps_typing_on_the_first_line() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     let field = active_paragraph(&mut h, 0, "");
     h.click_at((field.x + field.w / 2., field.bottom() + 3. * field.h));
     active_paragraph(&mut h, 0, "");
@@ -402,7 +402,7 @@ fn live_margin_click_below_the_last_paragraph_respects_the_final_newline() {
 
 #[test]
 fn live_margin_clicks_reposition_the_caret_within_the_same_paragraph() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     h.type_text("独段🌙");
     let field = active_paragraph(&mut h, 0, "独段🌙");
     let toolbar = h.get(Role::Button, "阅读视图").rect();
@@ -419,7 +419,7 @@ fn live_margin_clicks_reposition_the_caret_within_the_same_paragraph() {
 #[test]
 fn live_side_margins_and_space_after_text_return_focus_to_the_clicked_paragraph() {
     for width in [440, 1920] {
-        let mut h = Harness::new(Fenlune::default());
+        let mut h = Harness::new(Fenlune::with_draft());
         h.resize(width, 720);
         h.type_text("上段🌙\n\n下段");
         let field = active_paragraph(&mut h, "上段🌙\n\n".len(), "下段");
@@ -438,7 +438,7 @@ fn live_side_margins_and_space_after_text_return_focus_to_the_clicked_paragraph(
 #[test]
 fn clicking_source_padding_restores_editing_in_the_source_and_split_views() {
     for view in ["源码视图", "分栏模式"] {
-        let mut h = Harness::new(Fenlune::default());
+        let mut h = Harness::new(Fenlune::with_draft());
         h.resize(960, 680);
         h.type_text("正文");
         select_view(&mut h, view);
@@ -459,7 +459,7 @@ fn clicking_source_padding_restores_editing_in_the_source_and_split_views() {
 
 #[test]
 fn clicking_live_preview_uses_the_same_wrapped_positions_as_typing() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     h.resize(440, 640);
     let prefix = "中文🌙 Fenlune 走过海边。".repeat(5);
     let source = format!("{prefix}停下\n\n下一段");
@@ -511,7 +511,7 @@ fn clicking_inside_a_styled_preview_preserves_markdown_and_utf8() {
             "前🌙**夜色空**",
         ),
     ] {
-        let mut h = Harness::new(Fenlune::default());
+        let mut h = Harness::new(Fenlune::with_draft());
         h.type_text(&format!("首段\n\n{source}\n\n末段"));
         let text = h.get(Role::Label, label).rect();
         h.click_at((text.x + left, text.y + 5.));
@@ -525,7 +525,7 @@ fn clicking_inside_a_styled_preview_preserves_markdown_and_utf8() {
 
 #[test]
 fn live_margin_click_on_a_multiline_paragraph_appends_to_the_clicked_line() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     h.type_text("期待无期\n去\n\n末段");
     let first = h.get(Role::Label, "期待无期\n去").rect();
     h.click_at((first.right() - 20., first.bottom() - 5.));
@@ -538,7 +538,7 @@ fn live_margin_click_on_a_multiline_paragraph_appends_to_the_clicked_line() {
 
 #[test]
 fn live_blank_lines_between_paragraphs_are_independent_and_keep_neighbours_in_place() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     let source = "上文🌙\n\n  \n\n下文";
     h.type_text(source);
     h.shortcut(Shortcut::command(Key::Home));
@@ -571,7 +571,7 @@ fn live_blank_lines_between_paragraphs_are_independent_and_keep_neighbours_in_pl
 
 #[test]
 fn clicking_past_spaces_on_an_inactive_blank_line_keeps_the_indent() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     h.type_text("甲\n\n  \n\n乙");
     let first = h.get(Role::Label, "甲").rect();
     let last = h.get(Role::MultilineTextInput, "当前段落").rect();
@@ -582,7 +582,7 @@ fn clicking_past_spaces_on_an_inactive_blank_line_keeps_the_indent() {
 
 #[test]
 fn repeated_backspace_in_one_frame_crosses_the_paragraph_boundary() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     h.type_text("甲\n\n乙");
     h.ctx.input.push_key(Key::Backspace);
     h.ctx.input.push_key(Key::Backspace);
@@ -595,7 +595,7 @@ fn repeated_backspace_in_one_frame_crosses_the_paragraph_boundary() {
 
 #[test]
 fn live_blank_lines_at_both_ends_preserve_whitespace_and_the_final_newline() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     let source = "  \n\n正文\n \n";
     h.type_text(source);
     h.shortcut(Shortcut::command(Key::Home));
@@ -614,7 +614,7 @@ fn live_blank_lines_at_both_ends_preserve_whitespace_and_the_final_newline() {
 
 #[test]
 fn live_blank_spacing_is_stable_when_clicking_a_multiline_paragraph() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     let source = "前段\n\n第一行\n第二行\n\n后段\n\n末段";
     h.type_text(source);
     h.settle();
@@ -629,7 +629,7 @@ fn live_blank_spacing_is_stable_when_clicking_a_multiline_paragraph() {
 
 #[test]
 fn clicking_a_blank_line_edits_only_that_line_and_keeps_the_text_in_place() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     let source = "开头\n\n\n\n下一段\n\n结尾";
     h.type_text(source);
     h.settle();
@@ -650,7 +650,7 @@ fn clicking_a_blank_line_edits_only_that_line_and_keeps_the_text_in_place() {
 
 #[test]
 fn live_blank_document_keeps_each_line_after_enter_and_backspace() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     h.key(Key::Enter);
     h.key(Key::Enter);
     let last = active_paragraph(&mut h, 2, "");
@@ -672,7 +672,7 @@ fn live_blank_document_keeps_each_line_after_enter_and_backspace() {
 
 #[test]
 fn live_editing_only_folds_delimiters_still_recognized_by_markdown() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     let source = "*月光🌙*和**世界**";
     h.type_text(source);
     let blocks = crate::reader::Reader::parse(source).blocks;
@@ -683,7 +683,7 @@ fn live_editing_only_folds_delimiters_still_recognized_by_markdown() {
 
 #[test]
 fn inline_code_keeps_its_glyphs_and_surrounding_text_when_a_row_gets_focus() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     h.type_text("按 `Ctrl+E` 切换，`Wiiill` 后面是普通文字。\n\n末段");
     h.settle();
     let label = "按 Ctrl+E 切换，Wiiill 后面是普通文字。";
@@ -713,7 +713,7 @@ fn inline_code_keeps_its_glyphs_and_surrounding_text_when_a_row_gets_focus() {
 fn clicking_inline_code_in_a_preview_uses_the_same_character_widths_as_the_editor() {
     let fonts = cpui::FontSystem::new(&cpui_test::fonts()).unwrap();
     for part in ["Ctrl", "Wiilliii"] {
-        let mut h = Harness::new(Fenlune::default());
+        let mut h = Harness::new(Fenlune::with_draft());
         let raw = format!("按 `{part}+E` 切换\n\n末段");
         h.type_text(&raw);
         let area = h.get(Role::Label, &format!("按 {part}+E 切换")).rect();
@@ -736,7 +736,7 @@ fn clicking_inline_code_in_a_preview_uses_the_same_character_widths_as_the_edito
 #[test]
 fn bullet_rows_keep_their_marker_and_text_position_while_editing() {
     for prefix in ["- ", "+ ", "* ", "  - ", "-   ", "-\t", "> - "] {
-        let mut h = Harness::new(Fenlune::default());
+        let mut h = Harness::new(Fenlune::with_draft());
         let raw = format!("{prefix}**源码**显示完整的 Markdown。\n\n末段");
         h.type_text(&raw);
         h.settle();
@@ -766,7 +766,7 @@ fn bullet_rows_keep_their_marker_and_text_position_while_editing() {
 
 #[test]
 fn bullet_prefix_is_one_step_for_navigation_backspace_and_undo() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     let raw = "- 上一项\n- 下一项";
     h.type_text(raw);
     h.key(Key::Home);
@@ -794,7 +794,7 @@ fn bullet_prefix_is_one_step_for_navigation_backspace_and_undo() {
 #[test]
 fn typing_a_list_marker_keeps_focus_and_an_empty_item_can_be_removed() {
     for marker in ["-", "*", "+"] {
-        let mut h = Harness::new(Fenlune::default());
+        let mut h = Harness::new(Fenlune::with_draft());
         h.type_text(marker);
         active_paragraph(&mut h, 0, marker);
         h.type_text(" ");
@@ -844,7 +844,7 @@ fn dragging_code_in_a_nested_item_keeps_its_indent_and_saves_the_original_marker
 
 #[test]
 fn clicking_inside_italic_text_reveals_its_stars_without_selecting_a_word() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     let prefix = "# 测试标题\n\n";
     let source = format!("{prefix}*请问七千万* 还有 **正文**");
     h.type_text(&source);
@@ -876,7 +876,7 @@ fn clicking_either_text_boundary_inserts_inside_the_marks_in_live_and_preview_ro
         (width + 1., "*你好新*", Key::Right),
     ] {
         for after in ["", "\n\n第二段"] {
-            let mut h = Harness::new(Fenlune::default());
+            let mut h = Harness::new(Fenlune::with_draft());
             h.type_text(&format!("*你好*{after}"));
             let area = if after.is_empty() {
                 active_paragraph(&mut h, 0, "你好")
@@ -914,7 +914,7 @@ fn a_single_formatted_character_can_be_edited_from_either_edge() {
     let width = fonts.measure(cpui::Font::ui(16.), "甲");
     for (x, expected) in [(1., "星甲"), (width - 1., "甲星")] {
         for raw in ["*甲*", "**甲**", "***甲***", "`甲`", "[甲](a.md)"] {
-            let mut h = Harness::new(Fenlune::default());
+            let mut h = Harness::new(Fenlune::with_draft());
             h.type_text(raw);
             let field = active_paragraph(&mut h, 0, "甲");
             h.click_at((field.x + x, field.y + 6.));
@@ -930,7 +930,7 @@ fn a_single_formatted_character_can_be_edited_from_either_edge() {
 
 #[test]
 fn inline_syntax_follows_the_selection_instead_of_the_active_paragraph() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     let source = "开头 *你好* 中间 **世界** 结尾";
     let folded = "开头 你好 中间 世界 结尾";
     h.type_text(source);
@@ -961,7 +961,7 @@ fn inline_syntax_follows_the_selection_instead_of_the_active_paragraph() {
 
 #[test]
 fn dragging_live_text_reveals_only_the_selected_markup_and_preserves_ime_edits() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     let source = "*你好*和**世界**";
     h.type_text(source);
     let field = active_paragraph(&mut h, 0, "你好和世界");
@@ -988,7 +988,7 @@ fn dragging_live_text_reveals_only_the_selected_markup_and_preserves_ime_edits()
 
 #[test]
 fn drag_from_a_preview_paragraph_selects_the_text_without_a_first_click() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     h.type_text("*你好* **世界**\n\n别段");
     let label = h.get(Role::Label, "你好 世界").rect();
     let width = cpui::FontSystem::new(&cpui_test::fonts())
@@ -1010,7 +1010,7 @@ fn drag_from_a_preview_paragraph_selects_the_text_without_a_first_click() {
 
 #[test]
 fn editing_repeated_characters_keeps_the_correct_hidden_delimiters() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     h.type_text("*甲*甲");
     active_paragraph(&mut h, 0, "甲甲");
     h.key(Key::Left);
@@ -1058,7 +1058,7 @@ fn inline_selection_does_not_rewrite_saved_markdown_or_dirty_the_document() {
 
 #[test]
 fn replacing_across_styles_keeps_the_unselected_words_formatted() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     h.type_text("*甲乙* 与 **丙丁**");
     h.key(Key::Home);
     h.key(Key::Right);
@@ -1074,7 +1074,7 @@ fn replacing_across_styles_keeps_the_unselected_words_formatted() {
 
 #[test]
 fn live_inline_typing_collapses_the_pair_and_keeps_the_caret_outside() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     h.type_text("*");
     h.type_text("你好");
     active_paragraph(&mut h, 0, "*你好");
@@ -1098,7 +1098,7 @@ fn selecting_nested_markup_code_and_link_labels_reveals_only_their_source() {
         "[你好](./note.md)",
         "![你好](a.png)",
     ] {
-        let mut h = Harness::new(Fenlune::default());
+        let mut h = Harness::new(Fenlune::with_draft());
         let source = format!("{raw} 和 **后文**");
         h.type_text(&source);
         active_paragraph(&mut h, 0, "你好 和 后文");
@@ -1133,7 +1133,7 @@ fn live_formatted_paragraphs_keep_their_height_when_switching_at_narrow_widths()
             "第一句，第二句，第三句，第四句，第五句。",
         ),
     ] {
-        let mut h = Harness::new(Fenlune::default());
+        let mut h = Harness::new(Fenlune::with_draft());
         h.resize(440, 600);
         let source = format!("段前\n\n{raw}\n\n段后\n\n尾段");
         h.type_text(&source);
@@ -1159,7 +1159,7 @@ fn live_formatted_paragraphs_keep_their_height_when_switching_at_narrow_widths()
 
 #[test]
 fn composing_or_unfocused_editor_does_not_navigate_to_the_document_end() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     select_view(&mut h, "源码视图");
     h.type_text("上行\n\n下行");
     h.app.tabs.current_mut().editor.jump("上".len());
@@ -1183,7 +1183,7 @@ fn composing_or_unfocused_editor_does_not_navigate_to_the_document_end() {
 
 #[test]
 fn clicking_the_bottom_of_a_live_blank_line_never_selects_the_next_section() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     let source = "# Fenlune\n\nMarkdown 编辑器。\n\n## 写作与阅读\n\n- **即时**模式";
     h.type_text(source);
     let at = source.find("\n##").unwrap();
@@ -1203,7 +1203,7 @@ fn clicking_the_bottom_of_a_live_blank_line_never_selects_the_next_section() {
 
 #[test]
 fn select_all_and_clicking_a_blank_row_keep_the_surrounding_markdown_rendered() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     let source = "# Fenlune\n\nMarkdown 编辑器。\n\n## 写作与阅读\n\n- **即时**模式";
     h.type_text(source);
     let at = source.find("\n##").unwrap();
@@ -1240,7 +1240,7 @@ fn select_all_and_clicking_a_blank_row_keep_the_surrounding_markdown_rendered() 
 
 #[test]
 fn cross_paragraph_composition_replace_cut_and_undo_keep_the_source_selection() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     let source = "# 中文标题\n\n**加粗**、`Ctrl+E` 与 🌙\n\n- 列表";
     h.type_text(source);
     h.key(Key::SelectAll);
@@ -1299,7 +1299,7 @@ fn editing_a_fenced_block_in_place_preserves_its_fence_and_other_paragraphs() {
 
 #[test]
 fn live_find_replace_scrolls_to_the_match_and_only_explicit_source_stays_in_source() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     let source = format!("# 文章\n\n{}末段 **目标**。", "普通段落\n\n".repeat(70));
     h.type_text(&source);
     h.shortcut(Shortcut::command(Key::Home));
@@ -1339,7 +1339,7 @@ fn live_find_replace_scrolls_to_the_match_and_only_explicit_source_stays_in_sour
 
 #[test]
 fn short_drag_released_in_the_next_paragraph_padding_selects_only_that_paragraph() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     let source = "# 标题\n\n相邻段🌙\n\n不选本段";
     h.type_text(source);
     h.app.tabs.current_mut().editor.jump(0);
@@ -1358,7 +1358,7 @@ fn short_drag_released_in_the_next_paragraph_padding_selects_only_that_paragraph
 
 #[test]
 fn live_arrow_keys_follow_the_visible_heading_wraps() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     h.resize(440, 600);
     let heading = format!("# {}", "正文".repeat(32));
     h.type_text(&format!("{heading}\n\n末段"));
@@ -1389,7 +1389,7 @@ fn live_arrow_keys_follow_the_visible_heading_wraps() {
 
 #[test]
 fn live_end_of_a_wrapped_paragraph_is_visible_in_a_short_window() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     h.resize(440, 300);
     let source = format!("开头\n\n{}结尾", "这一段需要多次换行。".repeat(100));
     h.type_text(&source);
@@ -1441,7 +1441,7 @@ fn live_end_of_a_wrapped_paragraph_is_visible_in_a_short_window() {
 
 #[test]
 fn cancelled_drag_and_a_single_frame_click_do_not_extend_the_selection() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     let source = "第一段\n\n末段";
     h.type_text(source);
     let field = h.get(Role::MultilineTextInput, "当前段落").rect();

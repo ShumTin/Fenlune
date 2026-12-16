@@ -12,7 +12,7 @@ fn inline_code_and_body_share_the_baseline_and_the_padding_is_not_text() {
         .scale(1.)
         .theme(style::light())
         .fonts(style::fonts());
-    let mut h = Harness::with(setup, Fenlune::default());
+    let mut h = Harness::with(setup, Fenlune::with_draft());
     let raw = "H `HHHH` H\n\n末段";
     h.type_text(raw);
     h.settle();
@@ -45,7 +45,7 @@ fn code_label_and_highlight_keep_the_command_in_place_when_editing() {
         .scale(1.)
         .theme(style::light())
         .fonts(style::fonts());
-    let mut h = Harness::with(setup, Fenlune::default());
+    let mut h = Harness::with(setup, Fenlune::with_draft());
     let command = r#"cargo run --release --locked -- "D:\笔记\月光 草稿.md""#;
     let raw = format!("```PowerShell\n{command}\n```\n\n后文");
     h.type_text(&raw);
@@ -101,7 +101,7 @@ fn changing_only_the_fence_language_recolors_the_live_code_and_undo_restores_it(
         .scale(1.)
         .theme(style::light())
         .fonts(style::fonts());
-    let mut h = Harness::with(setup, Fenlune::default());
+    let mut h = Harness::with(setup, Fenlune::with_draft());
     let raw = "```text\nconst total = 42;\n```";
     h.type_text(raw);
     h.app.tabs.current_mut().editor.reveal(3..7);
@@ -138,7 +138,7 @@ fn inline_code_keeps_monospace_widths_in_preview_selection_and_composition() {
         .size(960, 600)
         .theme(style::light())
         .fonts(style::fonts());
-    let mut h = Harness::with(setup, Fenlune::default());
+    let mut h = Harness::with(setup, Fenlune::with_draft());
     let raw = "按 `iiiiiiiiWWWW` 后续 ordinary\n\n末段";
     h.type_text(raw);
     h.settle();
@@ -170,7 +170,7 @@ fn inline_code_keeps_monospace_widths_in_preview_selection_and_composition() {
 #[test]
 fn dragging_inside_active_inline_code_uses_its_visible_columns() {
     let setup = Setup::new().theme(style::light()).fonts(style::fonts());
-    let mut h = Harness::with(setup, Fenlune::default());
+    let mut h = Harness::with(setup, Fenlune::with_draft());
     let fonts = FontSystem::new(&style::fonts()).unwrap();
     let raw = "前 `iiiiiiiiWWWW` 后";
     h.type_text(raw);
@@ -192,7 +192,7 @@ fn inline_code_wraps_by_monospace_columns_for_vertical_movement() {
             .size(440, 600)
             .theme(style::light())
             .fonts(style::fonts()),
-        Fenlune::default(),
+        Fenlune::with_draft(),
     );
     let raw = format!("`{}WW`", "i".repeat(78));
     h.type_text(&raw);
@@ -226,7 +226,7 @@ fn a_long_inline_identifier_does_not_widen_the_paragraph_or_move_the_following_l
         .size(440, 600)
         .theme(style::light())
         .fonts(style::fonts());
-    let mut h = Harness::with(setup, Fenlune::default());
+    let mut h = Harness::with(setup, Fenlune::with_draft());
     let word = "W".repeat(72);
     let raw = format!("前 `{word}` 后\n\n下一段");
     h.type_text(&raw);
@@ -255,7 +255,7 @@ fn assert_caret_visible(h: &Harness<Fenlune>) {
 
 #[test]
 fn composing_after_scrolling_within_one_long_paragraph_reveals_the_caret() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     h.resize(440, 300);
     let raw = "在这个超长段落中写作。".repeat(120);
     h.type_text(&raw);
@@ -278,7 +278,7 @@ fn composing_after_scrolling_within_one_long_paragraph_reveals_the_caret() {
 
 #[test]
 fn composing_over_a_cross_paragraph_selection_reveals_the_actual_wrapped_line() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     h.resize(440, 300);
     let prefix = "反复折行的段落内容。".repeat(90);
     let raw = format!("{prefix}被替换\n\n末段");
@@ -308,7 +308,7 @@ fn scaled_layout_preserves_wrapped_selection_across_resizes_and_theme_changes() 
             .size(960, 680)
             .scale(scale)
             .theme(style::light());
-        let mut h = Harness::with(setup, Fenlune::default());
+        let mut h = Harness::with(setup, Fenlune::with_draft());
         h.ctx.set_themes(style::light(), style::dark());
         h.type_text(&raw);
         let revision = h.app.tabs.current().revision;
@@ -343,7 +343,7 @@ fn scaled_layout_preserves_wrapped_selection_across_resizes_and_theme_changes() 
 
 #[test]
 fn reflow_keeps_the_first_visible_paragraph_when_the_cursor_is_out_of_view() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     h.ctx.set_themes(style::light(), style::dark());
     h.resize(960, 480);
     let raw = (0..120)
@@ -393,7 +393,7 @@ fn cross_paragraph_ime_follows_the_replacement_start_in_both_directions() {
     let start = prefix.len();
     let end = raw.find("结尾").unwrap();
     for range in [start..end, end..start] {
-        let mut h = Harness::new(Fenlune::default());
+        let mut h = Harness::new(Fenlune::with_draft());
         h.resize(440, 640);
         h.type_text(&raw);
         h.app.tabs.current_mut().editor.jump(start);
@@ -422,7 +422,7 @@ fn cross_paragraph_ime_follows_the_replacement_start_in_both_directions() {
 #[test]
 fn live_link_hides_only_the_destination_and_preserves_following_text_hits() {
     let raw = "去 [文档](a(b)) 后面\n\n尾段";
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     h.type_text(raw);
     let label = h.get(Role::Label, "去 文档 后面").rect();
     let fonts = FontSystem::new(&cpui_test::fonts()).unwrap();
@@ -459,7 +459,7 @@ fn neighbouring_bold_english_and_inline_code_keep_chinese_glyphs_unchanged() {
         .scale(1.)
         .theme(style::light())
         .fonts(style::fonts());
-    let mut h = Harness::with(setup, Fenlune::default());
+    let mut h = Harness::with(setup, Fenlune::with_draft());
     let chinese = "在系统资源管理器中显示";
     let raw =
         format!("**{chinese}**\n\n**{chinese}** **PDF**\n\n**{chinese}** **PDF** `Ctrl`\n\n末段");
@@ -486,7 +486,7 @@ fn removing_a_bullet_keeps_the_next_lines_and_bold_glyphs_in_place() {
             .scale(1.)
             .theme(style::light())
             .fonts(style::fonts());
-        let mut h = Harness::with(setup, Fenlune::default());
+        let mut h = Harness::with(setup, Fenlune::with_draft());
         let text =
             format!("前文\n\n- {above}\n- **在系统资源管理器中显示**打开文稿。\n- 末项\n\n后文");
         let start = text.find("- **在").unwrap();
@@ -525,7 +525,7 @@ fn hidden_list_markup_does_not_reserve_an_extra_wrapped_line() {
         .scale(1.)
         .theme(style::light())
         .fonts(style::fonts());
-    let mut h = Harness::with(setup, Fenlune::default());
+    let mut h = Harness::with(setup, Fenlune::with_draft());
     let line = format!("按 `Ctrl+F`，{}", "**查找** 资料。".repeat(6));
     let text = format!("- {line}\n- 下一项\n- 末项\n\n后文");
     h.type_text(&text);
@@ -554,7 +554,7 @@ fn heading_and_bold_text_keep_their_weight_and_width_after_activation() {
         ("## WiilllWiilllWiilll 后", "## ", 22.),
         ("**WiilllWiilllWiilll** 后", "", 16.),
     ] {
-        let mut h = Harness::with(Setup::new().theme(style::light()), Fenlune::default());
+        let mut h = Harness::with(Setup::new().theme(style::light()), Fenlune::with_draft());
         h.type_text(&format!("{raw}\n\n尾段"));
         let label = h.get(Role::Label, &format!("{sample} 后")).rect();
         let face = Font::ui(size);
@@ -594,7 +594,7 @@ fn wrapped_preview_and_editor_agree_on_the_utf8_insertion_position() {
         (1.5, bullet),
     ] {
         let raw = format!("{prefix}尾巴\n\n后文");
-        let mut h = Harness::new(Fenlune::default());
+        let mut h = Harness::new(Fenlune::with_draft());
         h.resize(440, 600);
         h.type_text(&raw);
         h.ctx.set_text_scale(TextScale::Fixed(scale));
@@ -621,7 +621,7 @@ fn grapheme_deletion_inside_emphasis_keeps_the_surrounding_text_and_marks() {
             (raw.find('乙').unwrap(), Key::Backspace),
             ("前 **甲".len(), Key::Delete),
         ] {
-            let mut h = Harness::new(Fenlune::default());
+            let mut h = Harness::new(Fenlune::with_draft());
             h.type_text(&raw);
             h.app.tabs.current_mut().editor.jump(at);
             h.settle();
@@ -639,7 +639,7 @@ fn grapheme_deletion_inside_emphasis_keeps_the_surrounding_text_and_marks() {
 
 #[test]
 fn empty_link_labels_keep_the_target_visible_around_a_folded_image() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     let raw = "[](/路径) ![**图**](a.png) ![](b.png)\n\n下一段";
     h.type_text(raw);
     let area = h.get(Role::Label, "（/路径） 图 （b.png）").rect();
@@ -655,7 +655,7 @@ fn empty_link_labels_keep_the_target_visible_around_a_folded_image() {
 
 #[test]
 fn code_hit_mapping_keeps_empty_lines_between_fences() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     let raw = "~~~rs\n一行\n\n末行\n~~~\n\n后文";
     h.type_text(raw);
     let code = h.get(Role::Label, "一行\n\n末行").rect();

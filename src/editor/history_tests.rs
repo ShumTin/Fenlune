@@ -10,7 +10,7 @@ fn editors() -> impl Iterator<Item = Harness<Fenlune>> {
     [None, Some("源码视图"), Some("分栏模式")]
         .into_iter()
         .map(|label| {
-            let mut h = Harness::new(Fenlune::default());
+            let mut h = Harness::new(Fenlune::with_draft());
             if let Some(label) = label {
                 select_view(&mut h, label);
             }

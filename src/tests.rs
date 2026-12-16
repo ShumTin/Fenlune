@@ -11,9 +11,18 @@ use crate::workflow::Flow;
 
 mod tabs;
 mod views;
+mod welcome;
+
+impl Fenlune {
+    pub(crate) fn with_draft() -> Self {
+        let mut app = Self::default();
+        app.tabs.new_draft();
+        app
+    }
+}
 
 pub(crate) fn draft(source: &str) -> Harness<Fenlune> {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     h.type_text(source);
     h.settle();
     h
@@ -27,7 +36,7 @@ pub(crate) fn select_view(h: &mut Harness<Fenlune>, label: &str) {
 
 #[test]
 fn composition_stays_in_source_until_committed() {
-    let mut harness = Harness::new(Fenlune::default());
+    let mut harness = Harness::new(Fenlune::with_draft());
     select_view(&mut harness, "源码视图");
     let composing = harness.compose("yueguang");
     assert!(composing.ime && composing.ime_area.is_some());
@@ -43,7 +52,7 @@ fn composition_stays_in_source_until_committed() {
 
 #[test]
 fn read_only_round_trip_keeps_unicode_selection_and_undo_history() {
-    let mut harness = Harness::new(Fenlune::default());
+    let mut harness = Harness::new(Fenlune::with_draft());
     select_view(&mut harness, "源码视图");
     harness.type_text("Moon 月光🌙");
     harness.shortcut(Shortcut::new(Key::Left).shift());
@@ -63,7 +72,7 @@ fn read_only_round_trip_keeps_unicode_selection_and_undo_history() {
 
 #[test]
 fn resizing_and_clicking_back_to_source_restore_typing() {
-    let mut harness = Harness::new(Fenlune::default());
+    let mut harness = Harness::new(Fenlune::with_draft());
     select_view(&mut harness, "源码视图");
     harness.type_text("第一行");
     let role = Role::MultilineTextInput;
@@ -80,7 +89,7 @@ fn resizing_and_clicking_back_to_source_restore_typing() {
     assert_eq!(harness.app.tabs.current().document.source, "第一行\n第二行");
 }
 
-fn choose_path(h: &mut Harness<Fenlune>, paths: Vec<PathBuf>) {
+pub(crate) fn choose_path(h: &mut Harness<Fenlune>, paths: Vec<PathBuf>) {
     let id = h
         .output()
         .file_dialog
@@ -93,7 +102,7 @@ fn choose_path(h: &mut Harness<Fenlune>, paths: Vec<PathBuf>) {
 
 #[test]
 fn cancelling_close_or_its_save_picker_keeps_the_draft() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     h.type_text("未命名草稿");
     assert!(!h.app.close_requested(Window::MAIN));
     h.settle();
@@ -114,7 +123,7 @@ fn bad_open_preserves_the_draft_without_prompting_to_discard() {
     let dir = tempdir().unwrap();
     let bad = dir.path().join("无效.md");
     fs::write(&bad, [0xff]).unwrap();
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     h.type_text("保留原文");
     h.shortcut(Shortcut::command('o'));
     choose_path(&mut h, vec![bad]);
@@ -129,7 +138,7 @@ fn bad_open_preserves_the_draft_without_prompting_to_discard() {
 fn save_then_new_writes_once_and_does_not_carry_undo_across_files() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("月光 草稿.md");
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     h.type_text("旧稿");
     h.shortcut(Shortcut::command('s'));
     choose_path(&mut h, vec![path.clone()]);
@@ -228,7 +237,7 @@ fn reading_uses_unsaved_markdown_and_does_not_rewrite_the_file() {
 
 #[test]
 fn reading_reveals_the_caret_paragraph_and_preserves_the_source_selection() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     select_view(&mut h, "源码视图");
     let source = (0..120)
         .map(|i| format!("行 {i} 月光\n\n"))
@@ -296,7 +305,7 @@ fn live_heading_keeps_ime_preedit_out_of_saved_markdown() {
 
 #[test]
 fn live_nested_list_and_previous_paragraph_share_one_undo_stack() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     let original = "# 标题\n\n- 父项\n  - **子项**\n\n末尾";
     h.type_text(original);
     h.type_text("。");
@@ -330,7 +339,7 @@ fn live_nested_list_and_previous_paragraph_share_one_undo_stack() {
 
 #[test]
 fn live_cross_block_selection_keeps_the_view_and_all_source_bytes() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     select_view(&mut h, "源码视图");
     let source = "中文🌙\n\n## 标题";
     h.type_text(source);
@@ -352,7 +361,7 @@ fn live_cross_block_selection_keeps_the_view_and_all_source_bytes() {
 
 #[test]
 fn live_fence_edits_only_its_own_source_without_roundtripping_rendered_text() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     select_view(&mut h, "源码视图");
     let source = "正文\n\n~~~html\n<a href='x'>";
     h.type_text(source);
@@ -372,7 +381,7 @@ fn live_fence_edits_only_its_own_source_without_roundtripping_rendered_text() {
 
 #[test]
 fn live_blank_lines_and_character_edits_do_not_split_unicode() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     h.type_text("月亮🌙");
     h.key(Key::Backspace);
     h.type_text("🌜");
@@ -390,7 +399,7 @@ fn live_blank_lines_and_character_edits_do_not_split_unicode() {
 
 #[test]
 fn drag_to_another_block_selects_source_up_to_the_destination() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     let source = "前文\n\n第二段";
     h.type_text(source);
     let active = h.get(Role::MultilineTextInput, "当前段落").rect();
@@ -467,7 +476,7 @@ fn live_edit_far_from_the_original_caret_returns_to_the_new_line() {
 
 #[test]
 fn unfocused_live_field_does_not_receive_destructive_keys() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     h.type_text("保留原稿");
     h.click(Role::Label, "未保存");
     assert!(!h.output().ime);
@@ -477,7 +486,7 @@ fn unfocused_live_field_does_not_receive_destructive_keys() {
 
 #[test]
 fn inserting_many_paragraphs_keeps_the_last_one_editable() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     h.type_text("新稿");
     let pages = "\n\n一段中文文字".repeat(80);
     h.type_text(&pages);
@@ -491,7 +500,7 @@ fn inserting_many_paragraphs_keeps_the_last_one_editable() {
 
 #[test]
 fn confirmation_protects_the_current_paragraph_from_editor_shortcuts() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     h.type_text("书稿");
     h.shortcut(Shortcut::command('w'));
     h.settle();

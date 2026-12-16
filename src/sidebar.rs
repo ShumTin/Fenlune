@@ -236,10 +236,10 @@ impl Sidebar {
     }
 
     fn files(&mut self, ui: &mut Ui<'_>, tabs: &[TabInfo<'_>], active: u64) -> Option<SideAction> {
-        // 已显示在目录中的文稿不在顶部重复列出。
+        // 起始页和未落盘的草稿只显示在标签栏，目录中的文件也不在顶部重复列出。
         let loose: Vec<_> = tabs
             .iter()
-            .filter(|tab| !tab.path.is_some_and(|path| self.contains_file(path)))
+            .filter(|tab| tab.path.is_some_and(|path| !self.contains_file(path)))
             .collect();
         let mut action = None;
         let mut toggle = None;

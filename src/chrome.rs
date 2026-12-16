@@ -19,10 +19,12 @@ pub(crate) struct TabInfo<'a> {
     pub name: &'a str,
     pub path: Option<&'a Path>,
     pub dirty: bool,
+    pub start: bool,
 }
 
 pub(crate) enum TitleAction {
     File(Command),
+    NewTab,
     Activate(u64),
     Close(u64),
     CloseAll,
@@ -65,8 +67,8 @@ pub(crate) fn title_bar(
                     .bg(palette.line);
             }
             ui.row().fill().items_center().drag_window().children(|ui| {
-                let action = file_controls(ui, left);
                 let selected = tabs.iter().position(|tab| tab.id == active)?;
+                let action = file_controls(ui, left, &tabs[selected]);
                 let strip = tab_strip(ui, tabs, selected, room);
                 let chosen = tab_controls(ui, tabs, active);
                 ui.spacer();
@@ -95,7 +97,7 @@ fn controls(ui: &Ui<'_>) -> Theme {
     }
 }
 
-fn file_controls(ui: &mut Ui<'_>, width: f32) -> Option<TitleAction> {
+fn file_controls(ui: &mut Ui<'_>, width: f32, tab: &TabInfo<'_>) -> Option<TitleAction> {
     let compact = width < 156.0;
     ui.row()
         .w(width)
@@ -104,7 +106,7 @@ fn file_controls(ui: &mut Ui<'_>, width: f32) -> Option<TitleAction> {
         .px(if compact { 8 } else { 12 })
         .gap(if compact { 0 } else { 4 })
         .children(|ui| {
-            let mut action = file_menu(ui).map(TitleAction::File);
+            let mut action = file_menu(ui, tab).map(TitleAction::File);
             ui.with_theme(controls(ui), |ui| {
                 if !compact {
                     if icon(ui, "打开  Ctrl+O", IconName::FolderOpen)
@@ -115,6 +117,7 @@ fn file_controls(ui: &mut Ui<'_>, width: f32) -> Option<TitleAction> {
                     }
                     if icon(ui, "保存  Ctrl+S", IconName::Save)
                         .aria_label("保存当前文稿")
+                        .disabled(tab.start)
                         .clicked()
                     {
                         action = Some(TitleAction::File(Command::Save));
@@ -132,7 +135,9 @@ fn file_controls(ui: &mut Ui<'_>, width: f32) -> Option<TitleAction> {
 fn tab_controls(ui: &mut Ui<'_>, tabs: &[TabInfo<'_>], active: u64) -> Option<TitleAction> {
     let (new, menu) = ui.with_theme(controls(ui), |ui| {
         (
-            icon(ui, "新建文稿", IconName::Plus).clicked(),
+            icon(ui, "新建标签页  Ctrl+T", IconName::Plus)
+                .aria_label("新建标签页")
+                .clicked(),
             icon(ui, "所有文稿", IconName::ChevronDown).response(),
         )
     });
@@ -151,7 +156,7 @@ fn tab_controls(ui: &mut Ui<'_>, tabs: &[TabInfo<'_>], active: u64) -> Option<Ti
             .children(|ui| all_tabs(ui, tabs, active))
             .flatten()
     });
-    chosen.or(new.then_some(TitleAction::File(Command::New)))
+    chosen.or(new.then_some(TitleAction::NewTab))
 }
 
 fn window_controls(ui: &mut Ui<'_>) {
@@ -330,6 +335,7 @@ impl TabInfo<'_> {
             ..ui.theme()
         };
         let status = match (self.dirty, self.path) {
+            _ if self.start => "起始页",
             (true, _) => "未保存",
             (false, None) => "新文稿",
             (false, Some(_)) => "已保存",

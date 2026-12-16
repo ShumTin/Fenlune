@@ -244,7 +244,7 @@ mod tests {
 
     #[test]
     fn find_keeps_composition_out_of_the_document_and_wraps_both_ways() {
-        let mut h = Harness::new(Fenlune::default());
+        let mut h = Harness::new(Fenlune::with_draft());
         let original = "甲月光🌙乙月光";
         h.type_text(original);
         h.shortcut(Shortcut::command('f'));
@@ -269,7 +269,7 @@ mod tests {
 
     #[test]
     fn replace_skips_inserted_matches_and_undo_restores_each_step() {
-        let mut h = Harness::new(Fenlune::default());
+        let mut h = Harness::new(Fenlune::with_draft());
         h.resize(440, 300);
         h.type_text("甲/月/乙/月");
         h.shortcut(Shortcut::command('h'));
@@ -290,7 +290,7 @@ mod tests {
 
     #[test]
     fn menu_replace_all_in_split_refreshes_preview_and_undo_in_one_step() {
-        let mut h = Harness::new(Fenlune::default());
+        let mut h = Harness::new(Fenlune::with_draft());
         h.type_text("甲月乙月丙");
         h.click(Role::Button, "阅读视图");
         h.settle();
@@ -314,7 +314,7 @@ mod tests {
 
     #[test]
     fn menu_find_uses_source_selection_and_yields_escape_to_the_popup() {
-        let mut h = Harness::new(Fenlune::default());
+        let mut h = Harness::new(Fenlune::with_draft());
         h.type_text("🌙 与 🌙");
         h.shortcut(Shortcut::new(Key::Left).shift());
         h.click(Role::Button, "更多操作");
@@ -336,7 +336,7 @@ mod tests {
 
     #[test]
     fn empty_query_and_input_undo_leave_the_document_untouched() {
-        let mut h = Harness::new(Fenlune::default());
+        let mut h = Harness::new(Fenlune::with_draft());
         h.type_text("示例");
         h.click(Role::Button, "阅读视图");
         h.settle();

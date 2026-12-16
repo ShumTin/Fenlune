@@ -6,12 +6,13 @@ use tempfile::tempdir;
 
 use crate::app::Fenlune;
 use crate::style;
+use crate::tests::choose_path;
 
 #[test]
 fn docked_separator_meets_the_top_edge_and_disappears_with_the_sidebar() {
     for theme in [style::light(), style::dark()] {
         let setup = Setup::new().size(960, 540).scale(1.).theme(theme);
-        let mut h = Harness::with(setup, Fenlune::default());
+        let mut h = Harness::with(setup, Fenlune::with_draft());
         h.settle();
         let image = h.snapshot();
         let width = image.width as usize;
@@ -72,7 +73,7 @@ fn folder_contents_appear_only_after_selection_and_subfolders_load_on_demand() {
 #[test]
 fn outline_follows_document_and_edits_and_jumps_by_utf8_byte_offset() {
     let first = "# 夜航🌙\n\n正文\n\n## 港口";
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     h.resize(960, 680);
     h.type_text(first);
     h.shortcut(Shortcut::command('n'));
@@ -96,15 +97,48 @@ fn outline_follows_document_and_edits_and_jumps_by_utf8_byte_offset() {
 
 #[test]
 fn composing_prevents_sidebar_navigation() {
-    let mut h = Harness::new(Fenlune::default());
+    let dir = tempdir().unwrap();
+    let original = dir.path().join("原稿.md");
+    fs::write(&original, "旧稿").unwrap();
+    let mut h = Harness::new(Fenlune::start(Some(original)));
     h.resize(960, 680);
     h.type_text("草稿");
     h.shortcut(Shortcut::command('n'));
     let id = h.app.tabs.current().id;
     h.compose("mingyue");
     h.click(Role::Tab, "大纲");
-    h.click(Role::Link, "未命名");
+    h.click(Role::Link, "原稿.md");
     assert_eq!(h.app.tabs.current().id, id);
     h.type_text("明月");
     assert_eq!(h.app.tabs.current().document.source, "明月");
+}
+
+#[test]
+fn drafts_enter_the_file_list_only_after_a_successful_save() {
+    let dir = tempdir().unwrap();
+    let mut h = Harness::new(Fenlune::start(None));
+    h.resize(960, 600);
+    h.click(Role::Button, "新建文件");
+    h.type_text("随手记");
+    h.get(Role::Tab, "未命名");
+    assert!(h.find(Role::Link, "未命名").is_none());
+    h.shortcut(Shortcut::command('s'));
+    choose_path(&mut h, vec![]);
+    h.settle();
+    assert!(h.all(Role::Link).is_empty());
+    h.shortcut(Shortcut::command('s'));
+    choose_path(&mut h, vec![dir.path().join("不存在").join("笔记.md")]);
+    h.settle();
+    h.click(Role::Button, "知道了");
+    h.settle();
+    assert!(h.all(Role::Link).is_empty());
+    h.shortcut(Shortcut::command('s'));
+    choose_path(&mut h, vec![dir.path().join("笔记.md")]);
+    h.settle();
+    h.type_text("。");
+    h.shortcut(Shortcut::command('n'));
+    h.settle();
+    assert_eq!(h.all(Role::Link).len(), 1);
+    h.click(Role::Link, "笔记.md");
+    assert_eq!(h.app.tabs.current().document.source, "随手记。");
 }

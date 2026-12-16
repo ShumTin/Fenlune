@@ -51,7 +51,7 @@ fn check_view_widths(h: &mut Harness<Fenlune>, sidebar: f32, width: f32) {
 
 #[test]
 fn all_views_center_the_body_in_each_pane_and_keep_padding_in_narrow_windows() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     h.resize(1920, 720);
     h.type_text("宽屏正文");
     check_view_widths(&mut h, 210., 1920.);
@@ -64,7 +64,7 @@ fn all_views_center_the_body_in_each_pane_and_keep_padding_in_narrow_windows() {
 
 #[test]
 fn new_and_opened_documents_start_in_live_mode_at_the_first_paragraph() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     assert_eq!(h.app.tabs.current().editor.view, View::Live);
     h.type_text("第一篇");
     h.shortcut(Shortcut::command('n'));
@@ -90,7 +90,7 @@ fn new_and_opened_documents_start_in_live_mode_at_the_first_paragraph() {
 
 #[test]
 fn split_preview_tracks_edits_on_the_right_and_preserves_history_across_the_cycle() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     h.type_text("# 潮声\n\n月光");
     split(&mut h);
     for (width, height) in [(960, 680), (440, 300)] {
@@ -125,7 +125,7 @@ fn split_preview_tracks_edits_on_the_right_and_preserves_history_across_the_cycl
 
 #[test]
 fn split_after_reflow_keeps_the_caret_visible_and_accepts_input() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     h.resize(440, 300);
     let text = format!("标题\n\n{}尾", "这一行需要在两栏内多次换行。".repeat(80));
     h.type_text(&text);
@@ -171,7 +171,7 @@ fn split_keeps_ime_preedit_out_of_markdown_and_commits_before_switch_or_save() {
 
 #[test]
 fn split_navigation_and_background_tabs_keep_source_and_preview_positions() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     let text = (0..120)
         .map(|index| format!("第 {index} 段🌙\n\n"))
         .collect::<String>();
@@ -215,7 +215,7 @@ fn split_navigation_and_background_tabs_keep_source_and_preview_positions() {
 
 #[test]
 fn live_document_keys_work_after_scrolling_the_focused_paragraph_out_of_view() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     h.resize(960, 680);
     let text = format!("首段\n\n{}末段", "正文\n\n".repeat(240));
     h.type_text(&text);
@@ -259,7 +259,7 @@ fn live_document_keys_work_after_scrolling_the_focused_paragraph_out_of_view() {
 
 #[test]
 fn scrolling_an_unfocused_live_paragraph_away_does_not_capture_document_keys() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     h.resize(960, 680);
     let text = "正文\n\n".repeat(240);
     h.type_text(&text);

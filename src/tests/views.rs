@@ -14,7 +14,7 @@ const REVEAL: &str = "在系统资源管理器中显示";
 #[test]
 fn view_switch_icons_share_a_center_and_visible_size() {
     let setup = Setup::new().size(960, 540).scale(1.).theme(style::light());
-    let mut h = Harness::with(setup, Fenlune::default());
+    let mut h = Harness::with(setup, Fenlune::with_draft());
     let mut bounds = Vec::new();
     for label in ["阅读视图", "分栏模式", "即时模式"] {
         h.settle();
@@ -44,7 +44,7 @@ fn view_switch_icons_share_a_center_and_visible_size() {
 #[test]
 fn view_tooltip_explains_the_current_view_and_the_actual_click_target() {
     let setup = Setup::new().size(440, 300).scale(1.).theme(style::dark());
-    let mut h = Harness::with(setup, Fenlune::default());
+    let mut h = Harness::with(setup, Fenlune::with_draft());
     select_view(&mut h, "源码视图");
     for (current, button, target, view) in [
         ("源码视图", "阅读视图", "阅读视图", View::Read),
@@ -71,7 +71,7 @@ fn view_tooltip_explains_the_current_view_and_the_actual_click_target() {
 
 #[test]
 fn view_checks_follow_switches_and_clear_in_live_mode() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     for (current, target) in [
         (None, "阅读视图"),
         (Some("阅读视图"), "源码视图"),
@@ -104,7 +104,7 @@ fn view_checks_follow_switches_and_clear_in_live_mode() {
 
 #[test]
 fn view_menu_keys_choose_the_view_without_editing_the_document() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     h.type_text("第一行\n第二行");
     for expected in [View::Source, View::Live] {
         h.click(Role::Button, "更多操作");
@@ -121,7 +121,7 @@ fn view_menu_keys_choose_the_view_without_editing_the_document() {
 
 #[test]
 fn document_menu_fits_the_smallest_window_and_toggles_each_view() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     h.resize(440, 300);
     h.settle();
     h.click(Role::Button, "更多操作");
@@ -163,7 +163,7 @@ fn document_menu_fits_the_smallest_window_and_toggles_each_view() {
 
 #[test]
 fn keyboard_and_primary_button_share_the_same_cycle_after_source() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     select_view(&mut h, "源码视图");
     for (button, next) in [
         ("阅读视图", View::Read),
@@ -224,7 +224,7 @@ fn export_does_not_overwrite_a_pdf_after_appending_the_extension() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("已有.pdf");
     fs::write(&path, "保留").unwrap();
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     h.type_text("草稿");
     export_dialog(&mut h);
     choose_path(&mut h, vec![dir.path().join("已有")]);
@@ -251,7 +251,7 @@ fn export_refuses_to_replace_a_file_open_in_another_tab() {
 #[test]
 fn reveal_reports_a_missing_file_and_keeps_the_draft() {
     let dir = tempdir().unwrap();
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     h.type_text("继续编辑");
     h.app.tabs.current_mut().document.path = Some(dir.path().join("失效路径.md"));
     h.click(Role::Button, "更多操作");

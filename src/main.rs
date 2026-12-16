@@ -22,7 +22,7 @@ mod tests;
 
 fn main() -> Result<(), cpui::Error> {
     let path = env::args_os().nth(1).map(PathBuf::from);
-    let options = Options::new("未命名")
+    let options = Options::new(tabs::NEW_TAB)
         .size(960, 680)
         .min_size(440, 300)
         .decorations(false)

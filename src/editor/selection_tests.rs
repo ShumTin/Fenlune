@@ -274,7 +274,7 @@ fn shift_click_extends_to_the_clicked_character_in_either_direction() {
 
 #[test]
 fn dragging_past_the_viewport_continues_scrolling_with_the_same_anchor() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     h.resize(440, 300);
     let source = format!("甲乙\n\n{}", "下一段内容\n\n".repeat(60));
     h.type_text(&source);
@@ -296,7 +296,7 @@ fn dragging_past_the_viewport_continues_scrolling_with_the_same_anchor() {
 
 #[test]
 fn composing_after_select_all_in_a_long_document_reveals_the_insertion_point() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     h.resize(440, 300);
     let source = format!("首段\n\n{}", "下一段内容\n\n".repeat(60));
     h.type_text(&source);

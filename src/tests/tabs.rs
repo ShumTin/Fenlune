@@ -34,7 +34,7 @@ fn tab_point(h: &Harness<Fenlune>, name: &str) -> (f32, f32) {
 
 #[test]
 fn drafts_keep_selections_undo_and_views_after_switching_and_collapsing() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     select_view(&mut h, "源码视图");
     h.type_text("第一稿🌙");
     h.shortcut(Shortcut::new(Key::Left).shift());
@@ -73,7 +73,7 @@ fn same_filename_in_two_directories_keeps_distinct_targets_and_rejects_overwrite
     let b = sub.join("日记.md");
     fs::write(&a, "甲").unwrap();
     fs::write(&b, "乙").unwrap();
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     open(&mut h, &a);
     assert_eq!(h.app.tabs.pages.len(), 1);
     h.key(Key::End);
@@ -135,12 +135,13 @@ fn dragging_then_saving_and_middle_closing_a_background_tab_use_the_right_ids() 
 }
 
 #[test]
-fn background_close_uses_its_own_save_dialog_and_last_close_opens_a_clean_draft() {
+fn background_close_uses_its_own_save_dialog_and_last_close_returns_to_start() {
     let dir = tempdir().unwrap();
     let copy = dir.path().join("后台草稿.md");
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     h.type_text("后台");
-    h.click(Role::Button, "新建文稿");
+    h.click(Role::Button, "新建标签页");
+    h.click(Role::Button, "新建文件");
     h.type_text("前台");
     h.click(Role::Button, "关闭 未命名");
     h.settle();
@@ -154,6 +155,8 @@ fn background_close_uses_its_own_save_dialog_and_last_close_opens_a_clean_draft(
     h.click(Role::Button, "不保存");
     h.settle();
     assert_eq!(h.app.tabs.pages.len(), 1);
+    h.get(Role::Tab, "新标签页");
+    h.click(Role::Button, "新建文件");
     h.key(Key::Undo);
     assert!(h.app.tabs.current().document.source.is_empty());
     h.type_text("重新开始");
@@ -164,7 +167,7 @@ fn background_close_uses_its_own_save_dialog_and_last_close_opens_a_clean_draft(
 fn cancelling_the_second_save_on_quit_preserves_every_tab_and_the_first_write() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("第一篇.md");
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     h.type_text("甲");
     h.shortcut(Shortcut::command('n'));
     h.type_text("乙");
@@ -220,7 +223,7 @@ fn save_all_handles_separate_mixed_endings_and_stops_at_an_external_conflict() {
 
 #[test]
 fn composition_blocks_every_document_switch_and_close() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     h.type_text("旧稿");
     h.shortcut(Shortcut::command('n'));
     let second = h.app.tabs.current().id;
@@ -228,6 +231,7 @@ fn composition_blocks_every_document_switch_and_close() {
     for key in [
         Shortcut::command(Key::Tab),
         Shortcut::command('n'),
+        Shortcut::command('t'),
         Shortcut::command('w'),
         Shortcut::command('o'),
     ] {
@@ -269,7 +273,7 @@ fn live_commit_and_save_in_one_frame_write_the_new_text_once() {
 
 #[test]
 fn live_commit_and_close_in_one_frame_keep_the_draft_until_confirmed() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     let id = h.app.tabs.current().id;
     commit_with_shortcut(&mut h, Shortcut::command('w'));
     h.settle();
@@ -282,7 +286,7 @@ fn live_commit_and_close_in_one_frame_keep_the_draft_until_confirmed() {
 
 #[test]
 fn live_commit_and_switch_in_one_frame_keep_history_in_the_original_tab() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     h.type_text("另一篇");
     h.shortcut(Shortcut::command('n'));
     commit_with_shortcut(&mut h, Shortcut::command(Key::Tab));
@@ -296,7 +300,7 @@ fn live_commit_and_switch_in_one_frame_keep_history_in_the_original_tab() {
 
 #[test]
 fn live_commit_and_read_in_one_frame_render_the_new_text() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     commit_with_shortcut(&mut h, Shortcut::command('e'));
     assert_eq!(h.app.tabs.current().editor.view, View::Read);
     assert_eq!(h.app.tabs.current().document.source, "月光");
@@ -305,7 +309,7 @@ fn live_commit_and_read_in_one_frame_render_the_new_text() {
 
 #[test]
 fn live_commit_and_mouse_press_in_one_frame_keep_text_in_the_original_tab() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     h.type_text("另一篇");
     h.shortcut(Shortcut::command('n'));
     let id = h.app.tabs.current().id;
@@ -319,7 +323,7 @@ fn live_commit_and_mouse_press_in_one_frame_keep_text_in_the_original_tab() {
 
 #[test]
 fn live_commit_and_read_button_in_one_frame_render_the_new_text() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     let target = h.get(Role::Button, "阅读视图").center();
     h.ctx.input.text.push_str("月光");
     h.ctx.input.pointer = Some(target);
@@ -334,7 +338,7 @@ fn live_commit_and_read_button_in_one_frame_render_the_new_text() {
 
 #[test]
 fn live_commit_and_save_as_in_one_frame_keep_text_after_cancelling() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     commit_with_shortcut(&mut h, Shortcut::command('s').shift());
     assert!(matches!(h.app.flow, Flow::Picking(_)));
     choose_path(&mut h, vec![]);
@@ -347,7 +351,7 @@ fn live_commit_and_save_as_in_one_frame_keep_text_after_cancelling() {
 
 #[test]
 fn window_close_checks_the_text_still_waiting_for_the_next_redraw() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     h.ctx.input.text.push_str("月光");
     assert!(!h.app.close_requested(Window::MAIN));
     h.settle();
@@ -359,7 +363,7 @@ fn window_close_checks_the_text_still_waiting_for_the_next_redraw() {
 
 #[test]
 fn backspace_before_the_read_shortcut_is_applied_to_the_draft() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     h.type_text("月光");
     h.ctx.input.push_key(Key::Backspace);
     h.shortcut(Shortcut::command('e'));
@@ -385,7 +389,7 @@ fn live_save_waits_for_text_after_a_line_break() {
 
 #[test]
 fn f11_keeps_the_document_controls_visible_and_the_editor_active() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     h.type_text("正文");
     assert!(h.find(Role::Button, "专注模式").is_none());
     h.shortcut(Shortcut::new(Key::F11));
@@ -400,7 +404,7 @@ fn f11_keeps_the_document_controls_visible_and_the_editor_active() {
 
 #[test]
 fn narrow_navigation_preserves_the_selection_and_document_history() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     h.type_text("甲\n🌙乙");
     h.shortcut(Shortcut::new(Key::Left).shift());
     h.resize(440, 300);
@@ -419,7 +423,7 @@ fn narrow_navigation_preserves_the_selection_and_document_history() {
 
 #[test]
 fn narrow_dropdown_reveals_an_offscreen_tab_and_close_works_independently() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     h.resize(440, 300);
     let first = h.app.tabs.current().id;
     for _ in 0..10 {
@@ -452,13 +456,14 @@ fn narrow_dropdown_reveals_an_offscreen_tab_and_close_works_independently() {
     h.settle();
     assert_eq!(h.app.tabs.pages.len(), 1);
     assert!(matches!(h.app.flow, Flow::Idle));
+    h.click(Role::Button, "新建文件");
     h.type_text("新页");
     assert_eq!(h.app.tabs.current().document.source, "新页");
 }
 
 #[test]
 fn tab_menu_checks_only_the_current_document_and_switches_with_the_keyboard() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     h.shortcut(Shortcut::command('n'));
     for current in ["未命名 2", "未命名"] {
         h.click(Role::Button, "所有文稿");
@@ -504,6 +509,7 @@ fn close_all_can_cancel_or_discard_without_changing_the_file() {
     assert_eq!(fs::read_to_string(path).unwrap(), "原稿");
     assert_eq!(h.app.tabs.pages.len(), 1);
     assert!(h.app.tabs.get(active).is_none());
+    h.click(Role::Button, "新建文件");
     h.key(Key::Undo);
     assert!(h.app.tabs.current().document.source.is_empty());
 }
@@ -513,7 +519,7 @@ fn close_all_keeps_every_tab_until_the_last_save_finishes() {
     let dir = tempdir().unwrap();
     let first = dir.path().join("甲.md");
     let second = dir.path().join("乙.md");
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     h.type_text("甲稿");
     h.shortcut(Shortcut::command('n'));
     h.type_text("乙稿");
@@ -539,6 +545,7 @@ fn close_all_keeps_every_tab_until_the_last_save_finishes() {
     assert_eq!(h.app.tabs.pages.len(), 1);
     assert!(h.app.tabs.current().document.path.is_none());
     assert!(h.app.tabs.current().document.source.is_empty());
+    h.click(Role::Button, "新建文件");
     h.type_text("再写");
     assert_eq!(h.app.tabs.current().document.source, "再写");
 }
@@ -548,7 +555,7 @@ fn successful_save_all_closes_only_after_both_paths_are_written() {
     let dir = tempdir().unwrap();
     let first = dir.path().join("甲.md");
     let second = dir.path().join("乙.md");
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     h.type_text("第一份🌙");
     h.shortcut(Shortcut::command('n'));
     h.type_text("第二份");
@@ -566,7 +573,7 @@ fn successful_save_all_closes_only_after_both_paths_are_written() {
 #[test]
 fn failed_save_all_keeps_unsaved_tabs_without_writing_later_files() {
     let dir = tempdir().unwrap();
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     h.type_text("未保存草稿");
     let original = dir.path().join("原稿.md");
     fs::write(&original, "原文").unwrap();
@@ -589,7 +596,7 @@ fn opening_after_undo_does_not_destroy_the_redo_history_of_a_blank_page() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("书稿.md");
     fs::write(&path, "原文").unwrap();
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     h.type_text("可以重做");
     h.key(Key::Undo);
     open(&mut h, &path);
@@ -600,7 +607,7 @@ fn opening_after_undo_does_not_destroy_the_redo_history_of_a_blank_page() {
 
 #[test]
 fn settings_and_theme_preserve_the_selected_text_and_resume_typing() {
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     h.ctx
         .set_themes(crate::style::light(), crate::style::dark());
     h.type_text("第一稿🌙");
@@ -650,7 +657,7 @@ fn conflict_copy_during_bulk_save_stops_before_the_next_write() {
 fn file_shortcuts_leave_room_inside_the_hovered_row() {
     for scale in [1., 1.25, 1.5] {
         let setup = Setup::new().size(440, 540).scale(1.).theme(style::light());
-        let mut h = Harness::with(setup, Fenlune::default());
+        let mut h = Harness::with(setup, Fenlune::with_draft());
         h.ctx.set_text_scale(TextScale::Fixed(scale));
         h.click(Role::Button, "文件");
         h.settle();
@@ -684,7 +691,7 @@ fn file_menu_opens_a_document_at_minimum_width_and_keeps_the_draft() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("外出笔记.md");
     fs::write(&path, "带伞").unwrap();
-    let mut h = Harness::new(Fenlune::default());
+    let mut h = Harness::new(Fenlune::with_draft());
     h.resize(440, 300);
     h.type_text("随手记");
     h.click(Role::Button, "文件");

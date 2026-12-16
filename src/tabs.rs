@@ -5,24 +5,26 @@ use crate::document::Document;
 use crate::editor::Editor;
 use crate::file::{self, FileError};
 
+pub(crate) const NEW_TAB: &str = "新标签页";
+
 pub(crate) struct Tab {
     pub id: u64,
     pub document: Document,
     pub editor: Editor,
     pub revision: u64,
-    draft: String,
+    draft: Option<String>,
     pub characters: usize,
     lines: Vec<usize>,
 }
 
 impl Tab {
-    fn new(id: u64, document: Document, draft: String) -> Self {
+    fn new(id: u64, document: Document) -> Self {
         let mut tab = Self {
             id,
             document,
             editor: Editor::default(),
             revision: 0,
-            draft,
+            draft: None,
             characters: 0,
             lines: Vec::new(),
         };
@@ -30,13 +32,19 @@ impl Tab {
         tab
     }
 
+    // 空文稿也有草稿名，清空正文或撤销不会使它退回起始页。
+    pub fn is_start(&self) -> bool {
+        self.draft.is_none() && self.document.path.is_none()
+    }
+
     pub fn name(&self) -> &str {
-        self.document
-            .path
-            .as_deref()
-            .and_then(Path::file_name)
-            .and_then(|name| name.to_str())
-            .unwrap_or(&self.draft)
+        match &self.document.path {
+            Some(path) => path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("未命名"),
+            None => self.draft.as_deref().unwrap_or(NEW_TAB),
+        }
     }
 
     pub fn info(&self) -> TabInfo<'_> {
@@ -45,6 +53,7 @@ impl Tab {
             name: self.name(),
             path: self.document.path.as_deref(),
             dirty: self.document.dirty(),
+            start: self.is_start(),
         }
     }
 
@@ -84,7 +93,7 @@ pub(crate) struct Tabs {
 impl Default for Tabs {
     fn default() -> Self {
         Self {
-            pages: vec![Tab::new(1, Document::default(), "未命名".into())],
+            pages: vec![Tab::new(1, Document::default())],
             active: 1,
             serial: 1,
         }
@@ -139,7 +148,7 @@ impl Tabs {
         let index = self.index(id);
         self.pages.remove(index);
         if self.pages.is_empty() {
-            self.new_draft();
+            self.new_tab();
         } else if self.active == id {
             self.activate(self.pages[index.min(self.pages.len() - 1)].id);
         } else {
@@ -149,7 +158,13 @@ impl Tabs {
 
     pub fn close_all(&mut self) {
         self.pages.clear();
-        self.new_draft();
+        self.new_tab();
+    }
+
+    pub fn new_tab(&mut self) {
+        self.serial += 1;
+        self.pages.push(Tab::new(self.serial, Document::default()));
+        self.active = self.serial;
     }
 
     pub fn new_draft(&mut self) {
@@ -159,13 +174,12 @@ impl Tabs {
             number += 1;
             name = format!("未命名 {number}");
         }
-        self.append(Document::default(), name);
-    }
-
-    fn append(&mut self, document: Document, draft: String) {
-        self.serial += 1;
-        self.pages.push(Tab::new(self.serial, document, draft));
-        self.activate(self.serial);
+        if !self.current().is_start() {
+            self.new_tab();
+        }
+        let tab = self.current_mut();
+        tab.draft = Some(name);
+        tab.editor.activate();
     }
 
     pub(crate) fn owner(&self, path: &Path) -> Option<u64> {
@@ -195,14 +209,18 @@ impl Tabs {
             return Ok(None);
         }
         let document = Document::open(&path)?;
-        // 只有从未编辑过的单个空白页可以复用，撤销到空白的文稿仍可重做。
-        if self.pages.len() == 1
+        // 读取成功后才替换起始页或唯一的全新草稿。换用新标识，避免沿用旧选区和大纲。
+        let empty_draft = self.pages.len() == 1
             && self.current().revision == 0
-            && self.current().document.path.is_none()
-        {
-            self.pages.clear();
+            && self.current().document.path.is_none();
+        self.serial += 1;
+        let tab = Tab::new(self.serial, document);
+        if self.current().is_start() || empty_draft {
+            *self.current_mut() = tab;
+        } else {
+            self.pages.push(tab);
         }
-        self.append(document, "未命名".into());
+        self.activate(self.serial);
         Ok(Some(self.current()))
     }
 

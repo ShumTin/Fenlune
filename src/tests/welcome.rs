@@ -1,0 +1,139 @@
+use std::fs;
+
+use cpui::{Key, Shortcut, TextScale};
+use cpui_test::{Harness, Role, Setup};
+use tempfile::tempdir;
+
+use crate::app::Fenlune;
+use crate::style;
+use crate::workflow::Flow;
+
+use super::{choose_path, draft};
+
+#[test]
+fn startup_and_plus_show_the_same_actions_until_a_file_is_created() {
+    let mut h = Harness::new(Fenlune::start(None));
+    for label in ["新建文件", "打开文件", "打开文件夹"] {
+        h.get(Role::Button, label);
+    }
+    h.get(Role::Tab, "新标签页");
+    h.get(Role::Heading, "Fenlune");
+    assert!(h.all(Role::MultilineTextInput).is_empty());
+    assert!(h.find(Role::Button, "阅读视图").is_none());
+    for key in ['s', 'e', 'f', 'h'] {
+        h.shortcut(Shortcut::command(key));
+        assert!(matches!(h.app.flow, Flow::Idle));
+    }
+    h.click(Role::Button, "新建文件");
+    h.type_text("甲稿");
+    assert!(h.find(Role::Heading, "Fenlune").is_none());
+    assert_eq!(h.app.tabs.pages.len(), 1);
+    assert_eq!(h.app.tabs.current().name(), "未命名");
+    h.click(Role::Button, "新建标签页");
+    h.settle();
+    assert_eq!(h.app.tabs.pages.len(), 2);
+    h.get(Role::Tab, "新标签页");
+    assert!(h.find(Role::Link, "新标签页").is_none());
+    assert!(h.all(Role::MultilineTextInput).is_empty());
+    h.click(Role::Button, "新建文件");
+    h.type_text("乙稿");
+    assert_eq!(h.app.tabs.pages.len(), 2);
+    assert_eq!(h.app.tabs.current().name(), "未命名 2");
+    assert_eq!(h.app.tabs.current().document.source, "乙稿");
+    h.shortcut(Shortcut::command(Key::Tab));
+    assert_eq!(h.app.tabs.current().document.source, "甲稿");
+    h.key(Key::Undo);
+    assert!(h.app.tabs.current().document.source.is_empty());
+    assert!(h.find(Role::Button, "新建文件").is_none());
+}
+
+#[test]
+fn a_new_tab_never_takes_input_from_the_background_document() {
+    let mut h = draft("月光草稿");
+    h.shortcut(Shortcut::new(Key::Left).shift());
+    h.shortcut(Shortcut::command('t'));
+    h.settle();
+    h.get(Role::Tab, "新标签页");
+    h.type_text("不应写入");
+    h.shortcut(Shortcut::command('w'));
+    h.settle();
+    assert_eq!(h.app.tabs.pages.len(), 1);
+    assert_eq!(h.app.tabs.current().document.source, "月光草稿");
+    assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("稿"));
+    h.type_text("下");
+    assert_eq!(h.app.tabs.current().document.source, "月光草下");
+}
+
+#[test]
+fn open_reuses_only_the_selected_start_tab_after_the_file_loads() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("原稿.md");
+    fs::write(&path, "文章").unwrap();
+    let mut h = Harness::new(Fenlune::start(None));
+    h.shortcut(Shortcut::command('n'));
+    h.type_text("旧稿");
+    h.click(Role::Button, "新建标签页");
+    h.settle();
+    h.click(Role::Button, "打开文件");
+    choose_path(&mut h, vec![]);
+    h.settle();
+    h.click(Role::Button, "打开文件");
+    choose_path(&mut h, vec![dir.path().join("不存在.md")]);
+    h.settle();
+    h.click(Role::Button, "知道了");
+    h.settle();
+    h.click(Role::Button, "打开文件");
+    choose_path(&mut h, vec![path]);
+    h.settle();
+    assert_eq!(h.app.tabs.pages.len(), 2);
+    assert_eq!(h.app.tabs.current().document.source, "文章");
+    assert_eq!(h.app.tabs.pages[0].document.source, "旧稿");
+    assert!(h.find(Role::Tab, "新标签页").is_none());
+}
+
+#[test]
+fn folder_picker_keeps_the_start_tab_until_a_document_is_chosen() {
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("清单.md"), "资料").unwrap();
+    let mut h = Harness::new(Fenlune::start(None));
+    h.resize(960, 600);
+    h.click(Role::Button, "打开文件夹");
+    choose_path(&mut h, vec![dir.path().to_owned()]);
+    h.settle();
+    h.get(Role::Button, "新建文件");
+    assert!(h.find(Role::Link, "新标签页").is_none());
+    h.click(Role::Link, "清单.md");
+    h.settle();
+    assert_eq!(h.app.tabs.pages.len(), 1);
+    assert_eq!(h.app.tabs.current().document.source, "资料");
+}
+
+#[test]
+fn start_actions_fit_the_smallest_window_and_reverse_contrast_by_theme() {
+    for theme in [style::light(), style::dark()] {
+        let setup = Setup::new().size(440, 300).scale(1.).theme(theme);
+        let mut h = Harness::with(setup, Fenlune::start(None));
+        h.ctx.set_text_scale(TextScale::Fixed(2.));
+        h.settle();
+        let first = h.get(Role::Button, "新建文件").rect();
+        let second = h.get(Role::Button, "打开文件").rect();
+        let last = h.get(Role::Button, "打开文件夹").rect();
+        let toggle = if theme.is_dark() {
+            "切换到浅色"
+        } else {
+            "切换到深色"
+        };
+        assert!(h.get(Role::Button, toggle).rect().right() <= last.x);
+        assert!(first.y > 41. && first.bottom() < second.y);
+        assert!(second.bottom() < last.y && last.bottom() < 300.);
+        assert!(first.x > 0. && first.right() < 440.);
+        assert!((first.x + first.w / 2. - 220.).abs() < 1.);
+        let image = h.snapshot();
+        let x = (first.x + 6.) as usize;
+        let pixel = |y: f32| image.pixels[y as usize * image.width as usize + x] & 255;
+        let main = pixel(first.y + first.h / 2.);
+        let other = pixel(second.y + second.h / 2.);
+        assert!(main.abs_diff(other) > 140);
+        assert_eq!(main > other, theme.is_dark());
+    }
+}

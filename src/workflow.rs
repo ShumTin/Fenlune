@@ -11,6 +11,7 @@ use windows_sys::Win32::System::Com::{CoInitialize, CoTaskMemFree, CoUninitializ
 use windows_sys::Win32::UI::Shell::{SHOpenFolderAndSelectItems, SHParseDisplayName};
 
 use crate::app::Fenlune;
+use crate::chrome::TabInfo;
 use crate::file::FileError;
 use crate::reader::pdf;
 use crate::tabs::Tab;
@@ -111,7 +112,13 @@ fn reveal(_: &Path) -> Result<(), String> {
     Err("此操作仅在 Windows 上可用。".into())
 }
 
-fn commands() -> [(Command, &'static str, IconName, Shortcut); 6] {
+impl Command {
+    fn enabled(self, tab: &TabInfo<'_>) -> bool {
+        !tab.start || matches!(self, Self::New | Self::Open | Self::Folder | Self::Close)
+    }
+}
+
+pub(crate) fn commands() -> [(Command, &'static str, IconName, Shortcut); 6] {
     [
         (
             Command::New,
@@ -165,7 +172,7 @@ pub(crate) fn shortcut(ui: &Ui<'_>) -> Option<Command> {
         .map(|item| item.0)
 }
 
-pub(crate) fn file_menu(ui: &mut Ui<'_>) -> Option<Command> {
+pub(crate) fn file_menu(ui: &mut Ui<'_>, tab: &TabInfo<'_>) -> Option<Command> {
     let trigger = ui
         .button("文件")
         .icon(IconName::Menu)
@@ -177,7 +184,13 @@ pub(crate) fn file_menu(ui: &mut Ui<'_>) -> Option<Command> {
     let mut command = None;
     ui.dropdown_menu(&trigger).children(|ui| {
         for (action, label, icon, shortcut) in commands() {
-            if ui.menu_item(label).icon(icon).shortcut(shortcut).clicked() {
+            if ui
+                .menu_item(label)
+                .icon(icon)
+                .shortcut(shortcut)
+                .disabled(!action.enabled(tab))
+                .clicked()
+            {
                 command = Some(action);
             }
         }
@@ -198,6 +211,9 @@ impl Fenlune {
     }
 
     pub(crate) fn command(&mut self, ui: &mut Ui<'_>, action: Command) {
+        if !action.enabled(&self.tabs.current().info()) {
+            return;
+        }
         let id = self.tabs.current().id;
         let save = Save {
             id,
