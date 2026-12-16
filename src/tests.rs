@@ -12,6 +12,13 @@ use crate::workflow::Flow;
 mod tabs;
 mod views;
 
+pub(crate) fn draft(source: &str) -> Harness<Fenlune> {
+    let mut h = Harness::new(Fenlune::default());
+    h.type_text(source);
+    h.settle();
+    h
+}
+
 pub(crate) fn select_view(h: &mut Harness<Fenlune>, label: &str) {
     h.click(Role::Button, "更多操作");
     h.click(Role::MenuItem, label);

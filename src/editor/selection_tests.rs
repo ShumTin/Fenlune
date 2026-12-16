@@ -2,22 +2,68 @@ use cpui::{Font, FontSystem, Key, Rect, Shortcut};
 use cpui_test::{Harness, Role};
 
 use crate::app::Fenlune;
+use crate::tests::draft;
 
 use super::View;
 
 const TEXT: &str = "甲乙丙丁\n\n一二三四五六七八九十\n\n后文";
 const PART: &str = "乙丙丁\n\n一二三";
 
-fn draft(source: &str) -> Harness<Fenlune> {
-    let mut h = Harness::new(Fenlune::default());
-    h.type_text(source);
-    h.settle();
-    h
-}
-
 fn after(rect: Rect, prefix: &str) -> (f32, f32) {
     let fonts = FontSystem::new(&cpui_test::fonts()).unwrap();
     (rect.x + fonts.measure(Font::ui(16.), prefix), rect.y + 6.)
+}
+
+#[test]
+fn find_reveals_only_the_matching_syntax_and_keeps_select_all_in_the_query() {
+    let raw = "**粗体** 和 [链接](a(b))\n\n尾段";
+    let mut h = draft(raw);
+    let revision = h.app.tabs.current().revision;
+    h.shortcut(Shortcut::command('f'));
+    h.settle();
+    for (query, shown) in [("a(b)", "粗体 和 [链接](a(b))"), ("**", "**粗体** 和 链接")] {
+        h.type_text(query);
+        h.settle();
+        let field = h.get(Role::MultilineTextInput, "当前段落");
+        assert_eq!(field.node.value(), Some(shown));
+        h.key(Key::SelectAll);
+        assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some(query));
+    }
+    h.key(Key::Escape);
+    h.settle();
+    assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("**"));
+    let tab = h.app.tabs.current();
+    assert_eq!(tab.document.source, raw);
+    assert_eq!(tab.revision, revision);
+    assert_eq!(tab.editor.view, View::Live);
+}
+
+#[test]
+fn outline_distinguishes_identical_headings_by_source_position() {
+    let raw = "## 同名\n\n前文🌙\n\n## 同名\n\n后文";
+    let mut h = draft(raw);
+    h.resize(960, 680);
+    h.click(Role::Tab, "大纲");
+    let second = h
+        .all(Role::Link)
+        .into_iter()
+        .filter(|link| link.name() == Some("同名"))
+        .nth(1)
+        .unwrap()
+        .rect();
+    let revision = h.app.tabs.current().revision;
+    h.click_at((second.x + 12., second.y + second.h / 2.));
+    h.settle();
+    assert_eq!(h.app.tabs.current().revision, revision);
+    h.key(Key::End);
+    h.type_text("乙");
+    assert_eq!(
+        h.app.tabs.current().document.source,
+        "## 同名\n\n前文🌙\n\n## 同名乙\n\n后文"
+    );
+    h.key(Key::Undo);
+    assert_eq!(h.app.tabs.current().document.source, raw);
+    assert_eq!(h.app.tabs.current().editor.view, View::Live);
 }
 
 #[test]

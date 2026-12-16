@@ -1,17 +1,9 @@
 use cpui::{Key, Shortcut};
-use cpui_test::{Harness, Role};
+use cpui_test::Role;
 
-use crate::app::Fenlune;
-use crate::tests::select_view;
+use crate::tests::{draft, select_view};
 
 use super::View;
-
-fn draft(source: &str) -> Harness<Fenlune> {
-    let mut h = Harness::new(Fenlune::default());
-    h.type_text(source);
-    h.settle();
-    h
-}
 
 #[test]
 fn list_button_removes_one_recognized_marker_and_undo_restores_it() {
