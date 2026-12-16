@@ -2,6 +2,8 @@ use std::collections::VecDeque;
 use std::ops::Range;
 use std::time::Duration;
 
+use cpui::{Key, Response, Ui};
+
 // CPUI 只通过按键提供撤销。按钮和按键共用文稿级历史，每步只保留变化的字节和两端选区。
 const LIMIT: usize = 100;
 const BUDGET: usize = 8 * 1024 * 1024;
@@ -19,6 +21,8 @@ pub(super) struct History {
     steps: VecDeque<Change>,
     done: usize,
     typing: Option<Duration>,
+    pending_typing: Option<Duration>,
+    composing: bool,
 }
 
 impl History {
@@ -32,6 +36,32 @@ impl History {
 
     pub fn split(&mut self) {
         self.typing = None;
+        self.pending_typing = None;
+    }
+
+    // 即时段落到下一轮布局才写回全文，需在真正接收输入的控件上识别这次编辑。
+    pub fn observe(&mut self, ui: &Ui<'_>, field: &Response) {
+        let input = ui.input();
+        if input.pressed || input.keys.iter().any(|key| *key != Key::Space) {
+            self.split();
+        }
+        if !field.focused() {
+            return;
+        }
+        let composing = !input.preedit.is_empty();
+        if self.composing != composing {
+            self.composing = composing;
+            self.split();
+            return;
+        }
+        if field.changed()
+            && !composing
+            && !field.pasted()
+            && !input.text.is_empty()
+            && !input.text.contains('\n')
+        {
+            self.pending_typing = Some(ui.elapsed());
+        }
     }
 
     pub fn record(
@@ -40,8 +70,8 @@ impl History {
         new: &str,
         before: Range<usize>,
         after: Range<usize>,
-        typing: Option<Duration>,
     ) {
+        let typing = self.pending_typing.take();
         // 常规输入仅比较光标两侧，避免逐字符解码整篇文稿。
         let start = before.start.min(before.end).min(after.end);
         let end = before.start.max(before.end);

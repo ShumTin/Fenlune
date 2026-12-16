@@ -30,6 +30,7 @@ fn drafts_keep_selections_undo_and_views_after_switching_and_collapsing() {
     h.shortcut(Shortcut::new(Key::Left).shift());
     let first = h.app.tabs.current().id;
     h.shortcut(Shortcut::command('n'));
+    h.compose("diergao");
     h.type_text("第二稿");
     h.type_text("。");
     assert_eq!(h.app.tabs.current().document.source, "第二稿。");

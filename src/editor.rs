@@ -15,6 +15,8 @@ mod search;
 mod toolbar;
 
 #[cfg(test)]
+mod history_tests;
+#[cfg(test)]
 mod split_tests;
 #[cfg(test)]
 mod tests;
@@ -200,12 +202,10 @@ impl Editor {
         true
     }
 
-    fn record(&mut self, ui: &Ui<'_>, source: &str, before: Range<usize>, input: &Response) {
+    fn record(&mut self, ui: &Ui<'_>, source: &str, before: Range<usize>) {
         let after = self.selection(ui);
-        let typing = (self.view.shows_source() && !ui.input().text.is_empty() && !input.pasted())
-            .then(|| ui.elapsed());
         if let Some(snapshot) = &mut self.snapshot {
-            self.history.record(snapshot, source, before, after, typing);
+            self.history.record(snapshot, source, before, after);
         }
     }
 
@@ -251,6 +251,7 @@ impl Editor {
         // 分栏时源码与阅读列表平分空间，其他视图仍复用相同的全文输入框。
         ui.row().fill().overflow_hidden().children(|ui| {
             let input = self.source_field(ui, source);
+            self.history.observe(ui, &input);
             let opening = self.input.is_none() && !source.is_empty();
             if opening {
                 ui.select_text(&input, jump.clone().unwrap_or(0..0));
@@ -263,7 +264,7 @@ impl Editor {
                 ui.focus(&input);
             }
             if input.changed() {
-                self.record(ui, source, before, &input);
+                self.record(ui, source, before);
             }
             let changed = input.changed() || replayed;
             if changed {
@@ -363,6 +364,9 @@ impl Editor {
         )?;
         let index = paragraph.index;
         let result = paragraph.show(ui, input, self.active);
+        if let Some(active) = result.active {
+            self.history.observe(ui, &active.input);
+        }
         if result.list.hovered() {
             ui.set_cursor(CursorIcon::Text);
         }
