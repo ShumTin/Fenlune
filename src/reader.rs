@@ -19,10 +19,26 @@ pub(crate) struct Reader {
 
 pub(crate) struct Block {
     pub(crate) range: Range<usize>,
+    pub(crate) inline: Vec<Inline>,
     body: Body,
     depth: usize,
     marker: Option<String>,
     quotes: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Inline {
+    pub outer: Range<usize>,
+    pub inner: Range<usize>,
+    pub style: InlineStyle,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum InlineStyle {
+    Bold,
+    Italic,
+    Code,
+    Link,
 }
 
 enum Body {
@@ -68,7 +84,8 @@ pub(crate) fn outline(source: &str) -> Vec<Heading> {
         if !matches!(event, Event::Start(Tag::Heading { .. })) {
             continue;
         }
-        if let Some(Body::Prose(Some(level), runs)) = prose(source, event, &mut range, &mut events)
+        if let Some(Body::Prose(Some(level), runs)) =
+            prose(source, event, &mut range, &mut events, &mut Vec::new())
             && let Some(line) = source_lines(source, range)
         {
             let title: String = runs
@@ -102,6 +119,7 @@ impl Reader {
         Self {
             blocks: vec![Block {
                 range: 0..source.len(),
+                inline: Vec::new(),
                 body,
                 depth: 0,
                 marker: None,
@@ -118,6 +136,7 @@ impl Reader {
         let mut quotes = 0;
         let mut previous_end = 0;
         while let Some((event, mut range)) = events.next() {
+            let mut inline = Vec::new();
             let body = match event {
                 Event::Start(Tag::List(first)) => {
                     lists.push(first);
@@ -160,7 +179,7 @@ impl Reader {
                     )
                 }
                 Event::Rule => Body::Rule,
-                first => prose(source, first, &mut range, &mut events)?,
+                first => prose(source, first, &mut range, &mut events, &mut inline)?,
             };
             let range = source_lines(source, range)?;
             if range.start < previous_end {
@@ -169,6 +188,7 @@ impl Reader {
             previous_end = range.end;
             blocks.push(Block {
                 range,
+                inline,
                 body,
                 depth: lists.len(),
                 marker: marker.take(),
@@ -227,21 +247,83 @@ fn is_inline(event: &Event<'_>) -> bool {
     )
 }
 
+impl Inline {
+    fn from_event(
+        source: &str,
+        event: &Event<'_>,
+        outer: Range<usize>,
+        previous_end: usize,
+    ) -> Option<Self> {
+        // 强调的开始与结束事件拥有相同的完整范围，只取一次。代码里的空白保持源码原样。
+        let (style, width) = match event {
+            Event::Start(Tag::Strong) => (InlineStyle::Bold, 2),
+            Event::Start(Tag::Emphasis) => (InlineStyle::Italic, 1),
+            Event::Code(_) => {
+                let raw = source.get(outer.clone())?;
+                let width = raw.bytes().take_while(|&b| b == b'`').count();
+                if width == 0 || !raw.ends_with(&raw[..width]) {
+                    return None;
+                }
+                (InlineStyle::Code, width)
+            }
+            Event::End(TagEnd::Image | TagEnd::Link) => {
+                return Self::link(source, outer, previous_end);
+            }
+            _ => return None,
+        };
+        let inner = outer.start + width..outer.end.checked_sub(width)?;
+        (!inner.is_empty()).then_some(Self {
+            outer,
+            inner,
+            style,
+        })
+    }
+
+    fn link(source: &str, outer: Range<usize>, label_end: usize) -> Option<Self> {
+        // 最后一个子事件结束处才是标签的右边界，标签内的代码和嵌套图片也可能包含 ](。
+        let raw = source.get(outer.clone())?;
+        let prefix = match raw.as_bytes() {
+            [b'!', b'[', ..] => 2,
+            [b'[', ..] => 1,
+            _ => return None,
+        };
+        let inner = outer.start + prefix..label_end;
+        let suffix = source.get(label_end..outer.end)?;
+        if !suffix.starts_with("](")
+            || !suffix.ends_with(')')
+            || source.get(inner.clone())?.trim().is_empty()
+        {
+            return None;
+        }
+        Some(Self {
+            outer,
+            inner,
+            style: InlineStyle::Link,
+        })
+    }
+}
+
 fn prose<'a>(
     source: &str,
     first: Event<'a>,
     range: &mut Range<usize>,
     events: &mut Peekable<OffsetIter<'a>>,
+    inline: &mut Vec<Inline>,
 ) -> Option<Body> {
     let mut heading = None;
     let mut bold = 0;
     let mut italic = 0;
     let mut destinations = Vec::new();
     let mut runs: Vec<Run> = Vec::new();
+    let mut previous_end = range.start;
     let first = std::iter::once((first, range.clone()));
     let rest = std::iter::from_fn(|| events.next_if(|(event, _)| is_inline(event)));
     for (event, span) in first.chain(rest) {
         range.end = range.end.max(span.end);
+        if let Some(mark) = Inline::from_event(source, &event, span.clone(), previous_end) {
+            inline.push(mark);
+        }
+        previous_end = span.end;
         let (text, style) = match event {
             Event::Start(Tag::Heading { level, .. }) => {
                 heading = Some(level);
@@ -300,6 +382,8 @@ fn prose<'a>(
             runs.push(run);
         }
     }
+    // 链接在标签内容之后才确定范围，统一按源码顺序排列，外层标记在前。
+    inline.sort_unstable_by_key(|mark| mark.outer.start);
     Some(Body::Prose(heading, runs))
 }
 

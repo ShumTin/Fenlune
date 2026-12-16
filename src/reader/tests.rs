@@ -1,7 +1,7 @@
 use cpui::{App, Ui};
 use cpui_test::{Harness, Role};
 
-use super::{Body, Reader, Style, outline, source_lines};
+use super::{Body, InlineStyle, Reader, Style, outline, source_lines};
 
 #[test]
 fn outline_uses_heading_lines_and_excludes_fenced_text_and_link_targets() {
@@ -73,6 +73,70 @@ fn nested_emphasis_does_not_leak_into_code_or_following_text() {
         runs.iter()
             .any(|r| r.text == " 正文" && !r.bold && !r.italic)
     );
+}
+
+fn inline_ranges(source: &str) -> Vec<(InlineStyle, &str, &str)> {
+    Reader::parse(source)
+        .blocks
+        .into_iter()
+        .flat_map(|block| block.inline)
+        .map(|mark| (mark.style, &source[mark.outer], &source[mark.inner]))
+        .collect()
+}
+
+#[test]
+fn inline_ranges_keep_document_offsets_and_nesting_inside_a_list() {
+    let source = "首段🌙\n\n- **粗 *斜🌙*** 和 __加粗__ 与 _斜体_";
+    assert_eq!(
+        inline_ranges(source),
+        [
+            (InlineStyle::Bold, "**粗 *斜🌙***", "粗 *斜🌙*"),
+            (InlineStyle::Italic, "*斜🌙*", "斜🌙"),
+            (InlineStyle::Bold, "__加粗__", "加粗"),
+            (InlineStyle::Italic, "_斜体_", "斜体"),
+        ]
+    );
+}
+
+#[test]
+fn inline_code_keeps_spaces_and_does_not_parse_its_contents() {
+    let source = "# 标题 `` a`b *c* `` 和 `月光`";
+    assert_eq!(
+        inline_ranges(source),
+        [
+            (InlineStyle::Code, "`` a`b *c* ``", " a`b *c* "),
+            (InlineStyle::Code, "`月光`", "月光"),
+        ]
+    );
+}
+
+#[test]
+fn inline_links_keep_the_label_even_when_it_contains_delimiters() {
+    let source = r#"[**灯塔**](a(b) "标题") 和 ![月🌙](a.png) 及 [`a](b`](c)"#;
+    assert_eq!(
+        inline_ranges(source),
+        [
+            (InlineStyle::Link, r#"[**灯塔**](a(b) "标题")"#, "**灯塔**"),
+            (InlineStyle::Bold, "**灯塔**", "灯塔"),
+            (InlineStyle::Link, "![月🌙](a.png)", "月🌙"),
+            (InlineStyle::Link, "[`a](b`](c)", "`a](b`"),
+            (InlineStyle::Code, "`a](b`", "a](b"),
+        ]
+    );
+}
+
+#[test]
+fn only_unambiguous_inline_markup_can_be_folded() {
+    for source in [
+        r"\*你好\* 与 \_正文\_",
+        "未闭合 *星号 和 `代码",
+        "文_本_中",
+        "[](/url) ![](image.png) [   ](url)",
+        "<https://example.org> 和 [文档][id]\n\n[id]: a.md",
+        "~~~\n**示例**\n~~~",
+    ] {
+        assert!(inline_ranges(source).is_empty(), "{source}");
+    }
 }
 
 #[test]

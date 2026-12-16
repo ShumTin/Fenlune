@@ -4,7 +4,7 @@ use cpui::{Font, Key, Response, TextSelection, Ui};
 
 use crate::reader::{Block, Reader, hit};
 
-use super::history::replacement;
+use super::inline::{self, Projection};
 use super::{MAX_TEXT_WIDTH, PAGE_PADDING_X};
 
 #[derive(Clone, Copy)]
@@ -14,6 +14,7 @@ pub(super) struct ActiveParagraph {
     pub positioning: bool,
     row_top: f32,
     len: usize,
+    revealed: (usize, usize),
 }
 
 impl ActiveParagraph {
@@ -89,17 +90,23 @@ impl Row {
         };
         let bounds = block.show_live(ui);
         if block.editable() {
-            // 标记与渲染文本可能在不同位置折行。两个状态都为较高的一方保留空间。
-            ui.column()
-                .w_fill()
-                .mt(block.source_top())
-                .opacity(0.)
-                .children(|ui| {
-                    ui.text(&source[self.range.clone()]).aria_value("").w_fill();
-                });
+            measure_source(ui, source, block);
         }
         bounds
     }
+}
+
+// 标记与渲染文本可能在不同位置折行。收起标记时也保留完整源码需要的高度。
+fn measure_source(ui: &mut Ui<'_>, source: &str, block: &Block) {
+    ui.column()
+        .w_fill()
+        .mt(block.source_top())
+        .opacity(0.)
+        .children(|ui| {
+            ui.text(&source[block.range.clone()])
+                .aria_value("")
+                .w_fill();
+        });
 }
 
 fn push_blank_rows(rows: &mut Vec<Row>, mut start: usize, gap: &str) {
@@ -134,6 +141,46 @@ fn collect_rows(rows: &mut Vec<Row>, source: &str, reader: &Reader) {
     if start <= source.len() {
         push_blank_rows(rows, start, &source[start..]);
     }
+}
+
+// 直接在未激活段落拖选时，按同一份预览排版确定起止位置，避免先点击一次激活。
+fn preview_drag(
+    ui: &mut Ui<'_>,
+    source: &str,
+    block: &Block,
+    bounds: Response,
+    point: (f32, f32),
+) -> Option<Range<usize>> {
+    let pressed = ui.input().pressed && bounds.pressed();
+    let released = bounds.released() && bounds.rect().contains(point.0, point.1);
+    let from = ui.local_mut(
+        "preview-drag",
+        || None,
+        |start| {
+            if pressed {
+                *start = Some(point);
+            }
+            if released { start.take() } else { None }
+        },
+    )?;
+    if from == point {
+        return None;
+    }
+    let (_, advance) = line_metrics(ui);
+    let offset = |p| {
+        hit::offset_at(
+            ui,
+            source,
+            block.range.clone(),
+            Some(block),
+            bounds.rect(),
+            p,
+            advance,
+        )
+    };
+    let projection = Projection::new(source, block.range.clone(), &block.inline, 0..0);
+    let range = projection.preview_selection(offset(from), offset(point));
+    (range.start != range.end).then_some(range)
 }
 
 fn line_metrics(ui: &Ui<'_>) -> (f32, f32) {
@@ -191,7 +238,23 @@ impl<'a> Paragraph<'a> {
     ) -> LivePage {
         let mut active = None;
         let mut clicked = None;
+        let mut dragged = None;
         let mut under_pointer = None;
+        let row = &self.rows[self.index];
+        // 拖动中的锚点和鼠标终点必须使用同一份可见文本，松开后才展开标记。
+        let selected = self.selection.range();
+        let revealed = previous
+            .filter(|p| p.start == row.range.start && ui.input().down)
+            .map_or((selected.start, selected.end), |p| p.revealed);
+        let inline = row
+            .block
+            .map_or(&[][..], |i| self.reader.blocks[i].inline.as_slice());
+        let projection = Projection::new(
+            self.source,
+            row.range.clone(),
+            inline,
+            revealed.0..revealed.1,
+        );
         let theme = ui.theme();
         let base = theme.font_size / theme.text_scale;
         // 与 CPUI 无边框多行输入框使用相同的首行高度和行距。
@@ -216,7 +279,8 @@ impl<'a> Paragraph<'a> {
                     let (line, advance) = line_metrics(ui);
                     let body = ui.stack().w_fill().max_w(MAX_TEXT_WIDTH);
                     if index == self.index {
-                        let input = body.children(|ui| self.edit(ui, block, full, last));
+                        let input =
+                            body.children(|ui| self.edit(ui, block, full, last, &projection));
                         (Some(input), None)
                     } else {
                         let bounds = body
@@ -240,28 +304,42 @@ impl<'a> Paragraph<'a> {
                         positioning: last.is_none_or(|last| last.rect().h != input.rect().h)
                             || input.focused() && !ui.input().keys.is_empty(),
                         row_top: area.rect().y,
-                        len: row.range.len(),
+                        len: projection.text.len(),
+                        revealed,
                     });
                 }
                 if let Some((x, y)) = ui.pointer() {
                     let rect = area.rect();
+                    if let (Some(bounds), Some(block)) = (bounds, block)
+                        && (bounds.pressed() || bounds.released())
+                        && !ui.input().shift
+                    {
+                        let span = ui.with_theme(style, |ui| {
+                            preview_drag(ui, self.source, block, bounds, (x, y))
+                        });
+                        if span.is_some() {
+                            dragged = span;
+                        }
+                    }
                     if area.clicked() || bounds.is_some_and(|r| r.clicked()) {
-                        clicked = Some(match bounds.or(field) {
-                            Some(bounds) => ui.with_theme(style, |ui| {
-                                let (_, advance) = line_metrics(ui);
-                                let preview = block.filter(|_| field.is_none());
+                        clicked = Some(ui.with_theme(style, |ui| {
+                            let (_, advance) = line_metrics(ui);
+                            let point = (x, y);
+                            if let Some(input) = field {
+                                return projection.offset_at(ui, input.rect(), point, advance);
+                            }
+                            bounds.map_or(row.range.start, |area| {
                                 hit::offset_at(
                                     ui,
                                     self.source,
                                     row.range.clone(),
-                                    preview,
-                                    bounds.rect(),
-                                    (x, y),
+                                    block,
+                                    area.rect(),
+                                    point,
                                     advance,
                                 )
-                            }),
-                            None => row.range.start,
-                        });
+                            })
+                        }));
                     }
                     if index != self.index && rect.contains(x, y + pad) {
                         under_pointer = Some(row);
@@ -283,6 +361,9 @@ impl<'a> Paragraph<'a> {
                     row.range.end
                 };
                 selection = Some(self.selection.anchor..end);
+            } else if let Some(range) = dragged {
+                ui.select_text(full, range);
+                active = None;
             } else if let Some(offset) = clicked {
                 let anchor = if ui.input().shift {
                     self.selection.anchor
@@ -307,6 +388,7 @@ impl<'a> Paragraph<'a> {
         block: Option<&Block>,
         full: &Response,
         previous: Option<Response>,
+        projection: &Projection<'_>,
     ) -> Response {
         if let Some(block) = block {
             let (line, advance) = line_metrics(ui);
@@ -315,29 +397,79 @@ impl<'a> Paragraph<'a> {
                 .pb(advance - line)
                 .opacity(0.)
                 .children(|ui| block.measure_live(ui));
+            if projection.folded() {
+                ui.column()
+                    .w_fill()
+                    .pb(advance - line)
+                    .children(|ui| measure_source(ui, self.source, block));
+            }
         }
         let margin = block.map_or(0., Block::source_top);
         ui.key("paragraph", |ui| {
-            ui.column()
+            ui.stack()
                 .w_fill()
                 .mt(margin)
-                .children(|ui| self.input(ui, full, previous))
+                .children(|ui| self.input(ui, full, previous, projection))
         })
     }
 
-    fn input(&self, ui: &mut Ui<'_>, full: &Response, previous: Option<Response>) -> Response {
-        let range = self.rows[self.index].range.clone();
-        let start = range.start;
-        let original = &self.source[range];
-        let mut value = original.to_owned();
-        // CPUI 按完整行距计算可滚动高度，默认的自增长输入框却少了末行的行距差。
-        // 首轮按实际折行自增长，之后用排版得到的完整高度，让整篇只由列表滚动。
+    fn input(
+        &self,
+        ui: &mut Ui<'_>,
+        full: &Response,
+        previous: Option<Response>,
+        projection: &Projection<'_>,
+    ) -> Response {
+        let mut value = projection.text.to_string();
+        let expected = projection.selection(self.selection);
+        if let Some(previous) = previous
+            && let Some(cursor) = ui.text_selection(&previous)
+            && (cursor.anchor, cursor.caret) != (expected.start, expected.end)
+        {
+            ui.select_text(&previous, expected.clone());
+        }
+        let styled = projection.folded() && !inline::native_text(ui);
+        let mut theme = ui.theme();
+        if styled {
+            theme.foreground = theme.foreground.alpha(0.);
+        }
+        let local = ui.with_theme(theme, |ui| self.textarea(ui, previous, &mut value));
+        if styled {
+            projection.show_styles(ui);
+        }
+        if previous.is_none() {
+            ui.focus(&local);
+            ui.select_text(&local, expected);
+            return local;
+        }
+        if let Some(cursor) = ui.text_selection(&local) {
+            if local.changed() {
+                let edit = projection.edit(self.selection, &value, cursor.caret);
+                ui.replace_text(full, edit.target, &edit.text);
+                ui.select_text(full, edit.selection);
+            } else if (cursor.anchor, cursor.caret) != (expected.start, expected.end) {
+                ui.select_text(
+                    full,
+                    projection.source_selection(cursor.anchor, cursor.caret),
+                );
+            }
+        }
+        local
+    }
+
+    fn textarea(
+        &self,
+        ui: &mut Ui<'_>,
+        previous: Option<Response>,
+        value: &mut String,
+    ) -> Response {
+        // 末行也占完整行距，段落随内容展开，整篇只由列表滚动。
         let (_, advance) = line_metrics(ui);
         let height = previous
             .and_then(|field| ui.scroll_metrics(&field))
             .map(|metrics| metrics.extent.max(advance));
         let field = ui
-            .textarea(&mut value)
+            .textarea(value)
             .aria_label("当前段落")
             .unframed()
             .multiline(1);
@@ -345,32 +477,12 @@ impl<'a> Paragraph<'a> {
             Some(height) => field.h(height),
             None => field.max_rows(u32::MAX),
         };
-        let local = field
+        field
             .placeholder(if self.source.is_empty() {
                 "开始写作…"
             } else {
                 ""
             })
-            .response();
-        if previous.is_none() {
-            ui.focus(&local);
-            ui.select_text(
-                &local,
-                self.selection.anchor - start..self.selection.caret - start,
-            );
-            return local;
-        }
-        if local.changed() {
-            let (range, inserted) = replacement(original, &value);
-            ui.replace_text(full, start + range.start..start + range.end, inserted);
-        }
-        if let Some(cursor) = ui.text_selection(&local) {
-            let anchor = start + cursor.anchor;
-            let caret = start + cursor.caret;
-            if local.changed() || (anchor, caret) != (self.selection.anchor, self.selection.caret) {
-                ui.select_text(full, anchor..caret);
-            }
-        }
-        local
+            .response()
     }
 }

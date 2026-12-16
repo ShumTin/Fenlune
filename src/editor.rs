@@ -9,6 +9,7 @@ use self::live::Paragraph;
 
 mod format;
 mod history;
+mod inline;
 mod live;
 mod search;
 mod toolbar;

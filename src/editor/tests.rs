@@ -666,6 +666,200 @@ fn live_blank_document_keeps_each_line_after_enter_and_backspace() {
 }
 
 #[test]
+fn live_editing_only_folds_delimiters_still_recognized_by_markdown() {
+    let mut h = Harness::new(Fenlune::default());
+    let source = "*月光🌙*和**世界**";
+    h.type_text(source);
+    let blocks = crate::reader::Reader::parse(source).blocks;
+    assert_eq!(blocks[0].inline.len(), 1, "{:?}", blocks[0].inline);
+    active_paragraph(&mut h, 0, "*月光🌙*和世界");
+    assert_eq!(h.app.tabs.current().document.source, source);
+}
+
+#[test]
+fn inline_syntax_follows_the_selection_instead_of_the_active_paragraph() {
+    let mut h = Harness::new(Fenlune::default());
+    let source = "开头 *你好* 中间 **世界** 结尾";
+    let folded = "开头 你好 中间 世界 结尾";
+    h.type_text(source);
+    active_paragraph(&mut h, 0, folded);
+    h.app.tabs.current_mut().editor.jump("开头 *你".len());
+    active_paragraph(&mut h, 0, folded);
+    h.key(Key::Left);
+    h.shortcut(Shortcut::new(Key::Right).shift());
+    active_paragraph(&mut h, 0, folded);
+    h.shortcut(Shortcut::new(Key::Right).shift());
+    active_paragraph(&mut h, 0, "开头 *你好* 中间 世界 结尾");
+    assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("你好"));
+    h.key(Key::Right);
+    active_paragraph(&mut h, 0, folded);
+    h.key(Key::End);
+    h.shortcut(Shortcut::new(Key::Left).shift());
+    active_paragraph(&mut h, 0, folded);
+    assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("尾"));
+    assert_eq!(h.app.tabs.current().document.source, source);
+    h.key(Key::Undo);
+    assert_eq!(h.app.tabs.current().document.source, "");
+}
+
+#[test]
+fn dragging_live_text_reveals_only_the_selected_markup_and_preserves_ime_edits() {
+    let mut h = Harness::new(Fenlune::default());
+    let source = "*你好*和**世界**";
+    h.type_text(source);
+    let field = active_paragraph(&mut h, 0, "你好和世界");
+    let width = cpui::FontSystem::new(&cpui_test::fonts())
+        .unwrap()
+        .measure(cpui::Font::ui(16.), "你好");
+    let y = field.y + 6.;
+    h.press_at((field.x + width, y));
+    h.move_to((field.x + 1., y));
+    h.release_at((field.x + 1., y));
+    active_paragraph(&mut h, 0, "*你好*和世界");
+    assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("你好"));
+    h.compose("yue");
+    assert_eq!(h.app.tabs.current().document.source, source);
+    h.type_text("月🌙光");
+    active_paragraph(&mut h, 0, "月🌙光和世界");
+    assert_eq!(h.app.tabs.current().document.source, "*月🌙光*和**世界**");
+    h.key(Key::Undo);
+    assert_eq!(h.app.tabs.current().document.source, source);
+    assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("你好"));
+    h.key(Key::Redo);
+    assert_eq!(h.app.tabs.current().document.source, "*月🌙光*和**世界**");
+}
+
+#[test]
+fn drag_from_a_preview_paragraph_selects_the_text_without_a_first_click() {
+    let mut h = Harness::new(Fenlune::default());
+    h.type_text("*你好* **世界**\n\n别段");
+    let label = h.get(Role::Label, "你好 世界").rect();
+    let width = cpui::FontSystem::new(&cpui_test::fonts())
+        .unwrap()
+        .measure(cpui::Font::ui(16.), "你好");
+    let y = label.y + 6.;
+    h.press_at((label.x + 1., y));
+    h.move_to((label.x + width - 1., y));
+    h.release_at((label.x + width - 1., y));
+    active_paragraph(&mut h, 0, "*你好* 世界");
+    assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("你好"));
+    h.click(Role::Button, "斜体");
+    active_paragraph(&mut h, 0, "你好 世界");
+    assert_eq!(
+        h.app.tabs.current().document.source,
+        "你好 **世界**\n\n别段"
+    );
+}
+
+#[test]
+fn editing_repeated_characters_keeps_the_correct_hidden_delimiters() {
+    let mut h = Harness::new(Fenlune::default());
+    h.type_text("*甲*甲");
+    active_paragraph(&mut h, 0, "甲甲");
+    h.key(Key::Left);
+    h.key(Key::Backspace);
+    assert_eq!(h.app.tabs.current().document.source, "甲");
+    h.key(Key::Undo);
+    h.key(Key::Delete);
+    assert_eq!(h.app.tabs.current().document.source, "*甲*");
+    h.key(Key::End);
+    h.type_text("乙");
+    assert_eq!(h.app.tabs.current().document.source, "*甲*乙");
+}
+
+#[test]
+fn inline_selection_does_not_rewrite_saved_markdown_or_dirty_the_document() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("行内标记.md");
+    let original = "*你好* 与 [日记](note.md) 和 `代码`\r\n";
+    fs::write(&path, original).unwrap();
+    let mut h = Harness::new(Fenlune::start(Some(path.clone())));
+    active_paragraph(&mut h, 0, "你好 与 日记 和 代码");
+    h.shortcut(Shortcut::new(Key::Right).shift());
+    h.shortcut(Shortcut::new(Key::Right).shift());
+    active_paragraph(&mut h, 0, "*你好* 与 日记 和 代码");
+    assert!(!h.app.tabs.current().document.dirty());
+    h.type_text("早安");
+    h.shortcut(Shortcut::command('s'));
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        original.replace("你好", "早安")
+    );
+    select_view(&mut h, "源码视图");
+    assert_eq!(
+        h.get(Role::MultilineTextInput, "Markdown 源码")
+            .node
+            .value(),
+        Some("*早安* 与 [日记](note.md) 和 `代码`\n")
+    );
+    h.key(Key::Undo);
+    assert_eq!(
+        h.app.tabs.current().document.source,
+        original.replace("\r\n", "\n")
+    );
+}
+
+#[test]
+fn replacing_across_styles_keeps_the_unselected_words_formatted() {
+    let mut h = Harness::new(Fenlune::default());
+    h.type_text("*甲乙* 与 **丙丁**");
+    h.key(Key::Home);
+    h.key(Key::Right);
+    for _ in 0..5 {
+        h.shortcut(Shortcut::new(Key::Right).shift());
+    }
+    assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("乙 与 丙"));
+    h.type_text("换");
+    assert_eq!(h.app.tabs.current().document.source, "*甲*换**丁**");
+    h.type_text("字");
+    assert_eq!(h.app.tabs.current().document.source, "*甲*换字**丁**");
+}
+
+#[test]
+fn live_inline_typing_collapses_the_pair_and_keeps_the_caret_outside() {
+    let mut h = Harness::new(Fenlune::default());
+    h.type_text("*");
+    h.type_text("你好");
+    active_paragraph(&mut h, 0, "*你好");
+    h.type_text("*");
+    active_paragraph(&mut h, 0, "你好");
+    h.type_text("，世界");
+    assert_eq!(h.app.tabs.current().document.source, "*你好*，世界");
+    h.key(Key::Home);
+    h.key(Key::Right);
+    h.type_text("真");
+    assert_eq!(h.app.tabs.current().document.source, "*你真好*，世界");
+    active_paragraph(&mut h, 0, "你真好，世界");
+}
+
+#[test]
+fn selecting_nested_markup_code_and_link_labels_reveals_only_their_source() {
+    for raw in [
+        "***你好***",
+        "__你好__",
+        "`你好`",
+        "[你好](./note.md)",
+        "![你好](a.png)",
+    ] {
+        let mut h = Harness::new(Fenlune::default());
+        let source = format!("{raw} 和 **后文**");
+        h.type_text(&source);
+        active_paragraph(&mut h, 0, "你好 和 后文");
+        h.key(Key::Home);
+        h.shortcut(Shortcut::new(Key::Right).shift());
+        h.shortcut(Shortcut::new(Key::Right).shift());
+        active_paragraph(&mut h, 0, &format!("{raw} 和 后文"));
+        assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("你好"));
+        h.type_text("早安");
+        assert_eq!(
+            h.app.tabs.current().document.source,
+            source.replace("你好", "早安")
+        );
+        active_paragraph(&mut h, 0, "早安 和 后文");
+    }
+}
+
+#[test]
 fn live_formatted_paragraphs_keep_their_height_when_switching_at_narrow_widths() {
     for (raw, rendered) in [
         ("## 标题", "标题"),
@@ -684,7 +878,8 @@ fn live_formatted_paragraphs_keep_their_height_when_switching_at_narrow_widths()
         let next = h.get(Role::Label, "段后").rect();
         let original = h.get(Role::Label, rendered).rect();
         h.click(Role::Label, rendered);
-        let field = active_paragraph(&mut h, "段前\n\n".len(), raw);
+        let visible = if raw.starts_with("**") { rendered } else { raw };
+        let field = active_paragraph(&mut h, "段前\n\n".len(), visible);
         assert_eq!(field.y, original.y, "{raw}");
         assert_eq!(h.get(Role::Label, "段后").rect().y, next.y, "{raw}");
         h.click(Role::Label, "段前");
