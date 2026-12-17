@@ -1,4 +1,6 @@
-use cpui::{Color, FontSet, FontSpec, Theme, Ui};
+use std::fmt::Display;
+
+use cpui::{Color, FontSet, FontSpec, Locale, Response, Theme, Ui};
 #[cfg(test)]
 use cpui::{Font, FontSystem};
 #[cfg(all(test, windows))]
@@ -9,6 +11,29 @@ pub(crate) use self::icon::{Icon, menu_row};
 mod icon;
 
 pub(crate) const CODE_SCALE: f32 = 0.85;
+
+pub(crate) fn tooltip(ui: &mut Ui<'_>, target: &Response, text: impl Display) {
+    ui.tooltip_with(target, &text).children(|ui| {
+        let theme = ui.theme();
+        let edge = theme.tooltip.mix(theme.tooltip_foreground, 0.22);
+        // 边框覆盖提示框的外沿，不占用文字空间，也不改变悬停命中范围。
+        ui.column()
+            .absolute()
+            .inset(0)
+            .rounded_sm()
+            .border(1, edge)
+            .shadow(6, 0, theme.shadow);
+        ui.text(&text)
+            .text_sm()
+            .text_color(theme.tooltip_foreground);
+    });
+}
+
+pub(crate) fn locale() -> Locale {
+    let mut locale = Locale::zh_cn();
+    locale.copy = "复制";
+    locale
+}
 
 pub(crate) fn code_size(size: f32) -> f32 {
     size * CODE_SCALE
@@ -45,6 +70,8 @@ pub(crate) struct Palette {
     pub accent: Color,
     pub dirty: Color,
     pub select: Color,
+    pub find_current: Color,
+    pub find_other: Color,
 }
 
 const LIGHT: Palette = Palette {
@@ -58,6 +85,8 @@ const LIGHT: Palette = Palette {
     accent: Color::hex(0x292929),
     dirty: Color::hex(0x545454),
     select: Color::hex(0xdedede),
+    find_current: Color::hex(0xffad42),
+    find_other: Color::hex(0xbce4ff),
 };
 
 const DARK: Palette = Palette {
@@ -71,6 +100,8 @@ const DARK: Palette = Palette {
     accent: Color::hex(0xdadada),
     dirty: Color::hex(0xcccccc),
     select: Color::hex(0x363636),
+    find_current: Color::hex(0x904c08),
+    find_other: Color::hex(0x204e68),
 };
 
 impl Palette {
@@ -98,7 +129,7 @@ impl Palette {
 
 pub(crate) fn light() -> Theme {
     Theme {
-        tooltip: LIGHT.mist,
+        tooltip: LIGHT.paper,
         tooltip_foreground: LIGHT.ink,
         selection: LIGHT.select,
         ..LIGHT.theme(Theme::light())
@@ -156,6 +187,13 @@ fn code_has_distinct_chinese_fallback_glyphs() {
     h.frame();
     // 没有中文回退时，两次绘制都会得到相同的缺字框。
     assert!(first != h.snapshot().pixels);
+}
+
+#[test]
+fn light_tooltips_use_white_paper_and_dark_text() {
+    let theme = light();
+    assert_eq!(theme.tooltip, Color::hex(0xffffff));
+    assert_eq!(theme.tooltip_foreground, LIGHT.ink);
 }
 
 #[test]

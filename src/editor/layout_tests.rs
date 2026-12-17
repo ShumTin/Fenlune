@@ -3,7 +3,330 @@ use cpui_test::{Harness, Role, Setup};
 
 use crate::app::Fenlune;
 use crate::style;
-use crate::tests::select_view;
+use crate::tests::{draft, select_view};
+
+const LISTS: &str = "1. 编号\n- 圆点\n- [ ] 待办\n- [x] 完成\n\n下段";
+
+#[test]
+fn empty_body_is_blank_and_focusable_with_or_without_the_preview() {
+    for theme in [style::light(), style::dark()] {
+        for view in [super::View::Live, super::View::Source, super::View::Split] {
+            let mut app = Fenlune::with_draft();
+            app.tabs.current_mut().editor.view = view;
+            let mut h = Harness::with(Setup::new().size(960, 680).theme(theme), app);
+            h.settle();
+            let label = if view == super::View::Live {
+                "当前段落"
+            } else {
+                "Markdown 源码"
+            };
+            let area = h.get(Role::MultilineTextInput, label).rect();
+            let image = h.snapshot();
+            let start = area.x as usize + 5;
+            for y in area.y.ceil() as usize..area.y as usize + 22 {
+                let row = y * image.width as usize;
+                let background = image.pixels[row + start + 175];
+                assert!(
+                    image.pixels[row + start..row + start + 160]
+                        .iter()
+                        .all(|&p| p == background),
+                    "空白区域出现了占位文字 {view:?}"
+                );
+            }
+            h.click_at((area.x + 60., area.y + 10.));
+            h.type_text("首字");
+            assert_eq!(h.app.tabs.current().document.source, "首字");
+        }
+    }
+}
+
+fn list_rows(h: &Harness<Fenlune>) -> [Rect; 4] {
+    ["编号", "圆点", "待办", "完成"].map(|text| h.get(Role::Label, text).rect())
+}
+
+fn check_list_columns(h: &Harness<Fenlune>, boxes: [Rect; 2]) {
+    let rows = list_rows(h);
+    let number = h.get(Role::Label, "1.").rect();
+    let dot = h.get(Role::Label, "•").rect();
+    for (item, mark) in rows.into_iter().zip([number, dot, boxes[0], boxes[1]]) {
+        assert_eq!(item.x, rows[0].x, "正文起点不同，{rows:?}");
+        assert_eq!((mark.x, mark.w), (number.x, number.w));
+        assert!(mark.right() < item.x, "标记覆盖了正文，{item:?} {mark:?}");
+        assert!(
+            (item.y + item.h / 2. - mark.y - mark.h / 2.).abs() < 1.,
+            "标记与首行中心不齐，{item:?} {mark:?}"
+        );
+    }
+}
+
+#[test]
+fn mixed_lists_keep_the_same_indent_and_center_while_toggling() {
+    for scale in [0.75, 1., 1.25, 1.5] {
+        let mut h = draft(LISTS);
+        h.ctx.set_text_scale(TextScale::Fixed(scale));
+        h.settle();
+        let boxes =
+            ["标记为已完成", "标记为未完成"].map(|label| h.get(Role::CheckBox, label).rect());
+        check_list_columns(&h, boxes);
+        let rows = list_rows(&h);
+        let advance = h.output().ime_area.unwrap().h;
+        for pair in rows.windows(2) {
+            assert_eq!(pair[1].y - pair[0].y, advance);
+        }
+        h.click(Role::CheckBox, "标记为已完成");
+        h.settle();
+        assert_eq!(
+            h.app.tabs.current().document.source,
+            LISTS.replace("[ ]", "[x]")
+        );
+        assert_eq!(list_rows(&h), rows);
+        h.key(Key::Undo);
+        h.settle();
+        assert_eq!(h.app.tabs.current().document.source, LISTS);
+        h.click_at((rows[2].x + 1., rows[2].y + rows[2].h / 2.));
+        h.settle();
+        assert_eq!(h.app.tabs.current().document.source, LISTS);
+        assert_eq!(
+            h.get(Role::MultilineTextInput, "当前段落").node.value(),
+            Some("待办")
+        );
+    }
+}
+
+#[test]
+fn mixed_lists_keep_checkmarks_on_their_tasks_as_rows_move() {
+    let setup = Setup::new()
+        .size(440, 520)
+        .motion(true)
+        .theme(style::light())
+        .fonts(style::fonts());
+    let mut h = Harness::with(setup, Fenlune::with_draft());
+    let raw = "- 圆点\n- [ ] 待办\n- [x] 完成";
+    h.type_text(raw);
+    h.app
+        .tabs
+        .current_mut()
+        .editor
+        .jump(raw.find('\n').unwrap());
+    h.settle();
+    let marks = |h: &Harness<Fenlune>| {
+        ["标记为已完成", "标记为未完成"].map(|label| ink(h, h.get(Role::CheckBox, label).rect()))
+    };
+    let before = marks(&h);
+    assert!(before[0] < before[1]);
+    h.key(Key::Enter);
+    assert_eq!(
+        h.app.tabs.current().document.source,
+        raw.replacen('\n', "\n- \n", 1)
+    );
+    assert_eq!(marks(&h), before, "插入行后的第一帧显示了相邻任务的勾号");
+    h.settle();
+    h.key(Key::Undo);
+    assert_eq!(h.app.tabs.current().document.source, raw);
+    assert_eq!(marks(&h), before, "撤销后的第一帧显示了相邻任务的勾号");
+}
+
+#[test]
+fn mixed_lists_share_the_widest_marker_until_a_blank_line() {
+    let source = "+ 准备\n9. 第一项\n10. 第二项\n- 圆点\n- [ ] 待办\n\n+ 单独一组\n\n下段";
+    let mut h = draft(source);
+    for view in ["即时模式", "阅读视图", "分栏模式"] {
+        if view != "即时模式" {
+            select_view(&mut h, view);
+        }
+        let x = h.get(Role::Label, "第二项").rect().x;
+        for text in ["准备", "第一项", "圆点", "待办"] {
+            assert_eq!(h.get(Role::Label, text).rect().x, x, "{view} {text}");
+        }
+        assert!(h.get(Role::Label, "单独一组").rect().x < x);
+    }
+}
+
+#[test]
+fn mixed_lists_in_a_quote_keep_the_left_rule_straight() {
+    let setup = Setup::new()
+        .size(440, 520)
+        .theme(style::light())
+        .fonts(style::fonts());
+    let mut h = Harness::with(setup, Fenlune::with_draft());
+    h.type_text("> 9. 编号\n> 10. 进位\n> - 圆点\n> - [ ] 待办\n\n下段");
+    h.settle();
+    let image = h.snapshot();
+    let first = h.get(Role::Label, "编号").rect();
+    let rule = |item: Rect| {
+        let y = (item.y + item.h / 2.) as usize;
+        (0..item.x as usize)
+            .find(|x| image.pixels[y * image.width as usize + x] & 255 < 128)
+            .unwrap()
+    };
+    for label in ["进位", "圆点", "待办"] {
+        let item = h.get(Role::Label, label).rect();
+        assert_eq!(item.x, first.x);
+        assert_eq!(rule(item), rule(first), "{label}");
+    }
+}
+
+#[test]
+fn mixed_lists_start_new_items_and_composition_at_the_text_column() {
+    for prefix in ["- ", "+ ", "* ", "- [ ] ", "- [x] "] {
+        let raw = format!("1. 编号\n{prefix}内容");
+        let mut h = draft(&raw);
+        h.key(Key::Enter);
+        h.settle();
+        let number = h.get(Role::Label, "编号").rect();
+        let row = h.get(Role::Label, "内容").rect();
+        let caret = h.output().ime_area.unwrap();
+        assert_eq!(row.x, number.x);
+        assert_eq!(caret.x, row.x);
+        assert_eq!(caret.y, row.y + caret.h);
+        let new = prefix.replace("[x]", "[ ]");
+        let ime = h.compose("xin").ime_area.unwrap();
+        assert_eq!((ime.x, ime.y), (caret.x, caret.y));
+        assert_eq!(
+            h.app.tabs.current().document.source,
+            format!("{raw}\n{new}")
+        );
+        h.type_text("新项");
+        assert_eq!(
+            h.app.tabs.current().document.source,
+            format!("{raw}\n{new}新项")
+        );
+    }
+}
+
+#[test]
+fn mixed_lists_align_wrapped_text_and_markers_with_the_first_line() {
+    let setup = Setup::new()
+        .size(440, 630)
+        .theme(style::light())
+        .fonts(style::fonts());
+    let mut h = Harness::with(setup, Fenlune::with_draft());
+    let dot = "无序列表折行后要和正文第一个字对齐，圆点留在首行。";
+    let task = "任务列表折行后要和正文第一个字对齐，方框留在首行。";
+    h.type_text(&format!("1. 编号\n- {dot}\n- [ ] {task}\n\n下段"));
+    h.settle();
+    let first = h.get(Role::Label, "编号").rect();
+    let markers = [
+        h.get(Role::Label, "•").rect(),
+        h.get(Role::CheckBox, "标记为已完成").rect(),
+    ];
+    for (text, marker) in [dot, task].into_iter().zip(markers) {
+        let body = h.get(Role::Label, text).rect();
+        assert!(body.h > first.h);
+        assert_eq!(body.x, first.x);
+        assert!((marker.y + marker.h / 2. - body.y - first.h / 2.).abs() < 1.);
+        h.click_at((body.x + 1., body.y + first.h / 2.));
+        h.settle();
+        let active = h.get(Role::MultilineTextInput, "当前段落");
+        assert_eq!(active.node.value(), Some(text));
+        assert_eq!(active.rect().x, first.x);
+    }
+}
+
+#[test]
+fn mixed_lists_preserve_explicit_gaps_in_reading_and_split_views() {
+    let mut h = draft(LISTS);
+    for view in ["阅读视图", "分栏模式"] {
+        select_view(&mut h, view);
+        let boxes = ["[ ]", "[x]"].map(|label| h.get(Role::Label, label).rect());
+        check_list_columns(&h, boxes);
+        let rows = list_rows(&h);
+        for pair in rows.windows(2) {
+            assert_eq!(pair[0].bottom(), pair[1].y, "{view}");
+        }
+        assert!(h.get(Role::Label, "下段").rect().y > rows[3].bottom());
+    }
+}
+
+#[test]
+fn ordered_list_uses_one_column_and_line_height_while_typing() {
+    let setup = Setup::new()
+        .size(440, 460)
+        .theme(style::light())
+        .fonts(style::fonts());
+    let mut h = Harness::with(setup, Fenlune::with_draft());
+    let source = "1. 第一项\n2. 第二项\n3. 第三项\n4. 第四项";
+    h.type_text(source);
+    h.key(Key::Enter);
+    h.settle();
+    let caret = h.output().ime_area.unwrap();
+    let first = h.get(Role::Label, "第一项").rect();
+    let mut numbers = Vec::new();
+    for (i, label) in ["第一项", "第二项", "第三项", "第四项"].iter().enumerate() {
+        let number = h.get(Role::Label, &format!("{}.", i + 1)).rect();
+        let body = h.get(Role::Label, label).rect();
+        assert_eq!((number.y, number.h), (body.y, body.h));
+        assert_eq!(body.x, first.x);
+        assert_eq!(body.y - first.y, i as f32 * caret.h);
+        numbers.push(number);
+    }
+    let fifth = h.get(Role::Label, "5.").rect();
+    assert_eq!(fifth.right(), numbers[0].right());
+    assert!((caret.x - first.x).abs() < 1.);
+    assert_eq!(caret.y, first.y + 4. * caret.h);
+    h.type_text("新项");
+    h.settle();
+    assert_eq!(
+        h.app.tabs.current().document.source,
+        format!("{source}\n5. 新项")
+    );
+    h.click(Role::Label, "第二项");
+    h.settle();
+    let field = h.get(Role::MultilineTextInput, "当前段落");
+    assert_eq!(field.node.value(), Some("第二项"));
+    assert_eq!(field.rect().x, first.x);
+    assert_eq!(h.get(Role::Label, "新项").rect().x, first.x);
+    for (i, number) in numbers.iter().enumerate() {
+        assert_eq!(h.get(Role::Label, &format!("{}.", i + 1)).rect(), *number);
+    }
+}
+
+#[test]
+fn ordered_list_preview_keeps_only_explicit_paragraph_gaps() {
+    let mut h = draft("1. 第一项\n2. 第二项\n\n3. 第三项\n4. 第四项\n\n普通段落");
+    for view in ["阅读视图", "分栏模式"] {
+        select_view(&mut h, view);
+        let [a, b, c, d, end] = ["第一项", "第二项", "第三项", "第四项", "普通段落"]
+            .map(|name| h.get(Role::Label, name).rect());
+        assert_eq!(a.bottom(), b.y, "{view}");
+        assert!(b.bottom() < c.y, "{view}");
+        assert_eq!(c.bottom(), d.y, "{view}");
+        assert!(d.bottom() < end.y, "{view}");
+        let number = h.get(Role::Label, "1.").rect();
+        assert_eq!((number.y, number.h), (a.y, a.h));
+    }
+}
+
+#[test]
+fn ordered_list_columns_fit_the_largest_number_at_each_level() {
+    let setup = Setup::new()
+        .size(440, 620)
+        .theme(style::light())
+        .fonts(style::fonts());
+    let mut h = Harness::with(setup, Fenlune::with_draft());
+    h.ctx.set_text_scale(TextScale::Fixed(1.5));
+    let long = "转到下一行时仍然需要对齐首行的正文开头。";
+    let source = format!("99. 前项\n    1. 子项\n    2. 子项二\n100. {long}\n101. 末项");
+    h.type_text(&source);
+    h.settle();
+    let first = h.get(Role::Label, "前项").rect();
+    let wrapped = h.get(Role::Label, long).rect();
+    let active = h.get(Role::MultilineTextInput, "当前段落").rect();
+    assert!(wrapped.h > first.h);
+    assert_eq!(first.x, wrapped.x);
+    assert_eq!(active.x, first.x);
+    let last = h.get(Role::Label, "101.").rect();
+    for label in ["99.", "100.", "101."] {
+        let number = h.get(Role::Label, label).rect();
+        assert_eq!(number.right(), last.right());
+        assert_eq!(number.h, first.h);
+        assert!(number.right() < first.x);
+    }
+    let nested = h.get(Role::Label, "子项").rect();
+    assert!(nested.x > first.x);
+    assert_eq!(nested.x, h.get(Role::Label, "子项二").rect().x);
+    assert!(h.get(Role::Label, "1.").rect().w < last.w);
+}
 
 #[test]
 fn inline_code_and_body_share_the_baseline_and_the_padding_is_not_text() {
@@ -254,6 +577,26 @@ fn assert_caret_visible(h: &Harness<Fenlune>) {
 }
 
 #[test]
+fn adding_a_blank_line_below_the_view_still_reveals_the_caret() {
+    let mut h = Harness::new(Fenlune::with_draft());
+    h.resize(840, 400);
+    h.type_text(&"段落\n".repeat(36));
+    h.shortcut(Shortcut::command(Key::End));
+    h.settle();
+    let bottom = h.output().ime_area.unwrap();
+    for _ in 0..4 {
+        h.key(Key::Enter);
+        h.settle();
+        assert_caret_visible(&h);
+        let caret = h.output().ime_area.unwrap();
+        assert!(
+            caret.y > bottom.y - bottom.h,
+            "光标应留在视口下方 {caret:?}"
+        );
+    }
+}
+
+#[test]
 fn composing_after_scrolling_within_one_long_paragraph_reveals_the_caret() {
     let mut h = Harness::new(Fenlune::with_draft());
     h.resize(440, 300);
@@ -438,18 +781,131 @@ fn live_link_hides_only_the_destination_and_preserves_following_text_hits() {
     h.get(Role::Label, "去 文档（a(b)） 后面");
 }
 
-// 比较同样一段英文在编辑前后的墨迹，避开标题标记和行尾光标。
+// 对比同一区域在编辑前后的深色像素数量。
 fn ink(h: &Harness<Fenlune>, area: Rect) -> usize {
+    ink_rows(h, area).iter().map(|(_, count)| count).sum()
+}
+
+fn ink_rows(h: &Harness<Fenlune>, area: Rect) -> Vec<(usize, usize)> {
     let image = h.snapshot();
-    let mut count = 0;
+    let mut rows = Vec::new();
     for y in area.y as usize..area.bottom() as usize {
         let row = y * image.width as usize;
-        count += image.pixels[row + area.x as usize..row + area.right() as usize]
+        let count = image.pixels[row + area.x as usize..row + area.right() as usize]
             .iter()
             .filter(|p| **p & 255 < 128)
             .count();
+        if count > 0 {
+            rows.push((y, count));
+        }
     }
-    count
+    rows
+}
+
+#[test]
+fn file_title_matches_the_first_heading_at_each_text_scale() {
+    for (scale, size, name) in [
+        (1., 16, "未命名"),
+        (1.5, 16, "未命名"),
+        (1., 16, "Fenlune 日记"),
+        (1.5, 16, "Fenlune 日记"),
+        (1.25, 12, "春天"),
+        (1., 24, "秋日"),
+        (1.5, 24, "冬夜"),
+    ] {
+        // 扣除分栏线后两侧都从整数像素起笔，便于逐次比较文字墨迹。
+        let setup = Setup::new()
+            .size(961, 680)
+            .theme(style::light())
+            .fonts(style::fonts());
+        let mut h = Harness::with(setup, Fenlune::with_draft());
+        h.ctx.set_text_scale(TextScale::Fixed(scale));
+        h.app.tabs.rename_current(name).unwrap();
+        h.type_text(&format!("# {name}\n\n正文"));
+        h.settle();
+        if size != 16 {
+            h.click(Role::Button, "写作设置");
+            h.settle();
+            for _ in size..16 {
+                h.click(Role::Button, "减小字号");
+            }
+            for _ in 16..size {
+                h.click(Role::Button, "增大字号");
+            }
+            h.key(Key::Escape);
+            h.settle();
+        }
+        let title = h.get(Role::TextInput, "文件名").rect();
+        let first_heading = |h: &Harness<Fenlune>| {
+            let field = h.get(Role::TextInput, "文件名").rect();
+            h.all(Role::Label)
+                .into_iter()
+                .find(|item| {
+                    let area = item.rect();
+                    item.name() == Some(name)
+                        && (area.y >= field.bottom() || area.x >= field.right())
+                })
+                .unwrap()
+                .rect()
+        };
+        let heading = first_heading(&h);
+        assert_eq!((title.x, title.h), (heading.x, heading.h));
+        let expected = ink(&h, heading);
+        assert!(expected > 0);
+        assert_eq!(ink(&h, title), expected, "即时模式的标题字重不同");
+        for view in ["阅读视图", "分栏模式"] {
+            select_view(&mut h, view);
+            let field = h.get(Role::TextInput, "文件名").rect();
+            let heading = first_heading(&h);
+            if view == "阅读视图" {
+                assert_eq!(field.x, heading.x);
+                assert_eq!(ink(&h, field), ink(&h, heading), "{view} {scale} {name}");
+            } else {
+                assert_eq!(
+                    ink_rows(&h, field),
+                    ink_rows(&h, heading),
+                    "{view} {scale} {name} {field:?} {heading:?}"
+                );
+            }
+        }
+        select_view(&mut h, "源码视图");
+        let field = h.get(Role::TextInput, "文件名").rect();
+        assert_eq!(field.h, title.h);
+        assert_eq!(ink(&h, field), expected, "源码视图");
+    }
+}
+
+#[test]
+fn long_file_title_scrolls_with_the_caret_and_returns_to_its_start() {
+    let setup = Setup::new()
+        .size(440, 450)
+        .theme(style::light())
+        .fonts(style::fonts());
+    let mut h = Harness::with(setup, Fenlune::with_draft());
+    h.type_text("正文");
+    h.settle();
+    let body = h.get(Role::MultilineTextInput, "当前段落").rect();
+    h.click(Role::TextInput, "文件名");
+    h.key(Key::SelectAll);
+    let name = "一".repeat(22) + &"田".repeat(22);
+    h.type_text(&name);
+    h.settle();
+    let field = h.get(Role::TextInput, "文件名").rect();
+    let end = ink(&h, field);
+    assert!(h.output().ime_area.unwrap().x > field.x + field.w / 2.);
+    h.key(Key::Home);
+    h.settle();
+    let start = ink(&h, field);
+    assert!(start > 0 && start < end, "行首和行末未随光标滚动");
+    h.key(Key::End);
+    h.settle();
+    assert_eq!(ink(&h, field), end);
+    h.key(Key::Enter);
+    h.settle();
+    assert_eq!(h.app.tabs.current().title(), name);
+    assert_eq!(h.app.tabs.current().document.source, "正文");
+    assert_eq!(h.get(Role::MultilineTextInput, "当前段落").rect(), body);
+    assert!(ink(&h, field) < end);
 }
 
 #[test]

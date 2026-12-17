@@ -76,6 +76,63 @@ fn splitting_a_nested_item_keeps_the_suffix_and_caret_on_the_new_item() {
 }
 
 #[test]
+fn tab_indents_the_current_line_in_every_editor_without_moving_focus() {
+    for view in [View::Live, View::Split, View::Source] {
+        let mut h = draft("");
+        h.app.tabs.current_mut().editor.view = view;
+        h.app.tabs.current_mut().editor.activate();
+        h.settle();
+        h.key(Key::Tab);
+        h.type_text("第一行");
+        assert_eq!(h.app.tabs.current().document.source, "  第一行", "{view:?}");
+        h.shortcut(Shortcut::new(Key::Tab).shift());
+        h.type_text("。\n甲乙");
+        h.key(Key::Left);
+        h.key(Key::Tab);
+        h.type_text("🌙");
+        assert_eq!(
+            h.app.tabs.current().document.source,
+            "第一行。\n  甲🌙乙",
+            "{view:?}"
+        );
+    }
+}
+
+#[test]
+fn tab_shifts_selected_lines_once_and_keeps_the_trailing_line_outside() {
+    let raw = "前言\n\n```rs\n甲🌙\n  乙\n丙\n```";
+    let start = raw.find('🌙').unwrap();
+    let end = raw.find('丙').unwrap();
+    for selection in [start..end, end..start] {
+        let mut h = draft(raw);
+        h.app.tabs.current_mut().editor.reveal(selection);
+        h.settle();
+        h.key(Key::Tab);
+        let shifted = "前言\n\n```rs\n  甲🌙\n    乙\n丙\n```";
+        assert_eq!(h.app.tabs.current().document.source, shifted);
+        assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("🌙\n    乙\n"));
+        h.key(Key::Undo);
+        assert_eq!(h.app.tabs.current().document.source, raw);
+        h.key(Key::Redo);
+        assert_eq!(h.app.tabs.current().document.source, shifted);
+        h.shortcut(Shortcut::new(Key::Tab).shift());
+        assert_eq!(h.app.tabs.current().document.source, raw);
+        assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("🌙\n  乙\n"));
+    }
+}
+
+#[test]
+fn shift_tab_handles_hard_tabs_short_indents_and_unindented_text() {
+    let mut h = draft("\t甲\n 乙\n丙\n   丁");
+    select_view(&mut h, "源码视图");
+    h.key(Key::SelectAll);
+    h.shortcut(Shortcut::new(Key::Tab).shift());
+    assert_eq!(h.app.tabs.current().document.source, "甲\n乙\n丙\n 丁");
+    h.key(Key::Undo);
+    assert_eq!(h.app.tabs.current().document.source, "\t甲\n 乙\n丙\n   丁");
+}
+
+#[test]
 fn tab_nests_and_shift_tab_restores_a_list_item_without_losing_focus() {
     for (raw, nested) in [
         ("- 甲\n- 乙", "- 甲\n  - 乙"),

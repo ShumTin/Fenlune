@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf, absolute};
 
 use crate::chrome::TabInfo;
 use crate::document::Document;
+use crate::document::images::Settings;
 use crate::editor::Editor;
 use crate::file::{self, FileError};
 
@@ -127,6 +128,7 @@ impl Tab {
 
 pub(crate) struct Tabs {
     pub pages: Vec<Tab>,
+    pub images: Settings,
     active: u64,
     serial: u64,
 }
@@ -135,6 +137,7 @@ impl Default for Tabs {
     fn default() -> Self {
         Self {
             pages: vec![Tab::new(1, Document::default())],
+            images: Settings::default(),
             active: 1,
             serial: 1,
         }
@@ -209,18 +212,36 @@ impl Tabs {
     }
 
     pub fn new_draft(&mut self) {
+        self.add_draft(UNTITLED).editor.activate();
+    }
+
+    fn add_draft(&mut self, title: &str) -> &mut Tab {
+        let mut name = title.to_owned();
         let mut number = 1;
-        let mut name = untitled(number);
-        while self.pages.iter().any(|tab| tab.name() == name) {
+        while self
+            .pages
+            .iter()
+            .any(|tab| tab.name().eq_ignore_ascii_case(&name))
+        {
             number += 1;
-            name = untitled(number);
+            name = format!("{title} {number}");
         }
         if !self.current().is_start() {
             self.new_tab();
         }
         let tab = self.current_mut();
         tab.draft = Some(name);
-        tab.editor.activate();
+        tab
+    }
+
+    pub fn recover(&mut self, title: &str, document: Document, caret: usize) -> u64 {
+        let title = if valid_stem(title) { title } else { UNTITLED };
+        let tab = self.add_draft(title);
+        tab.document = document;
+        // 保护名为「未命名」的恢复稿，打开文件时不能把它当作从未编辑的空页。
+        tab.edited();
+        tab.editor.jump(caret);
+        tab.id
     }
 
     pub fn create_in(&mut self, folder: &Path) -> Result<PathBuf, FileError> {
@@ -343,7 +364,23 @@ impl Tabs {
         let index = self.index(id);
         let tab = &mut self.pages[index];
         let changed = tab.document.path.as_ref() != Some(&path);
-        tab.document.save(&path)?;
+        let updated = if changed {
+            self.images
+                .for_new_path(&tab.document.source, tab.document.image_base(), &path)?
+        } else {
+            None
+        };
+        if let Some(source) = updated {
+            let old = std::mem::replace(&mut tab.document.source, source);
+            if let Err(err) = tab.document.save(&path) {
+                tab.document.source = old;
+                return Err(err);
+            }
+            tab.editor.relinked(old, &tab.document.source);
+            tab.edited();
+        } else {
+            tab.document.save(&path)?;
+        }
         tab.editor.saved();
         Ok(changed.then_some(path))
     }

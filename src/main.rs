@@ -2,7 +2,7 @@
 
 use std::{env, path::PathBuf};
 
-use cpui::{Locale, Options};
+use cpui::Options;
 
 use crate::app::Fenlune;
 
@@ -22,22 +22,35 @@ mod tests;
 
 fn launch(path: Option<PathBuf>, local_data: Option<PathBuf>) -> Fenlune {
     let mut app = Fenlune::start(path);
-    if let Some(base) = local_data.filter(|dir| dir.is_absolute()) {
-        app.sidebar
-            .restore_recent(base.join("Fenlune").join("recent.txt"));
+    let dir = local_data
+        .filter(|dir| dir.is_absolute())
+        .map(|base| base.join("Fenlune"));
+    if let Some(dir) = &dir {
+        app.restore_local(dir);
     }
+    app.enable_recovery(dir.map(|dir| dir.join("recovery")));
     app
+}
+
+fn window_options(app: &Fenlune) -> Options {
+    let options = Options::new(tabs::NEW_TAB)
+        .min_size(app::MIN_WINDOW_WIDTH, app::MIN_WINDOW_HEIGHT)
+        .decorations(false)
+        .locale(style::locale())
+        .fonts(style::fonts())
+        .themes(style::light(), style::dark());
+    match app.window.normal {
+        Some(r) => options
+            .size(r.w, r.h)
+            .position(r.x, r.y)
+            .maximized(app.window.maximized),
+        None => options.size(app::INITIAL_SIZE.0, app::INITIAL_SIZE.1),
+    }
 }
 
 fn main() -> Result<(), cpui::Error> {
     let path = env::args_os().nth(1).map(PathBuf::from);
     let local_data = env::var_os("LOCALAPPDATA").map(PathBuf::from);
-    let options = Options::new(tabs::NEW_TAB)
-        .size(960, 680)
-        .min_size(app::MIN_WINDOW_WIDTH, 300)
-        .decorations(false)
-        .locale(Locale::zh_cn())
-        .fonts(style::fonts())
-        .themes(style::light(), style::dark());
-    cpui::run(options, launch(path, local_data))
+    let app = launch(path, local_data);
+    cpui::run(window_options(&app), app)
 }

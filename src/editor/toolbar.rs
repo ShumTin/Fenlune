@@ -1,25 +1,28 @@
 use cpui::{Align, Shortcut, Theme, Ui};
 
 use crate::document::Document;
-use crate::reader::Reader;
 use crate::style::{Icon, Palette, menu_row};
 use crate::workflow::Command;
 
-use super::format::Mark;
-use super::{Editor, HistoryAction, View};
+use super::format::{HEADINGS, Mark};
+use super::menu::HEADING_ICONS;
+use super::{EditCommand, Editor, HistoryAction, View};
 
-const HEADINGS: [(&str, &str); 6] = [
-    ("一级标题", "# "),
-    ("二级标题", "## "),
-    ("三级标题", "### "),
-    ("四级标题", "#### "),
-    ("五级标题", "##### "),
-    ("六级标题", "###### "),
+const HEADING_LABELS: [&str; 6] = [
+    "一级标题",
+    "二级标题",
+    "三级标题",
+    "四级标题",
+    "五级标题",
+    "六级标题",
 ];
 
-const MARKS: [(Icon, &str, Mark); 5] = [
+const EMPHASIS: [(Icon, &str, Mark); 2] = [
     (Icon::BOLD, "加粗", Mark::Inline("**")),
     (Icon::ITALIC, "斜体", Mark::Inline("*")),
+];
+
+const MORE_MARKS: [(Icon, &str, Mark); 3] = [
     (Icon::TEXT_QUOTE, "引用", Mark::Quote),
     (Icon::LIST, "无序列表", Mark::Bullet),
     (Icon::CODE_XML, "行内代码", Mark::Inline("`")),
@@ -63,7 +66,8 @@ impl Editor {
                 .gap(2)
                 .children(|ui| {
                     let width = ui.available_width();
-                    ui.row()
+                    let action = ui
+                        .row()
                         .gap(2)
                         .items_center()
                         .disabled(self.view == View::Read)
@@ -71,22 +75,28 @@ impl Editor {
                     ui.spacer();
                     self.view_button(ui);
                     let more = Icon::ELLIPSIS_VERTICAL
-                        .button(ui, "更多操作")
-                        .small()
+                        .small_button(ui, "更多操作")
                         .response();
                     ui.popover(&more)
                         .align(Align::End)
                         .children(|ui| {
-                            ui.column()
-                                .min_w(184)
-                                .children(|ui| self.document_menu(ui, document))
+                            // 给三条分隔线和弹层边缘留出空间，小窗口优先收紧行间距。
+                            let mut menu = ui.theme();
+                            let room = ((ui.window_size().1 - 56.) / 8.).floor();
+                            menu.row_height = menu.row_height.min(room.max(menu.font_size + 6.));
+                            ui.with_theme(menu, |ui| {
+                                ui.column()
+                                    .min_w(184)
+                                    .children(|ui| self.document_menu(ui, document))
+                            })
                         })
                         .flatten()
+                        .or(action)
                 })
         })
     }
 
-    fn editing_buttons(&mut self, ui: &mut Ui<'_>, source: &str, width: f32) {
+    fn editing_buttons(&mut self, ui: &mut Ui<'_>, source: &str, width: f32) -> Option<Command> {
         for (label, icon, hint, enabled, action) in [
             (
                 "撤销",
@@ -104,10 +114,9 @@ impl Editor {
             ),
         ] {
             if icon
-                .button(ui, label)
-                .small()
+                .small_button(ui, hint)
+                .aria_label(label)
                 .disabled(!enabled)
-                .tooltip(hint)
                 .clicked()
             {
                 self.history_action = Some(action);
@@ -118,11 +127,22 @@ impl Editor {
         let mark = if width >= 465. {
             marks(ui)
         } else {
-            narrow_marks(ui)
+            narrow_marks(ui).or(highlight(ui))
         };
         if let Some(mark) = mark {
-            self.format(ui, source, mark);
+            self.execute(ui, source, EditCommand::Format(mark));
         }
+        if Icon::LINK
+            .small_button(ui, "插入链接  Ctrl+K")
+            .aria_label("插入链接")
+            .clicked()
+        {
+            self.execute(ui, source, EditCommand::Link);
+        }
+        Icon::IMAGE
+            .small_button(ui, "插入图片")
+            .clicked()
+            .then_some(Command::InsertImage)
     }
 
     fn view_button(&mut self, ui: &mut Ui<'_>) {
@@ -138,9 +158,8 @@ impl Editor {
         );
         if next
             .icon()
-            .button(ui, label)
-            .small()
-            .tooltip(hint)
+            .small_button(ui, hint)
+            .aria_label(label)
             .clicked()
         {
             self.view = next;
@@ -165,6 +184,9 @@ impl Editor {
         if Icon::FILE_DOWN.menu(ui, "导出为 PDF").clicked() {
             action = Some(Command::ExportPdf);
         }
+        if Icon::FILE_DOWN.menu(ui, "导出为 HTML").clicked() {
+            action = Some(Command::ExportHtml);
+        }
         ui.menu_separator();
         for (cmd, label, icon, key) in [
             (Command::Find, "查找", Icon::SEARCH, 'f'),
@@ -188,53 +210,55 @@ impl Editor {
         }
         action
     }
-
-    fn format(&mut self, ui: &mut Ui<'_>, source: &str, mark: Mark) {
-        let Some(field) = self.input else { return };
-        let Some(selection) = ui.text_selection(&field) else {
-            return;
-        };
-        let reader = self.reader.get_or_insert_with(|| Reader::parse(source));
-        if let Some(mut edit) = mark.apply(source, selection.range(), reader) {
-            if selection.caret < selection.anchor {
-                std::mem::swap(&mut edit.selection.start, &mut edit.selection.end);
-            }
-            self.apply_edit(ui, edit);
-        }
-        self.activate();
-    }
 }
 
 fn headings(ui: &mut Ui<'_>) -> Option<Mark> {
     let mut chosen = None;
-    for (label, prefix) in HEADINGS {
-        if ui.menu_item(label).clicked() {
+    for ((label, prefix), icon) in HEADING_LABELS.into_iter().zip(HEADINGS).zip(HEADING_ICONS) {
+        if icon.menu(ui, label).clicked() {
             chosen = Some(Mark::Heading(prefix));
         }
     }
     chosen
 }
 
-fn marks(ui: &mut Ui<'_>) -> Option<Mark> {
-    let button = Icon::HEADING_1.button(ui, "标题").small().response();
-    let mut chosen = ui.dropdown_menu(&button).children(headings).flatten();
-    for (icon, label, mark) in MARKS {
-        if icon.button(ui, label).small().clicked() {
+fn highlight(ui: &mut Ui<'_>) -> Option<Mark> {
+    Icon::HIGHLIGHTER
+        .small_button(ui, "高亮  Ctrl+Shift+H")
+        .aria_label("高亮")
+        .clicked()
+        .then_some(Mark::Inline("=="))
+}
+
+fn mark_buttons(ui: &mut Ui<'_>, items: &[(Icon, &str, Mark)]) -> Option<Mark> {
+    let mut chosen = None;
+    for &(icon, label, mark) in items {
+        if icon.small_button(ui, label).clicked() {
             chosen = Some(mark);
         }
     }
     chosen
 }
 
+fn marks(ui: &mut Ui<'_>) -> Option<Mark> {
+    let button = Icon::HEADING_1.small_button(ui, "标题").response();
+    ui.dropdown_menu(&button)
+        .children(headings)
+        .flatten()
+        .or(mark_buttons(ui, &EMPHASIS))
+        .or(highlight(ui))
+        .or(mark_buttons(ui, &MORE_MARKS))
+}
+
 fn narrow_marks(ui: &mut Ui<'_>) -> Option<Mark> {
-    let button = Icon::ELLIPSIS.button(ui, "更多格式").small().response();
+    let button = Icon::ELLIPSIS.small_button(ui, "更多格式").response();
     ui.dropdown_menu(&button)
         .children(|ui| {
             let mut chosen = menu_row(ui, Some(Icon::CHEVRON_RIGHT), |ui| {
                 let image = Icon::HEADING_1.bitmap(ui, ui.theme().foreground);
                 ui.submenu("标题").icon(&image).children(headings).flatten()
             });
-            for (icon, label, mark) in MARKS {
+            for (icon, label, mark) in EMPHASIS.into_iter().chain(MORE_MARKS) {
                 if icon.menu(ui, label).clicked() {
                     chosen = Some(mark);
                 }

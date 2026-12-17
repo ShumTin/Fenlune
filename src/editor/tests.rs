@@ -1,15 +1,181 @@
 use std::fs;
 
-use cpui::{CursorIcon, Key, Rect, Shortcut};
+use cpui::{CursorIcon, Key, Rect, Shortcut, TextScale};
 use cpui_test::{Harness, Role};
 use tempfile::tempdir;
 
 use crate::app::Fenlune;
 use crate::reader::Reader;
-use crate::tests::select_view;
+use crate::tests::{choose_path, select_view};
+use crate::workflow::Flow;
 
 use super::View;
 use super::format::Mark;
+
+#[test]
+fn toolbar_highlight_and_link_preserve_the_selection_in_all_editors() {
+    for view in [View::Live, View::Source, View::Split] {
+        let mut app = Fenlune::with_draft();
+        app.tabs.current_mut().editor.view = view;
+        let mut h = Harness::new(app);
+        h.resize(960, 680);
+        h.type_text("前文月光");
+        let italic = h.get(Role::Button, "斜体").rect();
+        let highlight = h.get(Role::Button, "高亮").rect();
+        let quote = h.get(Role::Button, "引用").rect();
+        assert!(italic.right() <= highlight.x && highlight.right() <= quote.x);
+        h.shortcut(Shortcut::new(Key::Left).shift());
+        h.shortcut(Shortcut::new(Key::Left).shift());
+        h.click(Role::Button, "高亮");
+        assert_eq!(h.app.tabs.current().document.source, "前文==月光==");
+        h.click(Role::Button, "高亮");
+        assert_eq!(h.app.tabs.current().document.source, "前文月光");
+        h.click(Role::Button, "插入链接");
+        h.settle();
+        assert_eq!(
+            h.get(Role::TextInput, "链接文字").node.value(),
+            Some("月光")
+        );
+        h.type_text("https://example.org");
+        h.key(Key::Enter);
+        h.settle();
+        assert_eq!(
+            h.app.tabs.current().document.source,
+            "前文[月光](https://example.org)"
+        );
+        h.key(Key::Undo);
+        assert_eq!(h.app.tabs.current().document.source, "前文月光");
+        assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("月光"));
+    }
+}
+
+#[test]
+fn toolbar_image_picker_inserts_a_relative_reference_once_and_cancel_keeps_selection() {
+    let dir = tempdir().unwrap();
+    let file = dir.path().join("笔记.md");
+    let folder = dir.path().join("插图");
+    fs::create_dir(&folder).unwrap();
+    let image = folder.join("月#1 (示意).PNG");
+    fs::write(&image, b"image").unwrap();
+    fs::write(&file, "月[相]").unwrap();
+    for view in [View::Live, View::Source, View::Split] {
+        let mut app = Fenlune::start(Some(file.clone()));
+        app.tabs.current_mut().editor.view = view;
+        let mut h = Harness::new(app);
+        h.resize(960, 680);
+        h.settle();
+        h.key(Key::SelectAll);
+        h.click(Role::Button, "插入图片");
+        let picker = &h.output().file_dialog.as_ref().unwrap().1;
+        assert_eq!(picker.title.as_deref(), Some("插入图片"));
+        assert_eq!(picker.directory.as_deref(), Some(dir.path()));
+        choose_path(&mut h, vec![]);
+        h.settle();
+        assert!(!h.app.tabs.current().document.dirty());
+        assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("月[相]"));
+        h.click(Role::Button, "插入图片");
+        choose_path(&mut h, vec![image.clone()]);
+        h.settle();
+        let expected = r"![月\[相\]](<插图/月%231 (示意).PNG>)";
+        assert_eq!(h.app.tabs.current().document.source, expected, "{view:?}");
+        h.key(Key::Undo);
+        assert_eq!(h.app.tabs.current().document.source, "月[相]");
+        assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("月[相]"));
+        h.key(Key::Redo);
+        assert_eq!(h.app.tabs.current().document.source, expected);
+        h.type_text("尾");
+        assert_eq!(
+            h.app.tabs.current().document.source,
+            format!("{expected}尾")
+        );
+    }
+    assert_eq!(fs::read(&image).unwrap(), b"image");
+    assert_eq!(fs::read_to_string(&file).unwrap(), "月[相]");
+    assert_eq!(dir.path().read_dir().unwrap().count(), 2);
+}
+
+#[test]
+fn picking_an_image_rejects_missing_files_unknown_types_and_stale_targets() {
+    let dir = tempdir().unwrap();
+    let image = dir.path().join("相片.jpeg");
+    let note = dir.path().join("别的文稿.md");
+    fs::write(&image, b"image").unwrap();
+    fs::write(&note, "另存").unwrap();
+    let pending = || {
+        let mut h = Harness::new(Fenlune::with_draft());
+        h.type_text("保留正文");
+        h.key(Key::SelectAll);
+        h.click(Role::Button, "插入图片");
+        h
+    };
+    for path in [dir.path().join("不存在.png"), note.clone()] {
+        let mut h = pending();
+        choose_path(&mut h, vec![path]);
+        h.settle();
+        assert!(matches!(h.app.flow, Flow::Notice(_)));
+        assert_eq!(h.app.tabs.current().document.source, "保留正文");
+    }
+    let mut h = pending();
+    let original = h.app.tabs.current().id;
+    h.app.tabs.new_draft();
+    choose_path(&mut h, vec![image.clone()]);
+    h.settle();
+    assert!(matches!(h.app.flow, Flow::Notice(_)));
+    assert_eq!(h.app.tabs.current().document.source, "");
+    assert_eq!(
+        h.app.tabs.get(original).unwrap().document.source,
+        "保留正文"
+    );
+    let mut h = pending();
+    // 模拟迟到的选择结果。先按实际编辑流程替换正文，使选区和语法树同步更新。
+    let id = h.output().file_dialog.as_ref().unwrap().0;
+    let picker = std::mem::take(&mut h.app.flow);
+    h.app.tabs.current_mut().editor.activate();
+    h.settle();
+    h.key(Key::SelectAll);
+    h.type_text("短");
+    assert_eq!(h.app.tabs.current().document.source, "短");
+    h.app.flow = picker;
+    h.ctx.input.file_dialog = Some((id, vec![image]));
+    h.frame();
+    h.settle();
+    assert!(matches!(h.app.flow, Flow::Notice(_)));
+    assert_eq!(h.app.tabs.current().document.source, "短");
+    assert_eq!(fs::read_to_string(note).unwrap(), "另存");
+}
+
+#[test]
+fn toolbar_image_in_draft_uses_file_stem_and_narrow_toolbar_keeps_all_three_buttons() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("风景.jpg");
+    fs::write(&path, b"image").unwrap();
+    let mut h = Harness::new(Fenlune::with_draft());
+    h.resize(440, 300);
+    h.ctx.set_text_scale(TextScale::Fixed(1.5));
+    h.settle();
+    h.type_text("甲乙");
+    h.key(Key::Left);
+    let mut right = h.get(Role::Button, "更多格式").rect().right();
+    for name in ["高亮", "插入链接", "插入图片", "阅读视图"] {
+        let button = h.get(Role::Button, name).rect();
+        assert!(button.x > right && button.right() <= 440. && button.bottom() <= 300.);
+        right = button.right();
+    }
+    h.click(Role::Button, "插入图片");
+    choose_path(&mut h, vec![path.clone()]);
+    h.settle();
+    let target = super::link::address(&path.to_string_lossy().replace('\\', "/"));
+    assert_eq!(
+        h.app.tabs.current().document.source,
+        format!("甲![风景]({target})乙")
+    );
+    h.resize(960, 680);
+    h.click(Role::Button, "阅读视图");
+    h.settle();
+    for name in ["高亮", "插入链接", "插入图片"] {
+        assert!(h.get(Role::Button, name).node.is_disabled());
+    }
+}
 
 #[test]
 fn source_toolbar_and_keyboard_share_history_and_backward_selection() {
@@ -537,6 +703,54 @@ fn live_margin_click_on_a_multiline_paragraph_appends_to_the_clicked_line() {
 }
 
 #[test]
+fn clearing_a_visible_line_keeps_the_caret_at_its_screen_position() {
+    for (separator, index) in [("\n", 7), ("\n", 37), ("\n\n", 25)] {
+        let mut h = Harness::new(Fenlune::with_draft());
+        h.resize(960, 680);
+        let source = (0..100)
+            .map(|i| {
+                if i == index {
+                    "删".into()
+                } else {
+                    format!("第{i}行")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(separator);
+        h.type_text(&source);
+        h.shortcut(Shortcut::command(Key::Home));
+        for _ in 0..index * separator.len() {
+            h.key(Key::Down);
+        }
+        h.key(Key::End);
+        h.settle();
+        let y = h.output().ime_area.unwrap().y;
+        h.key(Key::Backspace);
+        h.settle();
+        assert_eq!(
+            h.app.tabs.current().document.source,
+            source.replace('删', "")
+        );
+        let now = h.output().ime_area.unwrap().y;
+        assert!(
+            (now - y).abs() < 2.,
+            "{separator:?} 第 {index} 行清空后从 {y} 移到了 {now}"
+        );
+        h.type_text("续");
+        h.settle();
+        assert_eq!(
+            h.app.tabs.current().document.source,
+            source.replace('删', "续")
+        );
+        let typed = h.output().ime_area.unwrap().y;
+        assert!(
+            (typed - y).abs() < 2.,
+            "{separator:?} 第 {index} 行重新输入后从 {y} 移到了 {typed}"
+        );
+    }
+}
+
+#[test]
 fn live_blank_lines_between_paragraphs_are_independent_and_keep_neighbours_in_place() {
     let mut h = Harness::new(Fenlune::with_draft());
     let source = "上文🌙\n\n  \n\n下文";
@@ -793,14 +1007,23 @@ fn bullet_prefix_is_one_step_for_navigation_backspace_and_undo() {
 
 #[test]
 fn typing_a_list_marker_keeps_focus_and_an_empty_item_can_be_removed() {
-    for marker in ["-", "*", "+"] {
+    for (marker, label) in [
+        ("-", "•"),
+        ("*", "•"),
+        ("+", "•"),
+        ("1.", "1."),
+        ("9)", "9."),
+    ] {
         let mut h = Harness::new(Fenlune::with_draft());
-        h.type_text(marker);
-        active_paragraph(&mut h, 0, marker);
+        for ch in marker.chars() {
+            h.type_text(&ch.to_string());
+        }
+        active_paragraph(&mut h, 0, if marker == "*" { "**" } else { marker });
         h.type_text(" ");
-        active_paragraph(&mut h, 0, "");
-        h.get(Role::Label, "•");
-        h.compose("xiang");
+        let empty = active_paragraph(&mut h, 0, "");
+        h.get(Role::Label, label);
+        let ime = h.compose("xiang").ime_area.unwrap();
+        assert!((ime.x - empty.x).abs() < 1.);
         assert_eq!(h.app.tabs.current().document.source, format!("{marker} "));
         h.type_text("项");
         active_paragraph(&mut h, 0, "项");
@@ -812,6 +1035,21 @@ fn typing_a_list_marker_keeps_focus_and_an_empty_item_can_be_removed() {
         h.key(Key::Undo);
         assert_eq!(h.app.tabs.current().document.source, format!("{marker} "));
     }
+}
+
+#[test]
+fn ordered_list_markers_do_not_consume_decimal_numbers() {
+    let mut h = Harness::new(Fenlune::with_draft());
+    for part in ["1", ".", "25", " 元"] {
+        h.type_text(part);
+    }
+    active_paragraph(&mut h, 0, "1.25 元");
+    h.key(Key::Enter);
+    h.type_text("2)文字");
+    assert_eq!(h.app.tabs.current().document.source, "1.25 元\n2)文字");
+    h.settle();
+    assert!(h.find(Role::Label, "1.").is_none());
+    assert!(h.find(Role::Label, "2.").is_none());
 }
 
 #[test]
@@ -1077,7 +1315,7 @@ fn live_inline_typing_collapses_the_pair_and_keeps_the_caret_outside() {
     let mut h = Harness::new(Fenlune::with_draft());
     h.type_text("*");
     h.type_text("你好");
-    active_paragraph(&mut h, 0, "*你好");
+    active_paragraph(&mut h, 0, "*你好*");
     h.type_text("*");
     active_paragraph(&mut h, 0, "你好");
     h.type_text("，世界");

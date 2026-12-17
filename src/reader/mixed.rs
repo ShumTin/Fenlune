@@ -1,5 +1,5 @@
 use cpui::accesskit::Role;
-use cpui::{Font, Metrics, Painter, Rect, Sizing, Ui};
+use cpui::{CursorIcon, Font, Metrics, Painter, Rect, Sizing, Ui};
 
 use super::{Fragment, Weight, hit};
 use crate::style::code_size;
@@ -126,6 +126,30 @@ impl<'a> Layout<'a> {
             .paint(|p| self.paint(p));
     }
 
+    pub(super) fn reading(&self, ui: &mut Ui<'_>) -> Option<String> {
+        if !self.spans.iter().any(|s| s.part.target.is_some()) {
+            self.label(ui);
+            return None;
+        }
+        let area = ui
+            .canvas(Sizing::FILL, self.height)
+            .aria_role(Role::Label)
+            .aria_value(&self.text)
+            .paint(|p| self.paint(p));
+        if !area.hovered() && !area.clicked() {
+            return None;
+        }
+        let (x, y) = ui.pointer()?;
+        let rect = area.rect();
+        let span = self
+            .spans
+            .iter()
+            .find(|s| s.rect.contains(x - rect.x, y - rect.y))?;
+        let address = span.part.target?;
+        ui.set_cursor(CursorIcon::Pointer);
+        area.clicked().then(|| address.to_owned())
+    }
+
     pub fn overlay(&self, ui: &mut Ui<'_>) {
         ui.canvas(Sizing::FILL, self.height)
             .pointer_events_none()
@@ -150,6 +174,8 @@ impl<'a> Layout<'a> {
             let rect = span.rect;
             let ink = if part.syntax {
                 theme.muted_foreground.alpha(0.75)
+            } else if part.target.is_some() {
+                theme.accent
             } else {
                 theme.foreground
             };
@@ -166,8 +192,11 @@ impl<'a> Layout<'a> {
                     p.text(font, (rect.x + 0.8, span.top), part.text, ink);
                 }
             }
-            if part.link {
+            if part.link || part.target.is_some() {
                 p.rect(Rect::new(rect.x, rect.bottom() - 2., rect.w, 1.), ink);
+            }
+            if part.strike {
+                p.rect(Rect::new(rect.x, rect.y + rect.h * 0.52, rect.w, 1.), ink);
             }
         }
     }

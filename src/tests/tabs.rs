@@ -56,6 +56,35 @@ fn close_prompt_counts_only_affected_documents_and_groups_the_actions_in_order()
     assert_eq!(h.app.tabs.pages.len(), 3);
 }
 
+#[test]
+fn close_prompt_lists_only_filenames_and_cancelling_does_not_write() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("粘贴测试.md");
+    fs::write(&path, "原文").unwrap();
+    let mut h = Harness::new(Fenlune::start(Some(path.clone())));
+    h.settle();
+    h.key(Key::End);
+    h.type_text("修改");
+    h.shortcut(Shortcut::command('w'));
+    h.settle();
+    h.get(
+        Role::Label,
+        "粘贴测试.md\n\n不保存将丢失以上 1 个文档的更改。",
+    );
+    h.click(Role::Button, "取消");
+    h.shortcut(Shortcut::command('n'));
+    h.type_text("另一篇");
+    close_all(&mut h);
+    h.get(
+        Role::Label,
+        "粘贴测试.md\n未命名\n\n不保存将丢失以上 2 个文档的更改。",
+    );
+    h.click(Role::Button, "取消");
+    h.settle();
+    assert_eq!(h.app.tabs.pages[0].document.source, "原文修改");
+    assert_eq!(fs::read_to_string(&path).unwrap(), "原文");
+}
+
 fn tab_point(h: &Harness<Fenlune>, name: &str) -> (f32, f32) {
     let rect = h.get(Role::Tab, name).rect();
     (rect.x + 16., rect.y + rect.h * 0.5)

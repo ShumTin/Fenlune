@@ -1,17 +1,52 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::fmt::Display;
 
 use cpui::{
-    Bitmap, Button, Color, Element, LineCap, LineJoin, MenuItem, Path, StrokeStyle, Theme, Ui,
+    Bitmap, Color, Element, LineCap, LineJoin, MenuItem, Path, Response, StrokeStyle, Theme, Ui,
+    Widget,
 };
 use zeno::{Cap, Command, Join, Mask, PathData, Stroke, Transform};
 
-use super::Palette;
+use super::{Palette, tooltip};
 
 mod paths;
+#[cfg(windows)]
+mod zoom;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct Icon(&'static [&'static str]);
+
+pub(crate) struct IconButton<T> {
+    icon: Icon,
+    hint: T,
+    height: f32,
+    font_size: f32,
+    pub color: Color,
+}
+
+impl<T: Display> Widget for IconButton<T> {
+    fn show(self, ui: &mut Ui<'_>) -> Response {
+        // CPUI 的纯图标按钮固定使用内置提示。用方形按钮居中显示图标，保留焦点与按键行为。
+        let theme = Theme {
+            spacing: 0.,
+            control_height: self.height,
+            font_size: self.font_size,
+            ..ui.theme()
+        };
+        let response = ui.with_theme(theme, |ui| {
+            let image = self.icon.bitmap(ui, self.color);
+            ui.button("")
+                .aria_label(&self.hint)
+                .icon(&image)
+                .ghost()
+                .w(self.height)
+                .response()
+        });
+        tooltip(ui, &response, self.hint);
+        response
+    }
+}
 
 type Cache = HashMap<(Icon, u32, [u8; 4]), Bitmap>;
 
@@ -37,19 +72,30 @@ impl Icon {
         self.0.iter().flat_map(|path| path.commands())
     }
 
-    fn render(self, pixels: u32, ink: [u8; 4]) -> Bitmap {
+    fn stroke_mask(self, pixels: u32, width: f32) -> Vec<u8> {
         let commands: Vec<_> = self.commands().collect();
-        let (mask, _) = Mask::new(&commands)
+        Mask::new(&commands)
             .size(pixels, pixels)
             .transform(Some(placement(pixels as f32)))
-            .style(Stroke::new(2.).cap(Cap::Round).join(Join::Round))
-            .render();
+            .style(Stroke::new(width).cap(Cap::Round).join(Join::Round))
+            .render()
+            .0
+    }
+
+    fn render(self, pixels: u32, ink: [u8; 4]) -> Bitmap {
+        let mask = self.stroke_mask(pixels, 2.);
         let [r, g, b, a] = ink;
         let rgba: Vec<_> = mask
             .into_iter()
             .flat_map(|v| [r, g, b, (u16::from(v) * u16::from(a) / 255) as u8])
             .collect();
         Bitmap::from_rgba(pixels, pixels, rgba).expect("图标像素尺寸与蒙版一致")
+    }
+
+    pub(crate) fn zoom_cursor(ui: &mut Ui<'_>) {
+        ui.set_cursor(cpui::CursorIcon::ZoomIn);
+        #[cfg(windows)]
+        zoom::show(ui);
     }
 
     pub fn bitmap(self, ui: &Ui<'_>, color: Color) -> Bitmap {
@@ -66,13 +112,30 @@ impl Icon {
         })
     }
 
-    pub fn button<'u, 'a>(self, ui: &'u mut Ui<'a>, label: &str) -> Element<'u, 'a, Button> {
-        let image = self.bitmap(ui, Palette::get(ui).muted);
-        ui.button(label)
-            .icon(&image)
-            .icon_only()
-            .ghost()
-            .tooltip(label)
+    pub fn button<'u, 'a, T: Display>(
+        self,
+        ui: &'u mut Ui<'a>,
+        hint: T,
+    ) -> Element<'u, 'a, IconButton<T>> {
+        ui.add(IconButton {
+            icon: self,
+            hint,
+            height: ui.theme().control_height,
+            font_size: ui.theme().font_size,
+            color: Palette::get(ui).muted,
+        })
+    }
+
+    pub fn small_button<'u, 'a, T: Display>(
+        self,
+        ui: &'u mut Ui<'a>,
+        hint: T,
+    ) -> Element<'u, 'a, IconButton<T>> {
+        let theme = ui.theme();
+        self.button(ui, hint).with(|b| {
+            b.height = theme.control_height_sm;
+            b.font_size = theme.font_size_sm;
+        })
     }
 
     pub fn menu<'u, 'a>(self, ui: &'u mut Ui<'a>, label: &str) -> Element<'u, 'a, MenuItem> {

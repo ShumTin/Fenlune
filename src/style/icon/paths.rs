@@ -3,6 +3,137 @@
 use super::Icon;
 
 impl Icon {
+    pub(crate) const ALIGN_LEFT: Self = Self(&["M21 5H3", "M15 12H3", "M17 19H3"]);
+    pub(crate) const BRACES: Self = Self(&[
+        "M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2a2 2 0 0 1 2 2v5c0 1.1.9 2 2 2h1",
+        "M16 21h1a2 2 0 0 0 2-2v-5c0-1.1.9-2 2-2a2 2 0 0 1-2-2V5a2 2 0 0 0-2-2h-1",
+    ]);
+    pub(crate) const CLIPBOARD_PASTE: Self = Self(&[
+        "M12 14h8",
+        "M16 4h2a2 2 0 0 1 2 2v2.37",
+        "m17 17 3-3-3-3",
+        "M8 4H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-.37",
+        "M9 2h6a1 1 0 0 1 1 1v2a1 1 0 0 1 -1 1h-6a1 1 0 0 1 -1 -1v-2a1 1 0 0 1 1 -1Z",
+    ]);
+    pub(crate) const CLIPBOARD_TYPE: Self = Self(&[
+        "M9 2h6a1 1 0 0 1 1 1v2a1 1 0 0 1 -1 1h-6a1 1 0 0 1 -1 -1v-2a1 1 0 0 1 1 -1Z",
+        "M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2",
+        "M9 12v-1h6v1",
+        "M11 17h2",
+        "M12 11v6",
+    ]);
+    pub(crate) const HEADING_2: Self = Self(&[
+        "M4 12h8",
+        "M4 18V6",
+        "M12 18V6",
+        "M21 18h-4c0-4 4-3 4-6 0-1.5-2-2.5-4-1",
+    ]);
+    pub(crate) const HEADING_3: Self = Self(&[
+        "M4 12h8",
+        "M4 18V6",
+        "M12 18V6",
+        "M17.5 10.5c1.7-1 3.5 0 3.5 1.5a2 2 0 0 1-2 2",
+        "M17 17.5c2 1.5 4 .3 4-1.5a2 2 0 0 0-2-2",
+    ]);
+    pub(crate) const HEADING_4: Self = Self(&[
+        "M12 18V6",
+        "M17 10v3a1 1 0 0 0 1 1h3",
+        "M21 10v8",
+        "M4 12h8",
+        "M4 18V6",
+    ]);
+    pub(crate) const HEADING_5: Self = Self(&[
+        "M4 12h8",
+        "M4 18V6",
+        "M12 18V6",
+        "M17 13v-3h4",
+        "M17 17.7c.4.2.8.3 1.3.3 1.5 0 2.7-1.1 2.7-2.5S19.8 13 18.3 13H17",
+    ]);
+    pub(crate) const HEADING_6: Self = Self(&[
+        "M4 12h8",
+        "M4 18V6",
+        "M12 18V6",
+        "M17 16a2 2 0 1 0 4 0a2 2 0 1 0 -4 0Z",
+        "M20 10c-2 2-3 3.5-3 6",
+    ]);
+    pub(crate) const HIGHLIGHTER: Self = Self(&[
+        "m9 11-6 6v3h9l3-3",
+        "m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4",
+    ]);
+    pub(crate) const IMAGE: Self = Self(&[
+        "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z",
+        "M7 9a2 2 0 1 0 4 0a2 2 0 1 0-4 0Z",
+        "m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21",
+    ]);
+    pub(crate) const LINK: Self = Self(&[
+        "m11 6 1.5-1.5a5 5 0 0 1 8.415 3.51A5 5 0 0 1 19.5 11.5L18 13",
+        "m13 18-1.5 1.5a5 5 0 0 1-8.415-3.51A5 5 0 0 1 4.5 12.5L6 11",
+        "m9 15 6-6",
+    ]);
+    pub(crate) const LIST_ORDERED: Self = Self(&[
+        "M11 5h10",
+        "M11 12h10",
+        "M11 19h10",
+        "M4 4h1v5",
+        "M4 9h2",
+        "M6.5 20H3.4c0-1 2.6-1.925 2.6-3.5a1.5 1.5 0 0 0-2.6-1.02",
+    ]);
+    pub(crate) const PILCROW: Self =
+        Self(&["M13 4v16", "M17 4v16", "M19 4H9.5a4.5 4.5 0 0 0 0 9H13"]);
+    pub(crate) const SQUARE_PLUS: Self = Self(&[
+        "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2Z",
+        "M8 12h8",
+        "M12 8v8",
+    ]);
+    pub(crate) const QUOTE: Self = Self(&[
+        "M16 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2a1 1 0 0 1 1 1v1a2 2 0 0 1-2 2a1 1 0 0 0-1 1v2a1 1 0 0 0 1 1a6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z",
+        "M5 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2a1 1 0 0 1 1 1v1a2 2 0 0 1-2 2a1 1 0 0 0-1 1v2a1 1 0 0 0 1 1a6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z",
+    ]);
+    pub(crate) const SCISSORS: Self = Self(&[
+        "M3 6a3 3 0 1 0 6 0a3 3 0 1 0 -6 0Z",
+        "M8.12 8.12 12 12",
+        "M20 4 8.12 15.88",
+        "M3 18a3 3 0 1 0 6 0a3 3 0 1 0 -6 0Z",
+        "M14.8 14.8 20 20",
+    ]);
+    pub(crate) const TEXT_ALIGN_CENTER: Self = Self(&["M21 5H3", "M17 12H7", "M19 19H5"]);
+    pub(crate) const SIGMA: Self = Self(&[
+        "M18 7V5a1 1 0 0 0-1-1H6.5a.5.5 0 0 0-.4.8l4.5 6a2 2 0 0 1 0 2.4l-4.5 6a.5.5 0 0 0 .4.8H17a1 1 0 0 0 1-1v-2",
+    ]);
+    pub(crate) const SQUARE_CHECK: Self = Self(&[
+        "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2Z",
+        "m16 9-5.5 5.5L8 12",
+    ]);
+    pub(crate) const SQUARE_DASHED: Self = Self(&[
+        "M5 3a2 2 0 0 0-2 2",
+        "M19 3a2 2 0 0 1 2 2",
+        "M21 19a2 2 0 0 1-2 2",
+        "M5 21a2 2 0 0 1-2-2",
+        "M9 3h1",
+        "M9 21h1",
+        "M14 3h1",
+        "M14 21h1",
+        "M3 9v1",
+        "M21 9v1",
+        "M3 14v1",
+        "M21 14v1",
+    ]);
+    pub(crate) const STRIKETHROUGH: Self = Self(&[
+        "M16 4H9a3 3 0 0 0-2.83 4",
+        "M14 12a4 4 0 0 1 0 8H6",
+        "M4 12L20 12",
+    ]);
+    pub(crate) const TABLE: Self = Self(&[
+        "M12 3v18",
+        "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2Z",
+        "M3 9h18",
+        "M3 15h18",
+    ]);
+    pub(crate) const TYPE: Self = Self(&[
+        "M12 4v16",
+        "M4 7V5a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v2",
+        "M9 20h6",
+    ]);
     pub(crate) const BOLD: Self =
         Self(&["M6 12h9a4 4 0 0 1 0 8H7a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h7a4 4 0 0 1 0 8"]);
     pub(crate) const BOOK_OPEN: Self = Self(&[
@@ -133,9 +264,40 @@ impl Icon {
         "M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1 -5.5 5.5H11",
     ]);
     pub(crate) const X: Self = Self(&["M18 6 6 18", "m6 6 12 12"]);
+    #[cfg(any(windows, test))]
+    pub(super) const ZOOM_IN: Self = Self(&[
+        "m21 21-4.34-4.34",
+        "M3 11a8 8 0 1 0 16 0a8 8 0 1 0 -16 0Z",
+        "M8 11h6",
+        "M11 8v6",
+    ]);
 
     #[cfg(test)]
     pub(super) const ALL: &[Self] = &[
+        Self::ALIGN_LEFT,
+        Self::BRACES,
+        Self::CLIPBOARD_PASTE,
+        Self::CLIPBOARD_TYPE,
+        Self::HEADING_2,
+        Self::HEADING_3,
+        Self::HEADING_4,
+        Self::HEADING_5,
+        Self::HEADING_6,
+        Self::HIGHLIGHTER,
+        Self::IMAGE,
+        Self::LINK,
+        Self::LIST_ORDERED,
+        Self::PILCROW,
+        Self::SQUARE_PLUS,
+        Self::QUOTE,
+        Self::SCISSORS,
+        Self::TEXT_ALIGN_CENTER,
+        Self::SIGMA,
+        Self::SQUARE_CHECK,
+        Self::SQUARE_DASHED,
+        Self::STRIKETHROUGH,
+        Self::TABLE,
+        Self::TYPE,
         Self::BOLD,
         Self::BOOK_OPEN,
         Self::CHECK,
@@ -173,5 +335,6 @@ impl Icon {
         Self::TEXT_QUOTE,
         Self::UNDO_2,
         Self::X,
+        Self::ZOOM_IN,
     ];
 }

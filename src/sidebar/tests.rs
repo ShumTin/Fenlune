@@ -2,7 +2,7 @@ use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
-use cpui::{CursorIcon, Font, FontSystem, Key, Shortcut};
+use cpui::{CursorIcon, Font, FontSystem, Key, Shortcut, TextScale};
 use cpui_test::{Harness, Role, Setup};
 use tempfile::tempdir;
 
@@ -40,10 +40,55 @@ fn file_tips_follow_the_appearance_and_keep_normal_size_over_compact_rows() {
         let background = pixel(tip.x as usize + 3);
         assert_eq!(background < 50, theme.is_dark());
         assert_eq!(background > 215, !theme.is_dark());
+        let left = tip.x as usize;
+        let right = tip.right() as usize;
+        for edge in [left, right - 1] {
+            assert!(
+                pixel(edge).abs_diff(background) > 25,
+                "路径提示边框在 {edge} 处不可见"
+            );
+        }
+        let outside = pixel(right + 8);
+        let shadow = pixel(right);
+        assert!(
+            shadow < outside && outside - shadow < 20,
+            "提示框外沿应有淡阴影 {shadow}/{outside}"
+        );
         assert!(
             (tip.x as usize..tip.right() as usize).any(|x| pixel(x).abs_diff(background) > 130)
         );
     }
+}
+
+#[test]
+fn long_path_tip_wraps_inside_a_narrow_window_and_escape_keeps_the_sidebar_open() {
+    let path = Path::new(
+        "资料整理/十二月/冬夜记录/天文观测与天气资料/原始笔记/现场记录与观测时间/星图.md",
+    );
+    let setup = Setup::new()
+        .size(440, 300)
+        .fonts(style::fonts())
+        .theme(style::light());
+    let mut app = Fenlune::with_draft();
+    app.sidebar.opened(path);
+    let mut h = Harness::with(setup, app);
+    h.ctx.set_text_scale(TextScale::Fixed(1.5));
+    h.click(Role::Button, "切换侧栏");
+    h.settle();
+    h.hover(Role::Link, "星图.md");
+    h.advance(Duration::from_millis(460));
+    h.settle();
+    let tip = h.all(Role::Tooltip)[0].rect();
+    assert!(tip.h > 40. && tip.x >= 0. && tip.right() <= 440., "{tip:?}");
+    assert!(tip.y >= 0. && tip.bottom() <= 300., "{tip:?}");
+    assert_eq!(
+        h.get(Role::Link, "星图.md").node.description(),
+        path.to_str()
+    );
+    h.key(Key::Escape);
+    h.settle();
+    assert!(h.all(Role::Tooltip).is_empty());
+    h.get(Role::Button, "文件夹");
 }
 
 #[test]
@@ -218,6 +263,102 @@ fn resizing_the_sidebar_keeps_the_title_and_editor_aligned_and_preserves_text() 
     assert_eq!(h.get(Role::Splitter, "侧栏宽度").center(), moved);
     h.type_text("。");
     assert_eq!(h.app.tabs.current().document.source, "已有文字。");
+}
+
+#[test]
+fn folder_picker_cancel_preserves_individual_directory_states() {
+    let dir = tempdir().unwrap();
+    let mut app = Fenlune::with_draft();
+    app.sidebar.opened(&dir.path().join("最近.md"));
+    for root in ["一", "二"] {
+        let folder = dir.path().join(root);
+        let nested = folder.join("子目录").join("笔记");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(nested.join(format!("{root}.md")), "文字").unwrap();
+        fs::write(nested.join("忽略.txt"), "").unwrap();
+        app.sidebar.add_folder(folder).unwrap();
+    }
+    let mut h = Harness::new(app);
+    h.resize(960, 840);
+    h.settle();
+    let group = h.get(Role::Button, "文件夹").rect();
+    let open = h.get(Role::Button, "打开文件夹").rect();
+    assert!(open.x >= group.right() && open.y >= group.y && open.bottom() <= group.bottom());
+    assert!(h.find(Role::Button, "全部展开").is_none());
+    assert!(h.find(Role::Button, "全部折叠").is_none());
+    assert!(h.find(Role::Link, "一.md").is_none());
+    let first = h
+        .all(Role::Link)
+        .into_iter()
+        .find(|e| e.name() == Some("子目录"))
+        .unwrap();
+    h.click_at(first.center());
+    h.settle();
+    h.click(Role::Link, "笔记");
+    h.settle();
+    h.get(Role::Link, "一.md");
+    assert!(h.find(Role::Link, "二.md").is_none());
+    assert!(h.find(Role::Link, "忽略.txt").is_none());
+    h.click(Role::Button, "打开文件夹");
+    choose_path(&mut h, vec![]);
+    h.settle();
+    h.get(Role::Link, "一.md");
+    h.click(Role::Link, "一");
+    h.settle();
+    assert!(h.find(Role::Button, "全部展开").is_none());
+    assert!(h.find(Role::Button, "全部折叠").is_none());
+    assert!(h.find(Role::Link, "一.md").is_none());
+    for name in ["一", "二", "最近.md", "子目录"] {
+        h.get(Role::Link, name);
+    }
+    h.click(Role::Link, "二");
+    h.settle();
+    assert!(h.find(Role::Link, "子目录").is_none());
+    assert!(h.find(Role::Button, "全部展开").is_none());
+    assert!(h.find(Role::Button, "全部折叠").is_none());
+}
+
+#[test]
+fn opening_from_the_folder_heading_keeps_the_current_draft_and_restores_the_group() {
+    let dir = tempdir().unwrap();
+    let root = dir.path().join("山行");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("山路.md"), "山中").unwrap();
+    let mut h = Harness::new(Fenlune::with_draft());
+    h.resize(960, 680);
+    h.type_text("未保存的草稿");
+    h.settle();
+    assert!(!h.get(Role::Button, "打开文件夹").node.is_disabled());
+    h.click(Role::Button, "文件夹");
+    h.settle();
+    h.click(Role::Button, "打开文件夹");
+    choose_path(&mut h, vec![root]);
+    h.settle();
+    h.get(Role::Link, "山行");
+    h.get(Role::Link, "山路.md");
+    assert_eq!(h.app.tabs.current().document.source, "未保存的草稿");
+    assert!(h.app.tabs.current().document.dirty());
+}
+
+#[test]
+fn hovering_group_titles_does_not_change_the_sidebar_background() {
+    for theme in [style::light(), style::dark()] {
+        let setup = Setup::new().size(960, 600).theme(theme);
+        let mut h = Harness::with(setup, Fenlune::default());
+        h.settle();
+        for name in ["最近打开", "文件夹"] {
+            let rect = h.get(Role::Button, name).rect();
+            let x = (rect.right() - 10.) as usize;
+            let y = (rect.y + rect.h / 2.) as usize;
+            let frame = h.snapshot();
+            let at = y * frame.width as usize + x;
+            let background = frame.pixels[at];
+            h.hover(Role::Button, name);
+            h.advance(Duration::from_millis(480));
+            h.settle();
+            assert_eq!(h.snapshot().pixels[at], background, "{name}");
+        }
+    }
 }
 
 #[test]

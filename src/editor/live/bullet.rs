@@ -1,14 +1,15 @@
 use std::ops::Range;
 
-use cpui::{Key, Response, Ui};
+use cpui::{Color, Key, Response, TextSelection, Ui};
 
 use crate::editor::Editor;
-use crate::reader::Bullet;
+use crate::editor::format::Edit;
+use crate::reader::{Bullet, ListMarker};
 
 use super::line_metrics;
 
 impl Editor {
-    // 圆点和分隔空白共用一个可选单位，缩进与引用前缀仍属于外层结构。
+    // 列表标记和分隔空白共用一个可选单位，缩进与引用前缀仍属于外层结构。
     pub(in super::super) fn bullet_key(&mut self, ui: &mut Ui<'_>, key: Key) {
         let input = ui.input();
         let (Some(full), Some(reader)) = (self.input, &self.reader) else {
@@ -60,34 +61,72 @@ impl Dot {
     pub fn show(
         ui: &mut Ui<'_>,
         prefix: Bullet,
+        label: &str,
         selection: &Range<usize>,
         full: &Response,
+        hit: Option<Color>,
     ) -> Self {
         let (line, advance) = line_metrics(ui);
-        let (_, area) = ui.stack().mb(advance - line).children_with_response(|ui| {
+        let (checkbox, area) = ui.stack().mb(advance - line).children_with_response(|ui| {
             let theme = ui.theme();
-            if selection.is_empty() {
-                if selection.start == prefix.marker
-                    && full.focused()
-                    && ui.input().preedit.is_empty()
-                {
-                    ui.column()
-                        .absolute()
-                        .left(Self::CARET_X)
-                        .top(0)
-                        .size(1.5, line)
-                        .bg(theme.accent);
-                }
-            } else if selection.start < prefix.content && selection.end > prefix.marker {
+            let selected = !selection.is_empty()
+                && selection.start < prefix.content
+                && selection.end > prefix.marker;
+            if let Some(color) = selected.then_some(theme.selection).or(hit) {
                 ui.column()
                     .absolute()
                     .inset(0)
                     .left(Self::CARET_X)
-                    .bg(theme.selection);
+                    .bg(color);
             }
-            Bullet::draw(ui, line);
+            if selection.is_empty()
+                && selection.start == prefix.marker
+                && full.focused()
+                && ui.input().preedit.is_empty()
+            {
+                ui.column()
+                    .absolute()
+                    .left(Self::CARET_X)
+                    .top(0)
+                    .size(1.5, line)
+                    .bg(theme.accent);
+            }
+            if let ListMarker::Task(task) = prefix.kind {
+                let mut checked = task.checked;
+                let label = if checked {
+                    "标记为未完成"
+                } else {
+                    "标记为已完成"
+                };
+                // 将命中范围限定在标记列，避免空标签的间隔盖住正文。
+                return Some(Bullet::task_row(ui, line, |ui| {
+                    ui.checkbox(&mut checked, "")
+                        .absolute()
+                        .inset(0)
+                        .aria_label(label)
+                        .response()
+                }));
+            }
+            if matches!(prefix.kind, ListMarker::Number) {
+                Bullet::draw_number(ui, label, prefix.column_digits, line);
+            } else {
+                Bullet::draw(ui, line);
+            }
+            None
         });
-        Self { prefix, area }
+        Self {
+            prefix,
+            area: checkbox.unwrap_or(area),
+        }
+    }
+
+    pub fn toggle(self, selection: TextSelection) -> Option<Edit> {
+        let task = self.prefix.task()?;
+        self.area.changed().then(|| Edit {
+            target: task.at..task.at + 1,
+            text: if task.checked { " " } else { "x" }.into(),
+            selection: selection.anchor..selection.caret,
+        })
     }
 
     pub fn caret_x(self) -> f32 {

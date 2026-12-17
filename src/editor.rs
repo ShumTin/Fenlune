@@ -4,16 +4,27 @@ use cpui::accesskit::Role;
 use cpui::{CursorIcon, Element, Key, Response, Shortcut, TextInput, Ui};
 
 use crate::reader::{Reader, hit};
+use crate::style::Palette;
 
 use self::format::Edit;
 use self::history::History;
+pub(crate) use self::link::image_reference;
+pub(crate) use self::link::{Decision as LinkDecision, Link};
 use self::live::Paragraph;
+pub(crate) use self::menu::EditCommand;
+pub(crate) use self::pictures::{Gallery, ImageAction, ImageCache, ImagePreview};
 
 mod commands;
 mod format;
 mod history;
 mod inline;
+mod insert;
+mod link;
 mod live;
+mod menu;
+mod pairs;
+mod paste;
+mod pictures;
 mod search;
 pub(crate) mod title;
 mod toolbar;
@@ -26,6 +37,10 @@ mod command_tests;
 mod history_tests;
 #[cfg(test)]
 mod layout_tests;
+#[cfg(test)]
+mod menu_tests;
+#[cfg(test)]
+mod pair_tests;
 #[cfg(test)]
 mod selection_tests;
 #[cfg(test)]
@@ -68,6 +83,10 @@ enum HistoryAction {
 #[derive(Default)]
 pub(crate) struct Editor {
     pub view: View,
+    pub link: Option<Link>,
+    pub(crate) open_link: Option<String>,
+    pub(crate) image_action: Option<ImageAction>,
+    reading_picture: Range<usize>,
     search: search::Search,
     input: Option<Response>,
     reader: Option<Reader>,
@@ -85,6 +104,15 @@ pub(crate) struct Editor {
 }
 
 impl Editor {
+    pub(crate) fn relinked(&mut self, old: String, new: &str) {
+        self.history.relink(old, new);
+        self.snapshot = None;
+        self.reader = None;
+        self.live_rows.clear();
+        self.search.invalidate();
+        self.activate();
+    }
+
     pub fn saved(&mut self) {
         self.history.split();
     }
@@ -118,7 +146,7 @@ impl Editor {
             .unwrap_or_else(|| crate::reader::outline(source))
     }
 
-    fn selection(&self, ui: &Ui<'_>) -> Range<usize> {
+    pub(crate) fn selection(&self, ui: &Ui<'_>) -> Range<usize> {
         self.input
             .and_then(|r| ui.text_selection(&r))
             .map_or(0..0, |s| s.anchor..s.caret)
@@ -184,8 +212,16 @@ impl Editor {
             return;
         }
         match key {
+            Key::Escape if matches!(self.view, View::Live | View::Split) => {
+                self.leave_picture(ui);
+            }
             Key::PageUp | Key::PageDown => self.page_key(ui, source, key),
-            Key::Enter | Key::Tab if self.view == View::Live => self.structure_key(ui, source, key),
+            Key::Enter if matches!(self.view, View::Live | View::Split) => {
+                self.enter_key(ui, source);
+            }
+            Key::Tab => self.indent_key(ui, source),
+            Key::Left | Key::Right
+                if self.view == View::Live && self.step_over_picture(ui, key) => {}
             Key::Left | Key::Right | Key::Delete | Key::Backspace if self.view == View::Live => {
                 self.bullet_key(ui, key)
             }
@@ -291,6 +327,7 @@ impl Editor {
         source: &mut String,
         previous: View,
         title: &mut title::FileTitle,
+        gallery: &mut Gallery<'_>,
     ) -> bool {
         let naming = title.state == title::TitleState::Blur;
         // 点击导航控件可能早于本帧文字写回，保留组词或刚上屏时的输入目标。
@@ -302,7 +339,12 @@ impl Editor {
             ui.focus(&input);
         }
         if previous != self.view {
+            self.reading_picture = 0..0;
             self.activate();
+        }
+        if !naming && !self.search.focused {
+            self.paste_shortcut(ui, source);
+            self.pair_input(ui, source);
         }
         self.edit_key(ui, source);
         self.document_boundary(ui, source.len());
@@ -349,10 +391,17 @@ impl Editor {
                 self.record(ui, source, before);
             }
             let changed = input.changed() || replayed;
+            let rows_before = self.live_rows.len();
             if changed {
                 self.live_rows.clear();
+                self.search.invalidate();
             }
             if self.view.shows_source() {
+                if input.hovered() && !ui.dropped_files().is_empty() {
+                    self.image_action = pictures::dropped(ui, self.caret(ui));
+                }
+                self.source_link(ui, source, &input);
+                self.source_menu(ui, source, &input);
                 if focus {
                     ui.focus(&input);
                     if let Some(scroll) = self.scroll.take() {
@@ -373,7 +422,7 @@ impl Editor {
                 return changed;
             }
             let positioning = self.active.is_some_and(|p| p.positioning);
-            let Some((list, index)) = self.preview(ui, source, &input, title) else {
+            let Some((list, index)) = self.preview(ui, source, &input, title, gallery) else {
                 return changed;
             };
             let moved = (self.view == View::Split || input.focused() || self.search.focused)
@@ -385,6 +434,15 @@ impl Editor {
                 ui.scroll_to_end(&list);
             } else if previous != self.view || jump.is_some() {
                 ui.set_top_row(&list, index, 0);
+            } else if changed
+                && !focus
+                && self.view == View::Live
+                && self.active.is_some()
+                && rows_before > 0
+                && self.live_rows.len() != rows_before
+            {
+                // 段落拆合时，列表暂按单行估算新段的高度，先保留本轮布局前的滚动距离。
+                ui.set_scroll_offset(&list, ui.scroll_offset(&list));
             } else if let Some(p) = self.active
                 && (positioning || p.input.focused() && !ui.input().preedit.is_empty())
                 && self.drag.is_none()
@@ -432,17 +490,46 @@ impl Editor {
         source: &str,
         input: &Response,
         title: &mut title::FileTitle,
+        gallery: &mut Gallery<'_>,
     ) -> Option<(Response, usize)> {
         let selection = ui.text_selection(input)?;
+        gallery.selection = if self.view == View::Read {
+            self.reading_picture.clone()
+        } else {
+            selection.range()
+        };
+        // 用同栏正文输入框的实际宽度限幅，避免上一帧大图反过来撑大预览区。
+        gallery.viewport = input.rect().w.clamp(1., MAX_TEXT_WIDTH);
         let reader = self.reader.get_or_insert_with(|| Reader::parse(source));
         if matches!(self.view, View::Read | View::Split) {
             let index = reader.block_at(selection.caret);
             let list = page(ui, reader, |ui, row| {
                 if row == 0 && self.view == View::Read {
-                    title.show(ui);
+                    title.show_reading(ui);
                 }
-                reader.blocks[row].show(ui)
+                let link = reader.blocks[row].show(ui, |ui, picture| {
+                    gallery.show(ui, picture);
+                });
+                if let Some(address) = link {
+                    self.open_link = Some(address);
+                }
             });
+            // 阅读时只记录图片边框，不移动源码光标。
+            match gallery.request.take() {
+                Some(menu::Request::Select(range)) if self.view == View::Read => {
+                    self.reading_picture = range;
+                    ui.request_repaint();
+                }
+                Some(request) => self.perform(ui, source, request),
+                None if self.view == View::Read
+                    && !self.reading_picture.is_empty()
+                    && (ui.key_pressed(Key::Escape) || ui.input().pressed && !gallery.captured) =>
+                {
+                    self.reading_picture = 0..0;
+                    ui.request_repaint();
+                }
+                None => {}
+            }
             return Some((list, index));
         }
         let paragraph = Paragraph::from_selection(
@@ -453,14 +540,18 @@ impl Editor {
             &self.search,
         )?;
         let index = paragraph.index;
-        let result = paragraph.show(ui, input, self.active, &mut self.drag, title);
+        let result = paragraph.show(ui, input, self.active, &mut self.drag, title, gallery);
         if let Some(active) = result.active {
             self.history.observe(ui, &active.input);
         }
-        if result.list.hovered() {
+        if result.link_hovered {
+            ui.set_cursor(CursorIcon::Pointer);
+        } else if result.list.hovered() && !gallery.captured {
             ui.set_cursor(CursorIcon::Text);
         }
-        if let Some(range) = result.selection {
+        if let Some(request) = result.request {
+            self.perform(ui, source, request);
+        } else if let Some(range) = result.selection {
             ui.select_text(input, range);
             ui.focus(input);
             self.active = None;
@@ -489,22 +580,19 @@ impl Editor {
         };
         let (input, area) = pane.children_with_response(|ui| {
             source_area(ui, |ui| {
-                if self.view.shows_source() {
-                    title.show(ui);
+                match self.view {
+                    View::Source => title.show(ui),
+                    View::Split => title.show_reading(ui),
+                    View::Live | View::Read => {}
                 }
-                let selection = ui.theme().selection;
-                let field = ui
-                    .textarea(source)
-                    .placeholder("开始写作…")
-                    .unframed()
-                    .h_fill();
-                let field = if let Some(range) = self.search.current() {
-                    field.highlight(range, selection)
-                } else {
-                    field
-                };
+                let len = source.len();
+                let colors = Palette::get(ui);
+                let mut field = ui.textarea(source).unframed().h_fill();
                 match self.view {
                     View::Source | View::Split => {
+                        for hit in self.search.highlights(0..len, colors) {
+                            field = field.highlight(hit.range, hit.color);
+                        }
                         field.aria_label("Markdown 源码").autofocus().response()
                     }
                     View::Read => hidden_input(field.read_only()),
@@ -562,6 +650,11 @@ fn source_area<T>(ui: &mut Ui<'_>, build: impl FnOnce(&mut Ui<'_>) -> T) -> T {
 }
 
 fn page(ui: &mut Ui<'_>, reader: &Reader, mut show: impl FnMut(&mut Ui<'_>, usize)) -> Response {
+    // 连续列表项共用正文行距，原文的空行仍保留段间距。
+    let padding_after = |row: usize| match reader.blocks.get(row..row + 2) {
+        Some([a, b]) if b.follows_list_item(a) => 0.,
+        _ => BLOCK_PADDING,
+    };
     ui.list(reader.blocks.len())
         .estimated_row_height(52)
         .h_fill()
@@ -570,8 +663,12 @@ fn page(ui: &mut Ui<'_>, reader: &Reader, mut show: impl FnMut(&mut Ui<'_>, usiz
                 .w_fill()
                 .items_center()
                 .px(PAGE_PADDING_X)
-                .pt(if row == 0 { 28. } else { BLOCK_PADDING })
-                .pb(BLOCK_PADDING)
+                .pt(if row == 0 {
+                    28.
+                } else {
+                    padding_after(row - 1)
+                })
+                .pb(padding_after(row))
                 .children(|ui| {
                     ui.column()
                         .w_fill()

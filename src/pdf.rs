@@ -1,16 +1,21 @@
 use std::collections::BTreeSet;
-use std::path::{Path, absolute};
+use std::path::Path;
 
 use pdf_writer::types::TextRenderingMode;
 use pdf_writer::{Content, Pdf, Rect, Ref, Str};
 
+use crate::document::images;
 use crate::file;
 
 use self::fonts::Fonts;
-use super::{Block, Body, Reader};
+use self::pictures::{Embedded, Pictures};
+use super::picture::Part;
+use super::{Block, Body, Reader, Run};
 
 #[path = "pdf/fonts.rs"]
 mod fonts;
+#[path = "pdf/pictures.rs"]
+mod pictures;
 #[cfg(test)]
 #[path = "pdf/tests.rs"]
 mod tests;
@@ -19,38 +24,16 @@ const WIDTH: f32 = 595.;
 const HEIGHT: f32 = 842.;
 const MARGIN: f32 = 54.;
 
-pub(crate) fn export(source: &str, path: &Path) -> Result<(), String> {
-    let path = absolute(path).map_err(|e| e.to_string())?;
-    let target = file::resolve(&path).map_err(|e| e.to_string())?;
-    for name in [&path, &target] {
-        if !name
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
-            || name
-                .file_name()
-                .is_some_and(|name| name.as_encoded_bytes().contains(&b':'))
-        {
-            return Err("请选择扩展名为 .pdf 的文件。".into());
-        }
-    }
-    let original = match file::Snapshot::read(&target) {
-        Ok(snapshot) => Some(snapshot),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(e.to_string()),
-    };
-    let bytes = render(source)?;
-    if original.is_none() && target.try_exists().map_err(|e| e.to_string())? {
-        return Err("导出期间已创建同名文件，请选择其他路径。".into());
-    }
-    file::write(target, bytes, original.as_ref())
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+pub(crate) fn export(source: &str, note: Option<&Path>, path: &Path) -> Result<(), String> {
+    file::export(path, "pdf", || render(source, note))
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
 struct Format {
     bold: bool,
     italic: bool,
+    strike: bool,
+    marked: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -59,71 +42,123 @@ struct Letter {
     format: Format,
 }
 
+fn append(text: &mut Vec<Letter>, input: &str, format: Format) {
+    for ch in input.chars() {
+        match ch {
+            '\t' => text.extend([Letter { ch: ' ', format }; 4]),
+            '\n' => text.push(Letter { ch, format }),
+            '\u{fe0e}' | '\u{fe0f}' | '\u{200d}' => {}
+            _ if ch.is_control() => {}
+            _ => text.push(Letter { ch, format }),
+        }
+    }
+}
+
+fn prose(text: &mut Vec<Letter>, block: &Block, runs: &[Run]) {
+    for run in runs {
+        append(
+            text,
+            &run.text,
+            Format {
+                bold: run.bold || matches!(block.body, Body::Prose(Some(_), _)),
+                italic: run.italic,
+                strike: run.strike,
+                marked: run.marked,
+            },
+        );
+    }
+}
+
+fn marker(block: &Block) -> Vec<Letter> {
+    let mut text = Vec::new();
+    if let Some(marker) = &block.marker {
+        append(&mut text, marker, Format::default());
+        append(&mut text, "  ", Format::default());
+    }
+    text
+}
+
 fn letters(block: &Block) -> Vec<Letter> {
     let plain = Format::default();
-    let mut text = Vec::new();
-    let mut append = |input: &str, format: Format| {
-        for ch in input.chars() {
-            match ch {
-                '\t' => text.extend([Letter { ch: ' ', format }; 4]),
-                '\n' => text.push(Letter { ch, format }),
-                '\u{fe0e}' | '\u{fe0f}' | '\u{200d}' => {}
-                _ if ch.is_control() => {}
-                _ => text.push(Letter { ch, format }),
-            }
-        }
-    };
-    if let Some(marker) = &block.marker {
-        append(marker, plain);
-        append("  ", plain);
-    }
+    let mut text = marker(block);
     match &block.body {
-        Body::Prose(level, runs) => {
-            for run in runs {
-                append(
-                    &run.text,
-                    Format {
-                        bold: run.bold || level.is_some(),
-                        italic: run.italic,
-                    },
-                );
-            }
-        }
-        Body::Code { language, text, .. } => {
+        Body::Prose(_, runs) => prose(&mut text, block, runs),
+        Body::Code {
+            language,
+            text: code,
+            ..
+        } => {
             if !language.is_empty() {
                 append(
+                    &mut text,
                     language,
                     Format {
                         bold: true,
                         ..plain
                     },
                 );
-                append("\n", plain);
+                append(&mut text, "\n", plain);
             }
-            append(text.strip_suffix('\n').unwrap_or(text), plain);
+            append(&mut text, code.strip_suffix('\n').unwrap_or(code), plain);
         }
-        Body::Literal(text) => append(text, plain),
+        Body::Literal(literal) => append(&mut text, literal, plain),
         Body::Rule => {}
     }
     text
 }
 
-fn render(source: &str) -> Result<Vec<u8>, String> {
-    let reader = Reader::parse(source);
-    let mut chars = BTreeSet::new();
-    for block in &reader.blocks {
-        chars.extend(
-            letters(block)
-                .into_iter()
-                .map(|l| l.ch)
-                .filter(|&ch| ch != '\n'),
-        );
+enum Segment<'a> {
+    Text(Vec<Letter>),
+    Image(&'a Embedded, Option<u32>),
+}
+
+fn segments<'a>(block: &Block, pictures: &'a Pictures, note: Option<&Path>) -> Vec<Segment<'a>> {
+    let Body::Prose(_, runs) = &block.body else {
+        return vec![Segment::Text(letters(block))];
+    };
+    if block.pictures.is_empty() {
+        return vec![Segment::Text(letters(block))];
     }
+    let mut items = Vec::new();
+    let mut text = marker(block);
+    for part in block.parts(runs) {
+        match part {
+            Part::Text(runs) => prose(&mut text, block, runs),
+            Part::Image(picture) => {
+                if let Some(image) = pictures.get(note, picture) {
+                    if !text.is_empty() {
+                        items.push(Segment::Text(std::mem::take(&mut text)));
+                    }
+                    items.push(Segment::Image(image, picture.width));
+                } else {
+                    let fallback = format!("{}（{}）", picture.alt, picture.target);
+                    append(&mut text, &fallback, Format::default());
+                }
+            }
+        }
+    }
+    if !text.is_empty() {
+        items.push(Segment::Text(text));
+    }
+    items
+}
+
+fn render(source: &str, note: Option<&Path>) -> Result<Vec<u8>, String> {
+    let reader = Reader::parse(source);
     let mut pdf = Pdf::new();
     let mut next = Ref::new(1);
     let catalog = next.bump();
     let tree = next.bump();
     pdf.catalog(catalog).pages(tree);
+    let pictures = Pictures::load(&reader, note, &mut pdf, &mut next);
+    let mut chars = BTreeSet::new();
+    for block in &reader.blocks {
+        for item in segments(block, &pictures, note) {
+            if let Segment::Text(text) = item {
+                chars.extend(text.into_iter().map(|l| l.ch).filter(|&ch| ch != '\n'));
+            }
+        }
+    }
     let fonts = Fonts::load(&mut pdf, &mut next, chars)?;
     let mut layout = Layout {
         pdf,
@@ -135,9 +170,9 @@ fn render(source: &str) -> Result<Vec<u8>, String> {
         y: HEIGHT - MARGIN,
     };
     for block in &reader.blocks {
-        layout.block(block);
+        layout.block(block, segments(block, &pictures, note));
     }
-    Ok(layout.finish())
+    Ok(layout.finish(&pictures))
 }
 
 struct Layout<'a> {
@@ -151,7 +186,7 @@ struct Layout<'a> {
 }
 
 impl Layout<'_> {
-    fn finish(mut self) -> Vec<u8> {
+    fn finish(mut self, pictures: &Pictures) -> Vec<u8> {
         self.end_page();
         {
             let mut root = self.pdf.pages(self.tree);
@@ -162,6 +197,13 @@ impl Layout<'_> {
             let mut names = resources.fonts();
             for &(name, id) in &self.fonts.ids {
                 names.pair(name, id);
+            }
+            drop(names);
+            if !pictures.entries.is_empty() {
+                let mut objects = resources.x_objects();
+                for image in &pictures.entries {
+                    objects.pair(image.name(), image.id);
+                }
             }
         }
         self.pdf.finish()
@@ -183,7 +225,7 @@ impl Layout<'_> {
         }
     }
 
-    fn block(&mut self, block: &Block) {
+    fn block(&mut self, block: &Block, items: Vec<Segment<'_>>) {
         let inset = block.depth.saturating_sub(1) + block.quotes;
         let left = MARGIN + inset.min(6) as f32 * 16.;
         let width = WIDTH - MARGIN - left;
@@ -205,8 +247,34 @@ impl Layout<'_> {
                 return;
             }
         };
+        for (index, item) in items.into_iter().enumerate() {
+            if index > 0 {
+                self.y -= 6.;
+            }
+            match item {
+                Segment::Text(text) => self.lines(block, &text, left, size),
+                Segment::Image(image, requested) => self.picture(image, requested, left),
+            }
+        }
+        self.y -= if block.depth > 0 { 3. } else { 9. };
+    }
+
+    fn picture(&mut self, image: &Embedded, requested: Option<u32>, left: f32) {
+        let (w, h) = images::fitted(image.size, requested, (WIDTH - MARGIN - left) / 0.75);
+        let scale = 0.75_f32.min((HEIGHT - MARGIN * 2.) / h);
+        let (w, h) = (w * scale, h * scale);
+        self.reserve(h);
+        self.y -= h;
+        self.content
+            .save_state()
+            .transform([w, 0., 0., h, left, self.y])
+            .x_object(image.name())
+            .restore_state();
+    }
+
+    fn lines(&mut self, block: &Block, text: &[Letter], left: f32, size: f32) {
+        let width = WIDTH - MARGIN - left;
         let height = size * 1.65;
-        let text = letters(block);
         for line in text.split(|l| l.ch == '\n') {
             let mut remaining = line;
             loop {
@@ -233,7 +301,6 @@ impl Layout<'_> {
                 remaining = rest;
             }
         }
-        self.y -= if block.depth > 0 { 3. } else { 9. };
     }
 
     // 优先在词间及中文标点允许的位置换行，长网址也不能伸出页面。
@@ -275,6 +342,13 @@ impl Layout<'_> {
                 .iter()
                 .flat_map(|c| fonts[&c.ch].code.to_be_bytes())
                 .collect();
+            let width = group.iter().map(|c| fonts[&c.ch].width * size).sum::<f32>();
+            if first.format.marked {
+                self.content
+                    .set_fill_rgb(1., 0.93, 0.62)
+                    .rect(left, self.y + size * 0.24, width, size * 1.16)
+                    .fill_nonzero();
+            }
             self.content
                 .set_fill_gray(0.12)
                 .set_stroke_gray(0.12)
@@ -285,7 +359,12 @@ impl Layout<'_> {
                 .set_text_matrix([1., 0., skew, 1., left, self.y + size * 0.48])
                 .show(Str(&codes))
                 .end_text();
-            left += group.iter().map(|c| fonts[&c.ch].width * size).sum::<f32>();
+            if first.format.strike {
+                self.content
+                    .rect(left, self.y + size * 0.8, width, size * 0.055)
+                    .fill_nonzero();
+            }
+            left += width;
         }
     }
 }

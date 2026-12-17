@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use super::{Block, Body, Reader, Run, Style};
+use super::{Block, Body, ListMarker, Reader, Run, Style};
 
 impl Reader {
     pub(crate) fn try_insert(&mut self, source: &str, inserted: Range<usize>) -> bool {
@@ -30,42 +30,86 @@ impl Reader {
     }
 }
 
-// 复用全文解析得到的链接和样式，只切开合并过换行符的普通文字。
-fn split_runs(source: &str, runs: &[Run], at: usize) -> Option<[Vec<Run>; 2]> {
-    let mut parts = [Vec::new(), Vec::new()];
-    for run in runs {
-        if run.span.end <= at {
-            parts[0].push(run.clone());
-        } else if run.span.start > at {
-            parts[1].push(run.clone());
-        } else if run.text != "\n" {
-            run.origin(source)?;
-            let ranges = [run.span.start..at, at + 1..run.span.end];
-            for (part, span) in parts.iter_mut().zip(ranges) {
-                if !span.is_empty() {
-                    part.push(Run {
-                        text: source[span.clone()].to_owned(),
-                        span,
-                        bold: run.bold,
-                        italic: run.italic,
-                        link: run.link,
-                        style: Style::Plain,
-                    });
-                }
-            }
-        }
-    }
-    Some(parts)
-}
-
 impl Block {
-    // 删除圆点后，Markdown 仍可把顶格的下一行解析为前一项的续行。
-    // 即时编辑按实际缩进分开布局，保留显式缩进和跨行格式，阅读和导出仍用原块。
-    pub(crate) fn list_parts(&self, source: &str) -> Option<[Block; 2]> {
-        let bullet = self.bullet?;
+    // 即时视图复用全文解析出的样式和引用定义，只在段落边界裁切合并过的普通文字。
+    fn prose_part(&self, source: &str, range: Range<usize>) -> Option<Self> {
         let Body::Prose(None, runs) = &self.body else {
             return None;
         };
+        let mut body = Vec::new();
+        let first = runs.partition_point(|r| r.span.end <= range.start);
+        for run in runs[first..]
+            .iter()
+            .take_while(|r| r.span.start < range.end)
+        {
+            if run.span.start >= range.start && run.span.end <= range.end {
+                body.push(run.clone());
+            } else if run.text != "\n" {
+                run.origin(source)?;
+                let span = run.span.start.max(range.start)..run.span.end.min(range.end);
+                body.push(run.slice(source, span));
+            }
+        }
+        let marks = self.inline.partition_point(|m| m.outer.start < range.start)
+            ..self.inline.partition_point(|m| m.outer.start < range.end);
+        let photos = self
+            .pictures
+            .partition_point(|p| p.span.start < range.start)
+            ..self.pictures.partition_point(|p| p.span.start < range.end);
+        let first = range.start == self.range.start;
+        Some(Self {
+            range,
+            bullet: if first { self.bullet } else { None },
+            inline: self.inline[marks].to_vec(),
+            pictures: self.pictures[photos].to_vec(),
+            body: Body::Prose(None, body),
+            depth: if first { self.depth } else { 0 },
+            marker: if first { self.marker.clone() } else { None },
+            quotes: self.quotes,
+        })
+    }
+
+    // Markdown 会合并一次回车两侧的正文。单独排版图片行，避免后续输入被挤到图上方。
+    pub(crate) fn picture_parts(&self, source: &str) -> Option<Vec<Self>> {
+        if self.pictures.is_empty() || self.depth != 0 {
+            return None;
+        }
+        let mut cuts = Vec::new();
+        for pic in &self.pictures {
+            let before = source[self.range.start..pic.span.start].trim_end_matches([' ', '\t']);
+            if before.ends_with('\n') {
+                cuts.push(self.range.start + before.len() - 1);
+            }
+            let after = source[pic.span.end..self.range.end].trim_start_matches([' ', '\t']);
+            if after.starts_with('\n') {
+                cuts.push(self.range.end - after.len());
+            }
+        }
+        cuts.dedup();
+        let mut marks = self.inline.iter().peekable();
+        let mut end = self.range.start;
+        let mut start = self.range.start;
+        let mut parts = Vec::new();
+        for cut in cuts {
+            while let Some(mark) = marks.next_if(|m| m.outer.start <= cut) {
+                end = end.max(mark.outer.end);
+            }
+            if cut < end {
+                continue;
+            }
+            parts.push(self.prose_part(source, start..cut)?);
+            start = cut + 1;
+        }
+        if parts.is_empty() {
+            return None;
+        }
+        parts.push(self.prose_part(source, start..self.range.end)?);
+        Some(parts)
+    }
+    // 删除列表标记后，Markdown 仍可把顶格的下一行解析为前一项的续行。
+    // 即时编辑按实际缩进分开布局，保留显式缩进和跨行格式，阅读和导出仍用原块。
+    pub(crate) fn list_parts(&self, source: &str) -> Option<[Block; 2]> {
+        let bullet = self.bullet?;
         if self.depth != 1 || self.quotes != 0 {
             return None;
         }
@@ -73,30 +117,14 @@ impl Block {
             .match_indices('\n')
             .map(|(i, _)| bullet.content + i)
             .find(|&pos| !source[pos + 1..].starts_with([' ', '\t']))?;
-        if self.inline.iter().any(|m| m.outer.contains(&at)) {
+        if self.inline.iter().any(|m| m.outer.contains(&at))
+            || self.pictures.iter().any(|p| p.span.contains(&at))
+        {
             return None;
         }
-        let [head, tail] = split_runs(source, runs, at)?;
-        let i = self.inline.partition_point(|m| m.outer.start < at);
         Some([
-            Block {
-                range: self.range.start..at,
-                bullet: self.bullet,
-                inline: self.inline[..i].to_vec(),
-                body: Body::Prose(None, head),
-                depth: self.depth,
-                marker: self.marker.clone(),
-                quotes: 0,
-            },
-            Block {
-                range: at + 1..self.range.end,
-                bullet: None,
-                inline: self.inline[i..].to_vec(),
-                body: Body::Prose(None, tail),
-                depth: 0,
-                marker: None,
-                quotes: 0,
-            },
+            self.prose_part(source, self.range.start..at)?,
+            self.prose_part(source, at + 1..self.range.end)?,
         ])
     }
 
@@ -111,6 +139,8 @@ impl Block {
             && run.style == Style::Plain
             && !run.bold
             && !run.italic
+            && !run.strike
+            && !run.marked
             && !run.link
             && run.span.end == self.range.end)
             .then_some(run)
@@ -166,10 +196,16 @@ impl Block {
         if let Some(bullet) = &mut self.bullet {
             bullet.marker += size;
             bullet.content += size;
+            if let ListMarker::Task(task) = &mut bullet.kind {
+                task.at += size;
+            }
         }
         for mark in &mut self.inline {
             move_range(&mut mark.inner);
             move_range(&mut mark.outer);
+        }
+        for picture in &mut self.pictures {
+            move_range(&mut picture.span);
         }
         match &mut self.body {
             Body::Prose(_, runs) => {

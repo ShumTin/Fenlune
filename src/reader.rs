@@ -1,18 +1,26 @@
 use std::iter::Peekable;
 use std::ops::Range;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use cpui::accesskit::Role;
-use cpui::{Color, Element, Font, Rect, Response, RichText, Sizing, Ui};
+use cpui::{Align, Color, Element, Font, Rect, Response, RichText, Sizing, Ui};
 use pulldown_cmark::{
-    CodeBlockKind, Event, HeadingLevel, OffsetIter, Options, Parser, Tag, TagEnd,
+    CodeBlockKind, Event, HeadingLevel, LinkType, OffsetIter, Options, Parser, Tag, TagEnd,
 };
+
+use crate::style::Icon;
+
+pub(crate) use self::picture::Picture;
 
 mod code;
 pub(crate) mod hit;
+pub(crate) mod html;
+pub(crate) mod links;
+mod marks;
 pub(crate) mod mixed;
 #[path = "pdf.rs"]
 pub(crate) mod pdf;
+mod picture;
 mod update;
 
 #[cfg(test)]
@@ -28,6 +36,7 @@ pub(crate) struct Block {
     pub(crate) range: Range<usize>,
     pub(crate) bullet: Option<Bullet>,
     pub(crate) inline: Vec<Inline>,
+    pub(crate) pictures: Vec<Picture>,
     body: Body,
     depth: usize,
     marker: Option<String>,
@@ -39,23 +48,137 @@ pub(crate) struct Block {
 pub(crate) struct Bullet {
     pub marker: usize,
     pub content: usize,
+    pub kind: ListMarker,
+    pub column_digits: usize,
+    parent_extra_digits: usize,
+}
+
+#[derive(Clone, Copy)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
+pub(crate) enum ListMarker {
+    Dot,
+    Task(Task),
+    Number,
+}
+
+#[derive(Clone, Copy)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
+pub(crate) struct Task {
+    pub at: usize,
+    pub checked: bool,
 }
 
 impl Bullet {
+    pub(crate) fn task(self) -> Option<Task> {
+        match self.kind {
+            ListMarker::Task(task) => Some(task),
+            _ => None,
+        }
+    }
+
+    // 仅折叠解析器确认的任务标记，保存方括号中间字符的原始字节位置。
+    fn take_task(&mut self, source: &str, body: &mut Body) -> Option<String> {
+        let Body::Prose(_, runs) = body else {
+            return None;
+        };
+        let first = runs.first()?;
+        let Style::Task(checked) = first.style else {
+            return None;
+        };
+        if !matches!(self.kind, ListMarker::Dot) || first.span.start != self.content {
+            return None;
+        }
+        self.kind = ListMarker::Task(Task {
+            at: first.span.start + 1,
+            checked,
+        });
+        self.content = source.len()
+            - source[first.span.end..]
+                .trim_start_matches([' ', '\t'])
+                .len();
+        runs.remove(0);
+        Some(if checked { "[x]" } else { "[ ]" }.into())
+    }
+
+    // 三种标记共用首行高度和半个字号的间隔。多位编号按同级最宽的一项留位。
+    fn marker_row<T>(
+        ui: &mut Ui<'_>,
+        width: f32,
+        line: f32,
+        draw: impl FnOnce(&mut Ui<'_>) -> T,
+    ) -> T {
+        let gap = ui.theme().font_size / 2.;
+        ui.row()
+            .size(width, line)
+            .mr(gap)
+            .items_center()
+            .children(draw)
+    }
+
+    fn number_width(ui: &mut Ui<'_>, digits: usize) -> f32 {
+        let size = ui.theme().font_size;
+        let font = Font::ui(size);
+        let fonts = ui.font_system();
+        let width = fonts.measure(font, "0") * digits as f32 + fonts.measure(font, ".");
+        width.ceil().max(size)
+    }
+
+    pub(crate) fn draw_number(ui: &mut Ui<'_>, text: &str, digits: usize, line: f32) {
+        let theme = ui.theme();
+        let width = Self::number_width(ui, digits);
+        Self::marker_row(ui, width, line, |ui| {
+            ui.text(text)
+                .w(width)
+                .text_align(Align::End)
+                .line_height(line / theme.text_scale)
+                .text_color(theme.muted_foreground);
+        });
+    }
+
+    // 子列表沿用父项进位后的缩进。同级圆点和复选框右侧与最宽的编号对齐。
+    fn extra_indent(self, ui: &mut Ui<'_>) -> f32 {
+        let size = ui.theme().font_size;
+        let mut indent = 0.;
+        if self.parent_extra_digits > 0 {
+            let digit = ui.font_system().measure(Font::ui(size), "0");
+            indent = (digit * self.parent_extra_digits as f32).ceil();
+        }
+        if self.column_digits > 1 && !matches!(self.kind, ListMarker::Number) {
+            indent += Self::number_width(ui, self.column_digits) - size;
+        }
+        indent
+    }
+
+    // 复选框和图标默认比字号大 2 像素。两种视图都按当前标记列的实际宽度绘制。
+    pub(crate) fn task_row<T>(
+        ui: &mut Ui<'_>,
+        line: f32,
+        draw: impl FnOnce(&mut Ui<'_>) -> T,
+    ) -> T {
+        let theme = ui.theme();
+        let size = theme.font_size;
+        let mut control = theme.with_font_size((size - 2.) / theme.text_scale);
+        control.border_strong = theme.foreground.alpha(0.4);
+        Self::marker_row(ui, size, line, |ui| ui.with_theme(control, draw))
+    }
+
     // 圆点只在首行居中绘制，不让字体的符号字形决定缩进和行高。
     pub(crate) fn draw(ui: &mut Ui<'_>, line: f32) {
         let size = ui.theme().font_size;
         let diameter = (size * 0.3).round();
-        ui.canvas(size, line)
-            .pointer_events_none()
-            .aria_role(Role::Label)
-            .aria_value("•")
-            .paint(|p| {
-                let (w, h) = p.size();
-                let dot = Rect::new((w - diameter) / 2., (h - diameter) / 2., diameter, diameter);
-                let color = p.theme().foreground.alpha(0.4);
-                p.rounded(dot, diameter / 2., color);
-            });
+        Self::marker_row(ui, size, line, |ui| {
+            ui.canvas(size, line)
+                .pointer_events_none()
+                .aria_role(Role::Label)
+                .aria_value("•")
+                .paint(|p| {
+                    let (w, h) = p.size();
+                    let dot =
+                        Rect::new((w - diameter) / 2., (h - diameter) / 2., diameter, diameter);
+                    let color = p.theme().foreground.alpha(0.4);
+                    p.rounded(dot, diameter / 2., color);
+                });
+        });
     }
 }
 
@@ -70,6 +193,8 @@ pub(crate) struct Inline {
 pub(crate) enum InlineStyle {
     Bold,
     Italic,
+    Strike,
+    Highlight,
     Code,
     Link,
 }
@@ -100,16 +225,51 @@ struct Run {
     text: String,
     bold: bool,
     italic: bool,
+    strike: bool,
+    marked: bool,
     link: bool,
+    target: Option<Arc<str>>,
     style: Style,
 }
 
 impl Run {
+    // 普通段落开头的一到三个空格会被 Markdown 略过，保留它们的原文位置和可见宽度。
+    fn indentation(source: &str, span: Range<usize>) -> Self {
+        Self {
+            text: source[span.clone()].to_owned(),
+            span,
+            bold: false,
+            italic: false,
+            strike: false,
+            marked: false,
+            link: false,
+            target: None,
+            style: Style::Plain,
+        }
+    }
+
+    // 只复制切分后的源码片段，长段落含有多处高亮时不反复克隆全文。
+    fn slice(&self, source: &str, span: Range<usize>) -> Self {
+        Self {
+            text: source[span.clone()].to_owned(),
+            span,
+            bold: self.bold,
+            italic: self.italic,
+            strike: self.strike,
+            marked: self.marked,
+            link: self.link,
+            target: self.target.clone(),
+            style: self.style.clone(),
+        }
+    }
+
     fn fragment(&self, ui: &Ui<'_>, heading: Option<HeadingLevel>) -> Fragment<'_> {
         let part = Fragment {
             text: &self.text,
             code: self.style == Style::Code,
             italic: self.italic,
+            strike: self.strike,
+            background: self.marked.then(|| highlight_color(ui)),
             ..Default::default()
         };
         if self.bold || heading.is_some() {
@@ -128,7 +288,7 @@ impl Run {
     fn origin(&self, source: &str) -> Option<usize> {
         let raw = &source[self.span.clone()];
         match self.style {
-            Style::Plain if raw == self.text => Some(self.span.start),
+            Style::Plain | Style::Raw if raw == self.text => Some(self.span.start),
             Style::Code => {
                 let content = raw.trim_start_matches('`');
                 content
@@ -157,6 +317,8 @@ impl Run {
 #[cfg_attr(test, derive(Debug))]
 enum Style {
     Plain,
+    Raw,
+    Task(bool),
     Code,
     Destination,
 }
@@ -184,7 +346,10 @@ impl Heading {
 }
 
 fn events(source: &str) -> Peekable<OffsetIter<'_>> {
-    let options = Options::ENABLE_TABLES | Options::ENABLE_MATH;
+    let options = Options::ENABLE_TABLES
+        | Options::ENABLE_MATH
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS;
     Parser::new_ext(source, options)
         .into_offset_iter()
         .peekable()
@@ -198,14 +363,56 @@ pub(crate) fn outline(source: &str) -> Vec<Heading> {
         if !matches!(event, Event::Start(Tag::Heading { .. })) {
             continue;
         }
-        if let Some(Body::Prose(Some(level), runs)) =
-            prose(source, event, &mut range, &mut events, &mut Vec::new())
-            && let Some(line) = source_lines(source, range)
+        if let Some(Body::Prose(Some(level), runs)) = prose(
+            source,
+            event,
+            &mut range,
+            &mut events,
+            &mut Vec::new(),
+            &mut Vec::new(),
+        ) && let Some(line) = source_lines(source, range)
         {
             headings.push(Heading::new(line.start, level, &runs));
         }
     }
     headings
+}
+
+const MAX_INDENT_LEVEL: usize = 6;
+
+struct ListColumn {
+    next: Option<u64>,
+    largest: u64,
+    first_block: usize,
+}
+
+impl ListColumn {
+    fn next_marker(&mut self) -> String {
+        let Some(next) = self.next else {
+            return "•".into();
+        };
+        self.largest = self.largest.max(next);
+        self.next = Some(next + 1);
+        format!("{next}.")
+    }
+
+    // 列表结束时才知道最大序号，嵌套子项由各自的列表计算列宽。
+    fn align(self, blocks: &mut [Block], depth: usize) {
+        if self.largest < 10 {
+            return;
+        }
+        let digits = self.largest.ilog10() as usize + 1;
+        for block in &mut blocks[self.first_block..] {
+            let Some(prefix) = &mut block.bullet else {
+                continue;
+            };
+            if block.depth == depth {
+                prefix.column_digits = digits;
+            } else if block.depth > depth && depth <= MAX_INDENT_LEVEL {
+                prefix.parent_extra_digits += digits - 1;
+            }
+        }
+    }
 }
 
 impl Reader {
@@ -242,6 +449,7 @@ impl Reader {
                 range: 0..source.len(),
                 bullet: None,
                 inline: Vec::new(),
+                pictures: Vec::new(),
                 body,
                 depth: 0,
                 marker: None,
@@ -269,27 +477,34 @@ impl Reader {
                     Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(_)))
                 );
             let mut inline = Vec::new();
-            let body = match event {
+            let mut pictures = Vec::new();
+            let mut body = match event {
                 Event::Start(Tag::List(first)) => {
-                    lists.push(first);
+                    lists.push(ListColumn {
+                        next: first,
+                        largest: 0,
+                        first_block: blocks.len(),
+                    });
                     continue;
                 }
                 Event::End(TagEnd::List(_)) => {
-                    lists.pop();
+                    // 切换标记类型会开启新的 Markdown 列表。相邻时只重置编号，共用这一列。
+                    if let Some((Event::Start(Tag::List(first)), next)) = events.peek()
+                        && source
+                            .get(previous_end..next.start)
+                            .is_some_and(|gap| gap.trim_end_matches([' ', '\t', '>']) == "\n")
+                    {
+                        lists.last_mut()?.next = *first;
+                        events.next();
+                    } else {
+                        let column = lists.pop()?;
+                        column.align(&mut blocks, lists.len() + 1);
+                    }
                     continue;
                 }
                 Event::Start(Tag::Item) => {
-                    marker = Some(match lists.last_mut() {
-                        Some(Some(number)) => {
-                            let label = format!("{number}.");
-                            *number += 1;
-                            label
-                        }
-                        _ => {
-                            bullet = bullet_prefix(source, range.start);
-                            "•".into()
-                        }
-                    });
+                    bullet = bullet_prefix(source, range.start);
+                    marker = Some(lists.last_mut()?.next_marker());
                     continue;
                 }
                 Event::Start(Tag::BlockQuote(_)) => {
@@ -314,7 +529,14 @@ impl Reader {
                     )
                 }
                 Event::Rule => Body::Rule,
-                first => prose(source, first, &mut range, &mut events, &mut inline)?,
+                first => prose(
+                    source,
+                    first,
+                    &mut range,
+                    &mut events,
+                    &mut inline,
+                    &mut pictures,
+                )?,
             };
             let mut range = source_lines(source, range)?;
             if open_fence {
@@ -324,6 +546,17 @@ impl Reader {
                 return None;
             }
             previous_end = range.end;
+            if let Some(prefix) = &mut bullet
+                && let Some(task) = prefix.take_task(source, &mut body)
+            {
+                marker = Some(task);
+            }
+            if lists.is_empty()
+                && quotes == 0
+                && let Body::Prose(None, runs) = &mut body
+            {
+                preserve_indent(source, range.clone(), runs);
+            }
             blocks.push(Block {
                 bullet: bullet.take().filter(|p| {
                     matches!(body, Body::Prose(..))
@@ -332,6 +565,7 @@ impl Reader {
                 }),
                 range,
                 inline,
+                pictures,
                 body,
                 depth: lists.len(),
                 marker: marker.take(),
@@ -348,16 +582,47 @@ impl Reader {
     }
 }
 
-// 只在解析器确认的无序项上折叠标记。单独输入的星号或横线仍可继续组成其他语法。
+fn preserve_indent(source: &str, range: Range<usize>, runs: &mut Vec<Run>) {
+    let raw = &source[range.clone()];
+    if !raw.starts_with(' ') && !raw.contains("\n ") {
+        return;
+    }
+    let mut start = range.start;
+    let old = std::mem::take(runs);
+    runs.reserve(old.len() + 1);
+    for run in old {
+        if start < run.span.start && (start == range.start || source[..start].ends_with('\n')) {
+            let spaces = source[start..run.span.start]
+                .bytes()
+                .take_while(|&b| b == b' ')
+                .count();
+            if spaces > 0 {
+                runs.push(Run::indentation(source, start..start + spaces));
+            }
+        }
+        start = run.span.end;
+        runs.push(run);
+    }
+}
+
+// 只折叠解析器确认且带分隔空白的列表项。原始编号、分隔符和缩进留在源码中。
 fn bullet_prefix(source: &str, start: usize) -> Option<Bullet> {
     let tail = source.get(start..)?;
     let item = tail.trim_start_matches([' ', '\t']);
     let marker = source.len() - item.len();
-    let after = item.strip_prefix(['-', '*', '+'])?;
+    let (after, kind) = if let Some(rest) = item.strip_prefix(['-', '*', '+']) {
+        (rest, ListMarker::Dot)
+    } else {
+        let tail = item.trim_start_matches(|c: char| c.is_ascii_digit());
+        (tail.strip_prefix(['.', ')'])?, ListMarker::Number)
+    };
     let spaces = after.len() - after.trim_start_matches([' ', '\t']).len();
     (spaces > 0).then_some(Bullet {
         marker,
-        content: marker + 1 + spaces,
+        content: source.len() - after.len() + spaces,
+        kind,
+        column_digits: 1,
+        parent_extra_digits: 0,
     })
 }
 
@@ -412,7 +677,7 @@ fn is_inline(event: &Event<'_>) -> bool {
     };
     matches!(
         tag,
-        TagEnd::Emphasis | TagEnd::Strong | TagEnd::Link | TagEnd::Image
+        TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough | TagEnd::Link | TagEnd::Image
     )
 }
 
@@ -427,6 +692,14 @@ impl Inline {
         let (style, width) = match event {
             Event::Start(Tag::Strong) => (InlineStyle::Bold, 2),
             Event::Start(Tag::Emphasis) => (InlineStyle::Italic, 1),
+            Event::Start(Tag::Strikethrough) => {
+                let width = if source[outer.clone()].starts_with("~~") {
+                    2
+                } else {
+                    1
+                };
+                (InlineStyle::Strike, width)
+            }
             Event::Code(_) => {
                 let raw = source.get(outer.clone())?;
                 let width = raw.bytes().take_while(|&b| b == b'`').count();
@@ -478,27 +751,40 @@ fn prose<'a>(
     range: &mut Range<usize>,
     events: &mut Peekable<OffsetIter<'a>>,
     inline: &mut Vec<Inline>,
+    pictures: &mut Vec<Picture>,
 ) -> Option<Body> {
     let mut heading = None;
     let mut bold = 0;
     let mut italic = 0;
+    let mut strike = 0;
     let mut destinations = Vec::new();
+    let mut link: Option<Arc<str>> = None;
     let mut runs: Vec<Run> = Vec::new();
     let mut previous_end = range.start;
     let first = std::iter::once((first, range.clone()));
     let rest = std::iter::from_fn(|| events.next_if(|(event, _)| is_inline(event)));
     for (event, mut span) in first.chain(rest) {
         range.end = range.end.max(span.end);
+        if let Event::Start(Tag::Image { dest_url, .. }) = &event
+            && pictures.last().is_none_or(|p| p.span.end <= span.start)
+            && let Some(picture) = Picture::new(source, span.clone(), dest_url)
+        {
+            pictures.push(picture);
+        }
         let mut destination = false;
-        if let Some(mark) = Inline::from_event(source, &event, span.clone(), previous_end) {
+        if let Some(mut mark) = Inline::from_event(source, &event, span.clone(), previous_end) {
             // 结束事件包含整个链接，预览中补出的目标只对应标签后面的源码。
             if mark.style == InlineStyle::Link {
+                if let Some(image) = pictures.last().filter(|p| p.span == span) {
+                    image.fold_width(source, &mut mark, &mut runs);
+                }
                 span.start = mark.inner.end;
                 destination = true;
             }
             inline.push(mark);
         }
         previous_end = span.end;
+        let end_link = matches!(event, Event::End(TagEnd::Link));
         let (text, style) = match event {
             Event::Start(Tag::Heading { level, .. }) => {
                 heading = Some(level);
@@ -520,7 +806,28 @@ fn prose<'a>(
                 italic -= 1;
                 continue;
             }
-            Event::Start(Tag::Image { dest_url, .. } | Tag::Link { dest_url, .. }) => {
+            Event::Start(Tag::Strikethrough) => {
+                strike += 1;
+                continue;
+            }
+            Event::End(TagEnd::Strikethrough) => {
+                strike -= 1;
+                continue;
+            }
+            Event::Start(Tag::Link {
+                dest_url,
+                link_type,
+                ..
+            }) => {
+                link = Some(if link_type == LinkType::Email {
+                    format!("mailto:{dest_url}").into()
+                } else {
+                    Arc::from(dest_url.as_ref())
+                });
+                destinations.push(dest_url);
+                continue;
+            }
+            Event::Start(Tag::Image { dest_url, .. }) => {
                 destinations.push(dest_url);
                 continue;
             }
@@ -530,9 +837,13 @@ fn prose<'a>(
             }
             Event::Code(text) => (text.into_string(), Style::Code),
             Event::Text(text) => (text.into_string(), Style::Plain),
+            Event::TaskListMarker(checked) => (
+                format!("{} ", source.get(span.clone())?),
+                Style::Task(checked),
+            ),
             Event::SoftBreak | Event::HardBreak => ("\n".into(), Style::Plain),
             Event::InlineMath(_) | Event::DisplayMath(_) | Event::InlineHtml(_) => {
-                (source.get(span.clone())?.to_owned(), Style::Plain)
+                (source.get(span.clone())?.to_owned(), Style::Raw)
             }
             _ => continue,
         };
@@ -541,13 +852,18 @@ fn prose<'a>(
             text,
             bold: bold > 0,
             italic: italic > 0,
+            strike: strike > 0,
+            marked: false,
             link: destination || !destinations.is_empty(),
+            target: if end_link { link.take() } else { link.clone() },
             style,
         };
         if let Some(last) = runs.last_mut()
             && last.bold == run.bold
             && last.italic == run.italic
+            && last.strike == run.strike
             && last.link == run.link
+            && last.target == run.target
             && last.style == run.style
             && last.span.end == run.span.start
             && last.span.len() == last.text.len()
@@ -558,6 +874,9 @@ fn prose<'a>(
         } else {
             runs.push(run);
         }
+    }
+    if source.get(range.clone())?.contains("==") {
+        marks::highlight(source, &mut runs, inline);
     }
     // 链接在标签内容之后才确定范围，统一按源码顺序排列，外层标记在前。
     inline.sort_unstable_by_key(|mark| mark.outer.start);
@@ -576,7 +895,15 @@ impl Block {
     }
 
     pub(crate) fn ordered_item(&self) -> bool {
-        self.marker.is_some() && self.bullet.is_none()
+        self.marker
+            .as_deref()
+            .is_some_and(|label| label.starts_with(|ch: char| ch.is_ascii_digit()))
+    }
+
+    pub(crate) fn follows_list_item(&self, previous: &Self) -> bool {
+        self.marker.is_some()
+            && previous.marker.is_some()
+            && previous.range.end + 1 == self.range.start
     }
 
     pub(crate) fn content_range(&self) -> Range<usize> {
@@ -588,10 +915,42 @@ impl Block {
         matches!(self.body, Body::Prose(..))
     }
 
-    pub(crate) fn show(&self, ui: &mut Ui<'_>) {
-        let draw = |ui: &mut Ui<'_>| {
-            self.layout(ui, |ui, heading, runs| {
-                show_prose(ui, heading, runs);
+    pub(crate) fn link_at(&self, offset: usize) -> Option<&str> {
+        let Body::Prose(_, runs) = &self.body else {
+            return None;
+        };
+        runs.iter()
+            .find(|run| run.span.contains(&offset) && run.target.is_some())?
+            .target
+            .as_deref()
+    }
+
+    pub(crate) fn has_links(&self) -> bool {
+        matches!(&self.body, Body::Prose(_, runs) if runs.iter().any(|run| run.target.is_some()))
+    }
+
+    pub(crate) fn show(
+        &self,
+        ui: &mut Ui<'_>,
+        mut image: impl FnMut(&mut Ui<'_>, &Picture),
+    ) -> Option<String> {
+        let mut clicked = None;
+        let mut draw = |ui: &mut Ui<'_>| {
+            self.layout(ui, &[], |ui, heading, runs| {
+                if self.pictures.is_empty() {
+                    clicked = show_prose(ui, heading, runs);
+                } else {
+                    ui.column().w_fill().gap(8).children(|ui| {
+                        for part in self.parts(runs) {
+                            match part {
+                                picture::Part::Text(runs) => {
+                                    clicked = show_prose(ui, heading, runs).or(clicked.take());
+                                }
+                                picture::Part::Image(picture) => image(ui, picture),
+                            }
+                        }
+                    });
+                }
                 None
             });
         };
@@ -603,11 +962,12 @@ impl Block {
         } else {
             draw(ui);
         }
+        clicked
     }
 
     pub(crate) fn live_size(&self, base: f32) -> f32 {
         match self.body {
-            Body::Prose(Some(level), _) => heading_size(base, level),
+            Body::Prose(Some(level), _) => heading_metrics(base, level).0,
             Body::Code { .. } => crate::style::code_size(base),
             _ => base,
         }
@@ -632,12 +992,12 @@ impl Block {
         &self,
         ui: &mut Ui<'_>,
         source: &str,
-        selection: Option<&Range<usize>>,
+        highlights: &[TextHighlight],
     ) -> Option<Response> {
-        self.live_body(ui, |ui, heading, runs| {
+        let local = self.literal_highlights(source, highlights);
+        self.live_body(ui, &local, |ui, heading, runs| {
             let (_, area) = ui.stack().w_fill().children_with_response(|ui| {
-                let selected = |run: &Run| selection.and_then(|range| run.selected(source, range));
-                let parts = live_fragments(ui, heading, runs, selected);
+                let parts = live_fragments(ui, heading, runs, source, highlights);
                 if parts.iter().any(|p| p.code) {
                     mixed::Layout::live(ui, &parts).label(ui);
                 } else {
@@ -648,10 +1008,10 @@ impl Block {
         })
     }
 
-    pub(crate) fn measure_live(&self, ui: &mut Ui<'_>) {
-        self.live_body(ui, |ui, heading, runs| {
+    pub(crate) fn measure_live(&self, ui: &mut Ui<'_>, source: &str) {
+        self.live_body(ui, &[], |ui, heading, runs| {
             ui.stack().w_fill().children(|ui| {
-                let parts = live_fragments(ui, heading, runs, |_| None);
+                let parts = live_fragments(ui, heading, runs, source, &[]);
                 if parts.iter().any(|p| p.code) {
                     let height = mixed::Layout::live(ui, &parts).height();
                     ui.column().w_fill().h(height);
@@ -666,6 +1026,7 @@ impl Block {
     fn live_body(
         &self,
         ui: &mut Ui<'_>,
+        highlights: &[TextHighlight],
         render: impl FnOnce(&mut Ui<'_>, Option<HeadingLevel>, &[Run]) -> Option<Response>,
     ) -> Option<Response> {
         if self.bullet.is_some()
@@ -673,22 +1034,71 @@ impl Block {
         {
             render(ui, *heading, runs)
         } else {
-            self.layout(ui, render)
+            self.layout(ui, highlights, render)
         }
     }
 
-    fn marker(ui: &mut Ui<'_>, text: &str) {
+    // 预览中的代码不含围栏、缩进和引用前缀，只映射能逐字对应到源码的部分。
+    fn literal_highlights(&self, source: &str, highlights: &[TextHighlight]) -> Vec<TextHighlight> {
+        let mut result = Vec::new();
+        if highlights.is_empty() {
+            return result;
+        }
+        let mut project = |span: Range<usize>, offset: usize| {
+            for hit in TextHighlight::overlapping(highlights, &span) {
+                let start = hit.range.start.max(span.start) - span.start + offset;
+                let end = hit.range.end.min(span.end) - span.start + offset;
+                result.push(TextHighlight {
+                    range: start..end,
+                    color: hit.color,
+                });
+            }
+        };
+        match &self.body {
+            Body::Code { text, spans, .. } => {
+                for span in spans {
+                    if source.get(span.source.clone()) == text.get(span.visible.clone()) {
+                        project(span.source.clone(), span.visible.start);
+                    }
+                }
+            }
+            Body::Literal(text) => {
+                if let Some(offset) = source[self.range.clone()].find(text) {
+                    let start = self.range.start + offset;
+                    project(start..start + text.len(), 0);
+                }
+            }
+            _ => {}
+        }
+        result
+    }
+
+    fn marker(&self, ui: &mut Ui<'_>, text: &str) {
         let theme = ui.theme();
         let size = theme.font_size / theme.text_scale;
+        let line = prose_line_height(size) * theme.text_scale;
         if text == "•" {
-            Bullet::draw(ui, (size * 1.9).round() * theme.text_scale);
+            Bullet::draw(ui, line);
             return;
         }
-        ui.text(text)
-            .font_semibold()
-            .text_color(theme.accent)
-            .text_size(size)
-            .line_height((size * 1.9).round());
+        if matches!(text, "[x]" | "[ ]") {
+            let icon = if text == "[x]" {
+                Icon::SQUARE_CHECK
+            } else {
+                Icon::SQUARE
+            };
+            let side = theme.font_size;
+            Bullet::task_row(ui, line, |ui| {
+                let image = icon.bitmap(ui, theme.foreground);
+                ui.image(&image)
+                    .size(side, side)
+                    .aria_role(Role::Label)
+                    .aria_value(text);
+            });
+            return;
+        }
+        let digits = self.bullet.map_or(text.len() - 1, |p| p.column_digits);
+        Bullet::draw_number(ui, text, digits, line);
     }
 
     pub(crate) fn frame<T>(
@@ -698,13 +1108,9 @@ impl Block {
         content: impl FnOnce(&mut Ui<'_>) -> T,
     ) -> T {
         let level = self.depth.saturating_sub(1) + self.quotes.saturating_sub(1);
+        let indent = level.min(MAX_INDENT_LEVEL) * 20;
         let theme = ui.theme();
-        let mut row = ui
-            .row()
-            .w_fill()
-            .items_start()
-            .pl(level.min(6) * 20)
-            .gap(10);
+        let mut row = ui.row().w_fill().items_start().pl(indent).gap(10);
         row = row.mt(self.heading_margin());
         if self.quotes > 0 {
             row = row
@@ -727,12 +1133,9 @@ impl Block {
                     .children(|_| {});
             }
             if let Some(marker) = &self.marker {
-                if self.bullet.is_some() {
-                    let inset = if self.quotes > 0 {
-                        14.
-                    } else {
-                        theme.font_size / 2.
-                    };
+                if let Some(prefix) = self.bullet {
+                    // 编号加宽只移动列表标记，保持引用竖线的位置。
+                    let inset = prefix.extra_indent(ui) + if self.quotes > 0 { 14. } else { 0. };
                     ui.stack().ml(inset).children(|ui| show_marker(ui, marker));
                 } else {
                     show_marker(ui, marker);
@@ -747,9 +1150,11 @@ impl Block {
     fn layout(
         &self,
         ui: &mut Ui<'_>,
+        highlights: &[TextHighlight],
         render: impl FnOnce(&mut Ui<'_>, Option<HeadingLevel>, &[Run]) -> Option<Response>,
     ) -> Option<Response> {
-        self.frame(ui, Self::marker, |ui| {
+        let marker = |ui: &mut Ui<'_>, text: &str| self.marker(ui, text);
+        self.frame(ui, marker, |ui| {
             let theme = ui.theme();
             let size = theme.font_size / theme.text_scale;
             match &self.body {
@@ -763,9 +1168,9 @@ impl Block {
                     let name = code::language_name(language);
                     let text = text.strip_suffix('\n').unwrap_or(text);
                     let colors = syntax.get_or_init(|| code::highlight(name, text));
-                    Some(code::show(ui, name, text, colors))
+                    Some(code::show(ui, name, text, colors, highlights))
                 }
-                Body::Literal(text) => Some(mono_text(ui, text, size)),
+                Body::Literal(text) => Some(mono_text(ui, text, size, highlights)),
                 Body::Rule => {
                     ui.separator();
                     None
@@ -776,48 +1181,64 @@ impl Block {
 }
 
 // 普通标签不提供命中区域，使用只包住代码正文的容器定位鼠标。
-fn mono_text(ui: &mut Ui<'_>, text: &str, size: f32) -> Response {
+fn mono_text(ui: &mut Ui<'_>, text: &str, size: f32, highlights: &[TextHighlight]) -> Response {
     // 让长标识符按可用行宽折行，避免最长单词反过来撑宽整个编辑区。
     let (_, bounds) = ui
         .row()
+        .mono()
         .w_fill()
         .overflow_hidden()
         .children_with_response(|ui| {
-            ui.text(text)
-                .mono()
-                .line_height((size * 1.5).round())
-                .w(Sizing::Percent(1.));
+            let height = (size * 1.5).round();
+            if highlights.is_empty() {
+                ui.text(text).line_height(height).w(Sizing::Percent(1.));
+            } else {
+                highlighted_text(ui, text, 0..text.len(), highlights)
+                    .line_height(height)
+                    .w(Sizing::Percent(1.));
+            }
         });
     bounds
 }
 
-fn heading_size(base: f32, level: HeadingLevel) -> f32 {
+pub(crate) fn heading_metrics(base: f32, level: HeadingLevel) -> (f32, f32) {
     let ratio = [2., 1.375, 1.25, 1.15, 1.075, 1.][level as usize - 1];
-    (base * ratio).round()
+    let size = (base * ratio).round();
+    (size, size + 12.)
 }
 
-fn show_prose(ui: &mut Ui<'_>, heading: Option<HeadingLevel>, runs: &[Run]) {
+fn prose_line_height(size: f32) -> f32 {
+    (size * 1.9).round()
+}
+
+fn show_prose(ui: &mut Ui<'_>, heading: Option<HeadingLevel>, runs: &[Run]) -> Option<String> {
     let theme = ui.theme();
     let base = theme.font_size / theme.text_scale;
     let (size, height) = match heading {
-        Some(level) => {
-            let size = heading_size(base, level);
-            (size, size + 12.)
-        }
-        None => (base, (base * 1.9).round()),
+        Some(level) => heading_metrics(base, level),
+        None => (base, prose_line_height(base)),
     };
     if runs.iter().any(|r| r.style == Style::Code) {
-        ui.with_theme(theme.with_font_size(size), |ui| {
-            let parts: Vec<_> = runs.iter().map(|run| run.fragment(ui, heading)).collect();
+        return ui.with_theme(theme.with_font_size(size), |ui| {
+            let parts: Vec<_> = runs
+                .iter()
+                .map(|run| Fragment {
+                    target: run.target.as_deref(),
+                    ..run.fragment(ui, heading)
+                })
+                .collect();
             ui.column().w_fill().children(|ui| {
-                mixed::Layout::new(ui, &parts, height * theme.text_scale).label(ui);
-            });
+                mixed::Layout::new(ui, &parts, height * theme.text_scale).reading(ui)
+            })
         });
-        return;
     }
-    ui.rich_text::<()>(|line| {
+    let highlight = highlight_color(ui);
+    ui.rich_text(|line| {
         for run in runs {
-            let mut span = line.text(&run.text);
+            let mut span = match run.target.as_deref() {
+                Some(target) => line.link(&run.text, target).underline(),
+                None => line.text(&run.text),
+            };
             if run.style == Style::Destination {
                 span = span.text_color(theme.accent);
             }
@@ -825,13 +1246,21 @@ fn show_prose(ui: &mut Ui<'_>, heading: Option<HeadingLevel>, runs: &[Run]) {
                 span = span.font_bold();
             }
             if run.italic {
-                span.italic();
+                span = span.italic();
+            }
+            if run.strike {
+                span = span.line_through();
+            }
+            if run.marked {
+                span.bg(highlight);
             }
         }
     })
     .text_size(size)
     .line_height(height)
-    .w_fill();
+    .w_fill()
+    .clicked_key()
+    .map(str::to_owned)
 }
 
 // 即时模式的预览、选区和编辑框使用同一套字形与字宽。
@@ -843,15 +1272,57 @@ pub(crate) enum Weight {
     Overprint,
 }
 
+pub(crate) struct TextHighlight {
+    pub range: Range<usize>,
+    pub color: Color,
+}
+
+impl TextHighlight {
+    pub fn overlapping<'a>(items: &'a [Self], range: &Range<usize>) -> &'a [Self] {
+        let start = items.partition_point(|hit| hit.range.end <= range.start);
+        let rest = &items[start..];
+        &rest[..rest.partition_point(|hit| hit.range.start < range.end)]
+    }
+}
+
+pub(crate) fn highlighted_text<'u, 'a>(
+    ui: &'u mut Ui<'a>,
+    source: &str,
+    range: Range<usize>,
+    highlights: &[TextHighlight],
+) -> Element<'u, 'a, RichText<()>> {
+    ui.rich_text::<()>(|line| {
+        let mut from = range.start;
+        for hit in highlights {
+            let start = hit.range.start.max(range.start);
+            let end = hit.range.end.min(range.end);
+            line.text(&source[from..start]);
+            line.text(&source[start..end]).bg(hit.color);
+            from = end;
+        }
+        line.text(&source[from..range.end]);
+    })
+}
+
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Fragment<'a> {
     pub text: &'a str,
     pub weight: Weight,
     pub italic: bool,
+    pub strike: bool,
     pub link: bool,
+    pub target: Option<&'a str>,
     pub syntax: bool,
     pub code: bool,
     pub background: Option<Color>,
+}
+
+pub(crate) fn highlight_color(ui: &Ui<'_>) -> Color {
+    if ui.theme().is_dark() {
+        Color::hex(0x655421)
+    } else {
+        Color::hex(0xffed9e)
+    }
 }
 
 impl<'a> Fragment<'a> {
@@ -872,24 +1343,36 @@ impl<'a> Fragment<'a> {
         self
     }
 
-    pub fn highlight(self, range: Range<usize>, color: Color) -> impl Iterator<Item = Self> {
-        [
-            Self {
-                text: &self.text[..range.start],
-                ..self
-            },
-            Self {
-                text: &self.text[range.clone()],
+    // 仅切开背景色变化的位置，保留原有的粗体、链接、行内代码与作者高亮。
+    pub fn push_highlighted(
+        self,
+        parts: &mut Vec<Self>,
+        highlights: impl Iterator<Item = (Range<usize>, Color)>,
+    ) {
+        let mut from = 0;
+        for (range, color) in highlights {
+            if range.end <= from {
+                continue;
+            }
+            if from < range.start {
+                parts.push(Self {
+                    text: &self.text[from..range.start],
+                    ..self
+                });
+            }
+            parts.push(Self {
+                text: &self.text[range.start.max(from)..range.end],
                 background: Some(color),
                 ..self
-            },
-            Self {
-                text: &self.text[range.end..],
+            });
+            from = range.end;
+        }
+        if from < self.text.len() {
+            parts.push(Self {
+                text: &self.text[from..],
                 ..self
-            },
-        ]
-        .into_iter()
-        .filter(|p| !p.text.is_empty())
+            });
+        }
     }
 }
 
@@ -897,18 +1380,19 @@ fn live_fragments<'a>(
     ui: &Ui<'_>,
     heading: Option<HeadingLevel>,
     runs: &'a [Run],
-    selected: impl Fn(&Run) -> Option<Range<usize>>,
+    source: &str,
+    highlights: &[TextHighlight],
 ) -> Vec<Fragment<'a>> {
-    let theme = ui.theme();
     let mut parts = Vec::with_capacity(runs.len());
     for run in runs.iter().filter(|r| r.visible()) {
         let mut part = run.fragment(ui, heading);
         part.link = run.link;
-        let Some(range) = selected(run) else {
-            parts.push(part);
-            continue;
-        };
-        parts.extend(part.highlight(range, theme.selection));
+        let hits = TextHighlight::overlapping(highlights, &run.span);
+        part.push_highlighted(
+            &mut parts,
+            hits.iter()
+                .filter_map(|hit| Some((run.selected(source, &hit.range)?, hit.color))),
+        );
     }
     parts
 }
@@ -953,6 +1437,9 @@ pub(crate) fn draw_fragments<'u, 'a>(
             }
             if part.link {
                 span = span.underline();
+            }
+            if part.strike {
+                span = span.line_through();
             }
             if !layered && let Some(color) = part.background {
                 span.bg(color);

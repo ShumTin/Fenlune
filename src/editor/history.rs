@@ -26,6 +26,30 @@ pub(super) struct History {
 }
 
 impl History {
+    // 首次保存时，若只改变了上次插入的图片地址，把新地址合入原编辑，撤销仍只需一步。
+    pub fn relink(&mut self, mut old: String, new: &str) {
+        self.split();
+        let (span, text) = replacement(&old, new);
+        if self.done == self.steps.len()
+            && let Some(step) = self.steps.back_mut()
+            && step.at <= span.start
+            && step.at + step.inserted.len() >= span.end
+        {
+            step.inserted
+                .replace_range(span.start - step.at..span.end - step.at, text);
+            let end = step.at + step.inserted.len();
+            step.after = end..end;
+        } else {
+            let before = span.end;
+            let after = span.start + text.len();
+            self.record(&mut old, new, before..before, after..after);
+        }
+    }
+
+    pub fn composing(&self) -> bool {
+        self.composing
+    }
+
     pub fn can_undo(&self) -> bool {
         self.done > 0
     }

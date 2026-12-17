@@ -1,13 +1,13 @@
 use std::ops::Range;
 
 use cpui::accesskit::Role;
-use cpui::{Color, Font, Painter, Response, Sizing, Theme, Ui};
+use cpui::{Color, Font, Painter, Rect, Response, Sizing, Theme, Ui};
 use winc_syntax::{Language, MAX_LINE_CHARS, TokenKind, detect, find, highlight_line};
 
 use self::Kind::{Operator, Punctuation, Token};
 #[cfg(test)]
 use super::Reader;
-use super::{Block, Body, hit};
+use super::{Block, Body, TextHighlight, hit};
 use crate::style::{CODE_SCALE, code_line_height, code_size};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -382,7 +382,42 @@ fn paint(
     }
 }
 
-fn label(ui: &mut Ui<'_>, text: &str, colors: &[Highlight]) -> Response {
+// 沿用语法着色的折行和制表位，只在文字下面画查找底色。
+fn paint_highlights(
+    p: &mut Painter<'_>,
+    text: &str,
+    rows: &[Vec<hit::Piece>],
+    advance: f32,
+    highlights: &[TextHighlight],
+) {
+    for (i, row) in rows.iter().enumerate() {
+        for piece in row {
+            for hit in TextHighlight::overlapping(highlights, &piece.bytes) {
+                let x = |at: usize| {
+                    if at >= piece.bytes.end {
+                        piece.right
+                    } else {
+                        let start = piece.bytes.start;
+                        piece.left + p.measure(piece.font, &text[start..at.max(start)])
+                    }
+                };
+                let left = x(hit.range.start);
+                let width = x(hit.range.end) - left;
+                p.rect(
+                    Rect::new(left, i as f32 * advance, width, advance),
+                    hit.color,
+                );
+            }
+        }
+    }
+}
+
+fn label(
+    ui: &mut Ui<'_>,
+    text: &str,
+    colors: &[Highlight],
+    highlights: &[TextHighlight],
+) -> Response {
     let theme = ui.theme();
     let font = Font::mono(theme.font_size);
     let width = ui.available_width();
@@ -394,10 +429,21 @@ fn label(ui: &mut Ui<'_>, text: &str, colors: &[Highlight]) -> Response {
         .pointer_events_none()
         .aria_role(Role::Label)
         .aria_value(text)
-        .paint(|p| paint(p, text, colors, &rows, advance, top))
+        .paint(|p| {
+            if !highlights.is_empty() {
+                paint_highlights(p, text, &rows, advance, highlights);
+            }
+            paint(p, text, colors, &rows, advance, top);
+        })
 }
 
-pub(super) fn show(ui: &mut Ui<'_>, name: &str, text: &str, colors: &[Highlight]) -> Response {
+pub(super) fn show(
+    ui: &mut Ui<'_>,
+    name: &str,
+    text: &str,
+    colors: &[Highlight],
+    highlights: &[TextHighlight],
+) -> Response {
     let theme = ui.theme();
     let size = theme.font_size / theme.text_scale;
     let pad = theme.font_size / CODE_SCALE;
@@ -422,7 +468,7 @@ pub(super) fn show(ui: &mut Ui<'_>, name: &str, text: &str, colors: &[Highlight]
             .px(pad)
             .pt(top)
             .pb(pad)
-            .children(|ui| label(ui, text, colors));
+            .children(|ui| label(ui, text, colors, highlights));
         if show_label {
             ui.column()
                 .absolute()

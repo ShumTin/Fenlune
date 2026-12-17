@@ -7,7 +7,7 @@ use super::{Body, InlineStyle, Reader, Style, outline, source_lines};
 fn inserting_plain_text_keeps_every_source_range_equal_to_a_full_parse() {
     let mut source = concat!(
         "# 月下手记\n\n普通文字。\n\n- **粗 *斜🌙*** 和 [文档](a(b))\n",
-        "  + ![图](a.png) 和 `代码`\n\n~~~rust\n第一行\n\n末行\n~~~\n\n",
+        "  + [X] ![图](a.png) 和 `代码`、==重点==、~~旧版~~\n\n~~~rust\n第一行\n\n末行\n~~~\n\n",
         "> 引用\n\n---\n\n| 表头 |\n|---|\n| 内容 |\n\n## 第 2 节\n\n结尾"
     )
     .to_owned();
@@ -57,6 +57,23 @@ fn uncertain_edits_leave_the_old_parse_untouched() {
         );
         assert_eq!(reader, Reader::parse(&old));
     }
+}
+
+#[test]
+fn ordinary_indent_keeps_source_offsets_and_does_not_shift_list_or_quote_markers() {
+    let raw = "  **首行**\n  第二行\n\n  - 列表\n\n> 引用";
+    let parsed = Reader::parse(raw);
+    let Body::Prose(_, runs) = &parsed.blocks[0].body else {
+        panic!()
+    };
+    let visible: String = runs.iter().map(|run| run.text.as_str()).collect();
+    assert_eq!(visible, "  首行\n  第二行", "{runs:?}");
+    for run in runs {
+        assert_eq!(run.text, raw[run.span.clone()]);
+    }
+    let h = Harness::new(parsed);
+    h.get(Role::Label, "列表");
+    h.get(Role::Label, "引用");
 }
 
 #[test]
@@ -160,6 +177,36 @@ fn live_list_parts_preserve_document_offsets_links_and_intended_continuations() 
 }
 
 #[test]
+fn live_picture_lines_keep_offsets_formatting_and_reference_definitions() {
+    let source =
+        "前文与 **粗体**\n![远景][图]\n![近景](图.png)  \n下文与 [链接](a.md)\n\n[图]: 山.png";
+    let reader = Reader::parse(source);
+    let block = &reader.blocks[0];
+    let parts = block.picture_parts(source).unwrap();
+    assert_eq!(parts.len(), 4);
+    for (part, raw) in parts.iter().zip(source.lines()) {
+        assert_eq!(&source[part.range.clone()], raw);
+        assert!(
+            part.inline.iter().all(
+                |mark| part.range.start <= mark.outer.start && mark.outer.end <= part.range.end
+            )
+        );
+    }
+    assert_eq!(&source[parts[0].inline[0].inner.clone()], "粗体");
+    assert!(parts[1].images_only(source) && parts[2].images_only(source));
+    assert_eq!(parts[1].pictures[0].target, "山.png");
+    assert_eq!(&source[parts[3].inline[0].inner.clone()], "链接");
+    for raw in [
+        "**前文\n![湖](a.png)\n下文**",
+        "![跨行\n图片](a.png)",
+        "文字![湖](a.png)文末",
+    ] {
+        let reader = Reader::parse(raw);
+        assert!(reader.blocks[0].picture_parts(raw).is_none(), "{raw}");
+    }
+}
+
+#[test]
 fn mapping_rejects_invalid_boundaries_and_keeps_blank_documents_editable() {
     assert!(source_lines("🌙", 1..4).is_none());
     assert!(source_lines("🌙", 0..5).is_none());
@@ -192,6 +239,66 @@ fn inline_ranges(source: &str) -> Vec<(InlineStyle, &str, &str)> {
         .flat_map(|block| block.inline)
         .map(|mark| (mark.style, &source[mark.outer], &source[mark.inner]))
         .collect()
+}
+
+#[test]
+fn task_and_inline_ranges_map_to_the_original_markdown() {
+    let source = "前言\n\n> * [X] 甲==**重点🌙**、`代码`==乙，~~旧版~~，==末尾==。";
+    let reader = Reader::parse(source);
+    let block = &reader.blocks[1];
+    let task = block.bullet.unwrap().task().unwrap();
+    assert!(task.checked);
+    assert_eq!(&source[task.at..task.at + 1], "X");
+    assert_eq!(block.content_range().start, source.find('甲').unwrap());
+    assert_eq!(
+        inline_ranges(source),
+        [
+            (
+                InlineStyle::Highlight,
+                "==**重点🌙**、`代码`==",
+                "**重点🌙**、`代码`"
+            ),
+            (InlineStyle::Bold, "**重点🌙**", "重点🌙"),
+            (InlineStyle::Code, "`代码`", "代码"),
+            (InlineStyle::Strike, "~~旧版~~", "旧版"),
+            (InlineStyle::Highlight, "==末尾==", "末尾"),
+        ]
+    );
+    let Body::Prose(_, runs) = &block.body else {
+        panic!("任务应按正文排版")
+    };
+    let visible: String = runs.iter().map(|r| r.text.as_str()).collect();
+    assert_eq!(visible, "甲重点🌙、代码乙，旧版，末尾。");
+    for run in runs {
+        assert_eq!(
+            run.marked,
+            matches!(run.text.as_str(), "重点🌙" | "、" | "代码" | "末尾")
+        );
+        assert_eq!(run.strike, run.text == "旧版");
+        assert_eq!(run.bold, run.text == "重点🌙");
+    }
+}
+
+#[test]
+fn highlight_delimiters_must_be_plain_text_with_matching_boundaries() {
+    for source in [
+        r"\==转义==",
+        "== 空白 ==",
+        "===三等号===",
+        "`==代码==` 和 $a==b==c$",
+        "[链接](https://example.org/?q==a==)",
+        "==未结束\n\n另一个段落==",
+        "**==交叉**文字==",
+        "&#61;&#61;实体==",
+        "~~~\n==代码==\n~~~",
+    ] {
+        assert!(
+            !inline_ranges(source)
+                .iter()
+                .any(|m| m.0 == InlineStyle::Highlight),
+            "{source}"
+        );
+    }
 }
 
 #[test]
@@ -236,6 +343,52 @@ fn inline_links_keep_the_label_even_when_it_contains_delimiters() {
 }
 
 #[test]
+fn scaled_images_hide_width_in_labels_and_keep_escaped_pipes_and_titles() {
+    let raw = r#"前![图\|20|320](<图 集/a.png> "标题")后"#;
+    let reader = Reader::parse(raw);
+    let block = &reader.blocks[0];
+    let picture = &block.pictures[0];
+    assert_eq!(picture.alt, "图|20");
+    assert_eq!(picture.width, Some(320));
+    assert_eq!(&raw[picture.width_range()], "|320");
+    assert_eq!(&raw[block.inline[0].inner.clone()], r"图\|20");
+    assert_eq!(
+        picture.replace(raw, "b.png"),
+        r#"![图\|20|320](b.png "标题")"#
+    );
+    let Body::Prose(_, runs) = &block.body else {
+        panic!("混排段落")
+    };
+    let visible: String = runs
+        .iter()
+        .filter(|r| r.visible())
+        .map(|r| r.text.as_str())
+        .collect();
+    assert_eq!(visible, "前图|20后");
+    for label in ["图|0", "图|100000", r"图\|320", "图|320px"] {
+        let reader = Reader::parse(&format!("![{label}](a.png)"));
+        assert_eq!(reader.blocks[0].pictures[0].width, None);
+    }
+}
+
+#[test]
+fn resizing_reference_images_does_not_change_the_definition_or_lose_the_target() {
+    for label in ["![山景]", "![山景][]", "![图][山景]"] {
+        let mut source = format!("{label}\n\n[山景]: <目录/a (1).png> \"标题\"");
+        let reader = Reader::parse(&source);
+        let picture = &reader.blocks[0].pictures[0];
+        let (range, width) = picture.width_change(Some(360));
+        source.replace_range(range, &width);
+        let saved = Reader::parse(&source);
+        let resized = &saved.blocks[0].pictures[0];
+        assert_eq!(resized.target, "目录/a (1).png");
+        assert_eq!(resized.width, Some(360));
+        assert_eq!(resized.alt, picture.alt);
+        assert!(source.ends_with("[山景]: <目录/a (1).png> \"标题\""));
+    }
+}
+
+#[test]
 fn only_unambiguous_inline_markup_can_be_folded() {
     for source in [
         r"\*你好\* 与 \_正文\_",
@@ -267,14 +420,16 @@ impl App for Reader {
     fn ui(&mut self, ui: &mut Ui<'_>) {
         ui.column().fill().children(|ui| {
             for block in &self.blocks {
-                block.show(ui);
+                block.show(ui, |ui, picture| {
+                    ui.text(format_args!("{}（{}）", picture.alt, picture.target));
+                });
             }
         });
     }
 }
 
 #[test]
-fn unsupported_markup_and_link_targets_remain_visible_without_active_content() {
+fn reading_only_activates_markdown_links_and_keeps_html_literal() {
     let table = "| 甲 |\n|---|\n| **乙** |";
     let html = "<script>alert(1)</script>";
     let source =
@@ -284,11 +439,19 @@ fn unsupported_markup_and_link_targets_remain_visible_without_active_content() {
         table,
         html,
         "$x^2$",
-        "文档（https://example.org） 月光（a.png）",
+        "文档（https://example.org）",
+        "月光（a.png）",
     ] {
         h.get(Role::Label, text);
     }
-    assert!(h.all(Role::Link).is_empty());
+    let links = h.all(Role::Link);
+    assert_eq!(
+        links
+            .iter()
+            .filter_map(|link| link.name())
+            .collect::<Vec<_>>(),
+        ["文档", "（https://example.org）"]
+    );
     assert!(h.all(Role::Image).is_empty());
 }
 

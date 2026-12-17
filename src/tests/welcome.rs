@@ -1,7 +1,7 @@
 use std::fs;
 
 use cpui::{Key, Shortcut, TextScale};
-use cpui_test::{Harness, Role, Setup};
+use cpui_test::{Element, Harness, Role, Setup};
 use tempfile::tempdir;
 
 use crate::app::Fenlune;
@@ -10,12 +10,19 @@ use crate::workflow::Flow;
 
 use super::{choose_path, draft};
 
+fn welcome_folder_button(h: &Harness<Fenlune>) -> Element {
+    let column = h.get(Role::Button, "打开文件").rect();
+    h.all(Role::Button)
+        .into_iter()
+        .find(|b| b.name() == Some("打开文件夹") && b.rect().x == column.x)
+        .expect("起始页的打开文件夹按钮应与打开文件对齐")
+}
+
 #[test]
 fn startup_and_plus_show_the_same_actions_until_a_file_is_created() {
     let mut h = Harness::new(Fenlune::start(None));
-    for label in ["新建文件", "打开文件", "打开文件夹"] {
-        h.get(Role::Button, label);
-    }
+    h.get(Role::Button, "新建文件");
+    welcome_folder_button(&h);
     h.get(Role::Tab, "新标签页");
     h.get(Role::Heading, "Fenlune");
     assert!(h.all(Role::MultilineTextInput).is_empty());
@@ -51,7 +58,7 @@ fn startup_and_plus_show_the_same_actions_until_a_file_is_created() {
 fn a_new_tab_never_takes_input_from_the_background_document() {
     let mut h = draft("月光草稿");
     h.shortcut(Shortcut::new(Key::Left).shift());
-    h.shortcut(Shortcut::command('t'));
+    h.shortcut(Shortcut::command('t').shift());
     h.settle();
     h.get(Role::Tab, "新标签页");
     h.type_text("不应写入");
@@ -97,7 +104,7 @@ fn folder_picker_keeps_the_start_tab_until_a_document_is_chosen() {
     fs::write(dir.path().join("清单.md"), "资料").unwrap();
     let mut h = Harness::new(Fenlune::start(None));
     h.resize(960, 600);
-    h.click(Role::Button, "打开文件夹");
+    h.click_at(welcome_folder_button(&h).center());
     choose_path(&mut h, vec![dir.path().to_owned()]);
     h.settle();
     h.get(Role::Button, "新建文件");
@@ -117,7 +124,7 @@ fn start_actions_fit_the_smallest_window_and_reverse_contrast_by_theme() {
         h.settle();
         let first = h.get(Role::Button, "新建文件").rect();
         let second = h.get(Role::Button, "打开文件").rect();
-        let last = h.get(Role::Button, "打开文件夹").rect();
+        let last = welcome_folder_button(&h).rect();
         let toggle = if theme.is_dark() {
             "切换到浅色"
         } else {

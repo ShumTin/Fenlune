@@ -1,16 +1,21 @@
 use std::ops::Range;
 
-use crate::reader::{InlineStyle, Reader};
+use crate::reader::{Inline, InlineStyle, Reader};
 
 use super::commands::Line;
 
-#[derive(Clone, Copy)]
-pub(super) enum Mark {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Mark {
     Inline(&'static str),
     Quote,
     Bullet,
+    Ordered,
+    Task,
+    Text,
     Heading(&'static str),
 }
+
+pub(super) const HEADINGS: [&str; 6] = ["# ", "## ", "### ", "#### ", "##### ", "###### "];
 
 pub(super) struct Edit {
     pub target: Range<usize>,
@@ -18,16 +23,35 @@ pub(super) struct Edit {
     pub selection: Range<usize>,
 }
 
+// 正反向选择都不包含恰好停在行首的下一行。
+pub(super) fn last_selected(source: &str, range: &Range<usize>) -> usize {
+    let end = range.start.max(range.end);
+    if range.start != range.end && source[..end].ends_with('\n') {
+        end - 1
+    } else {
+        end
+    }
+}
+
 impl Mark {
-    pub fn apply(self, source: &str, range: Range<usize>, reader: &Reader) -> Option<Edit> {
-        match self {
-            Self::Inline(marker) => inline(source, range, marker, reader),
-            Self::Bullet => lines(source, range, reader, "- ", Line::item),
-            Self::Quote => lines(source, range, reader, "> ", |line| {
-                line.text.starts_with("> ").then_some(0..2)
-            }),
-            Self::Heading(marker) => lines(source, range, reader, marker, heading),
+    pub fn at(source: &str, range: &Range<usize>, reader: &Reader) -> Option<Self> {
+        let caret = range.end.min(last_selected(source, range));
+        let start = source[..caret].rfind('\n').map_or(0, |i| i + 1);
+        let text = source[start..].split('\n').next()?;
+        let line = Line::new(text, start, reader);
+        (!line.is_code()).then(|| paragraph(&line).0)
+    }
+
+    pub(super) fn apply(self, source: &str, range: Range<usize>, reader: &Reader) -> Option<Edit> {
+        let ordered = range.start.min(range.end)..range.start.max(range.end);
+        let mut edit = match self {
+            Self::Inline(marker) => inline(source, ordered, marker, reader),
+            _ => lines(source, ordered, reader, self),
+        }?;
+        if range.start > range.end {
+            std::mem::swap(&mut edit.selection.start, &mut edit.selection.end);
         }
+        Some(edit)
     }
 }
 
@@ -39,10 +63,11 @@ fn inline(source: &str, range: Range<usize>, marker: &str, reader: &Reader) -> O
     {
         return None;
     }
-    if let Some(code) = blocks.iter().flat_map(|b| &b.inline).find(|part| {
+    let parts = || blocks.iter().flat_map(|b| &b.inline);
+    if let Some(code) = parts().find(|part| {
         part.style == InlineStyle::Code
-            && part.inner.start <= range.start
-            && range.end <= part.inner.end
+            && (part.inner.start <= range.start && range.end <= part.inner.end
+                || marker == "`" && range == part.outer)
     }) {
         let raw = &source[code.inner.clone()];
         let text = raw
@@ -62,6 +87,15 @@ fn inline(source: &str, range: Range<usize>, marker: &str, reader: &Reader) -> O
             selection: offset(range.start)..offset(range.end),
         });
     }
+    if let Some(part) = parts().find(|part| toggles(part, marker, &range)) {
+        let inset = part.inner.start - part.outer.start;
+        let offset = |at: usize| at.clamp(part.inner.start, part.inner.end) - inset;
+        return Some(Edit {
+            target: part.outer.clone(),
+            text: source[part.inner.clone()].to_owned(),
+            selection: offset(range.start)..offset(range.end),
+        });
+    }
     let text = &source[range.clone()];
     let left = &source[..range.start];
     let right = &source[range.end..];
@@ -76,80 +110,129 @@ fn inline(source: &str, range: Range<usize>, marker: &str, reader: &Reader) -> O
             selection: range.start - size..range.end - size,
         });
     }
+    Some(wrap(source, range, marker))
+}
+
+pub(super) fn wrap(source: &str, selection: Range<usize>, marker: &str) -> Edit {
+    let target = selection.start.min(selection.end)..selection.start.max(selection.end);
+    let text = &source[target.clone()];
+    let (text, size) = if marker == "`" {
+        inline_code(text)
+    } else {
+        (format!("{marker}{text}{marker}"), marker.len())
+    };
+    Edit {
+        text,
+        selection: selection.start + size..selection.end + size,
+        target,
+    }
+}
+
+pub(super) fn code_marker(text: &str, minimum: usize) -> String {
+    let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    "`".repeat(minimum.max(longest + 1))
+}
+
+pub(super) fn inline_code(text: &str) -> (String, usize) {
     // 首尾反引号须与定界符分隔，避免合并成更长的标记。
-    let ticks = marker == "`";
-    let pad = if ticks && (text.starts_with('`') || text.ends_with('`')) {
+    let marker = code_marker(text, 1);
+    let pad = if text.starts_with('`') || text.ends_with('`') {
         " "
     } else {
         ""
     };
-    let longest = if ticks {
-        text.split(|c| c != '`').map(str::len).max().unwrap_or(0)
-    } else {
-        0
-    };
-    let marker = marker.repeat(longest + 1);
-    let size = marker.len() + pad.len();
-    Some(Edit {
-        text: format!("{marker}{pad}{text}{pad}{marker}"),
-        selection: range.start + size..range.end + size,
-        target: range,
-    })
+    (
+        format!("{marker}{pad}{text}{pad}{marker}"),
+        marker.len() + pad.len(),
+    )
 }
 
-fn heading(line: &Line<'_>) -> Option<Range<usize>> {
-    let n = line.text.bytes().take_while(|b| *b == b'#').count();
-    ((1..=6).contains(&n) && line.text[n..].starts_with(' ')).then_some(0..n + 1)
+fn toggles(part: &Inline, marker: &str, range: &Range<usize>) -> bool {
+    let same = matches!(
+        (part.style, marker),
+        (InlineStyle::Bold, "**")
+            | (InlineStyle::Italic, "*")
+            | (InlineStyle::Strike, "~~")
+            | (InlineStyle::Highlight, "==")
+    );
+    same && (part.outer == *range
+        || part.inner == *range
+        || range.is_empty() && (part.inner.start..=part.inner.end).contains(&range.start))
+}
+
+fn paragraph(line: &Line<'_>) -> (Mark, Range<usize>) {
+    if let Some(item) = line.item() {
+        if let Some(task) = line.task(&item) {
+            return (Mark::Task, item.start..task.end);
+        }
+        let mark = if line.text.as_bytes()[item.start].is_ascii_digit() {
+            Mark::Ordered
+        } else {
+            Mark::Bullet
+        };
+        return (mark, item);
+    }
+    let start = line.margin();
+    let text = &line.text[start..];
+    let hashes = text.bytes().take_while(|b| *b == b'#').count();
+    if (1..=6).contains(&hashes) {
+        let tail = &text[hashes..];
+        if tail.is_empty() || tail.starts_with([' ', '\t']) {
+            let end = line.text.len() - tail.trim_start_matches([' ', '\t']).len();
+            return (Mark::Heading(HEADINGS[hashes - 1]), start..end);
+        }
+    }
+    if let Some(quote) = line.text[..start].find('>') {
+        let end = quote + 1;
+        let space = usize::from(line.text[end..].starts_with([' ', '\t']));
+        return (Mark::Quote, quote..end + space);
+    }
+    (Mark::Text, start..start)
 }
 
 // 只处理与选区相交的行，选至下一行行首时不改变下一行。
-fn lines<'a>(
-    source: &'a str,
-    range: Range<usize>,
-    reader: &'a Reader,
-    marker: &str,
-    prefix: impl Fn(&Line<'a>) -> Option<Range<usize>>,
-) -> Option<Edit> {
+fn lines(source: &str, range: Range<usize>, reader: &Reader, mark: Mark) -> Option<Edit> {
     let start = source[..range.start].rfind('\n').map_or(0, |i| i + 1);
-    let end = if !range.is_empty() && source[..range.end].ends_with('\n') {
-        range.end - 1
-    } else {
-        source[range.end..]
-            .find('\n')
-            .map_or(source.len(), |n| n + range.end)
-    };
+    let last = last_selected(source, &range);
+    let end = source[last..].find('\n').map_or(source.len(), |n| n + last);
     let mut pos = start;
     let mut targets = Vec::new();
+    let mut next = 1;
     for raw in source[start..end].split('\n') {
         let line = Line::new(raw, pos, reader);
-        if !line.is_code() && (range.is_empty() || !raw.trim().is_empty()) {
-            let span = prefix(&line).unwrap_or_else(|| {
-                let at = if marker == "- " { line.margin() } else { 0 };
-                at..at
-            });
-            targets.push(pos + span.start..pos + span.end);
+        if line.is_code() || !range.is_empty() && raw.trim().is_empty() {
+            next = 1;
+        } else {
+            let (old, span) = paragraph(&line);
+            if old == Mark::Ordered {
+                next = raw[span.clone()].split(['.', ')']).next()?.parse().ok()?;
+            }
+            targets.push((old, pos + span.start..pos + span.end, next));
+            next += 1;
         }
         pos += raw.len() + 1;
     }
-    if targets.is_empty() {
-        return None;
-    }
-    // 混选时只补缺失的前缀，保留原有项目符号和分隔空白。
-    let matches = |span: &Range<usize>| match marker {
-        "- " => source[span.clone()].starts_with(['+', '-', '*']),
-        _ => &source[span.clone()] == marker,
-    };
-    let remove = targets.iter().all(matches);
-    let add = if remove { "" } else { marker };
+    // 同类段落再次点击取消格式。混选时保留已有的符号、分隔空白和完成状态。
+    let remove = targets.iter().all(|(old, _, _)| *old == mark);
     let mut text = String::new();
     let mut pos = start;
     let mut selection = range.clone();
-    for span in targets {
-        if !remove && matches(&span) {
+    for (old, span, number) in targets {
+        if !remove && old == mark {
             continue;
         }
         text.push_str(&source[pos..span.start]);
-        text.push_str(add);
+        if !remove {
+            match mark {
+                Mark::Text => {}
+                Mark::Bullet => text.push_str("- "),
+                Mark::Ordered => text.push_str(&format!("{number}. ")),
+                Mark::Task => text.push_str("- [ ] "),
+                Mark::Quote => text.push_str("> "),
+                Mark::Heading(marker) => text.push_str(marker),
+                Mark::Inline(_) => unreachable!(),
+            }
+        }
         let adjust = |index: usize| start + text.len() + index.saturating_sub(span.end);
         if span.start <= range.start {
             selection.start = adjust(range.start);
@@ -160,7 +243,7 @@ fn lines<'a>(
         pos = span.end;
     }
     text.push_str(&source[pos..end]);
-    Some(Edit {
+    (text != source[start..end]).then_some(Edit {
         target: start..end,
         text,
         selection,

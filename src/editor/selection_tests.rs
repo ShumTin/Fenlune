@@ -337,6 +337,23 @@ fn bullet_click_places_the_caret_before_the_whole_prefix() {
 }
 
 #[test]
+fn ordered_list_selection_preserves_raw_numbers_and_separators() {
+    let raw = "9)  前项\n1)  后项";
+    let mut h = draft(raw);
+    let number = h.get(Role::Label, "10.").rect();
+    h.click_at((number.x + number.w / 4., number.y + number.h / 2.));
+    h.shortcut(Shortcut::new(Key::Right).shift());
+    assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("1)  "));
+    h.key(Key::Right);
+    h.key(Key::Home);
+    h.key(Key::Backspace);
+    assert_eq!(h.app.tabs.current().document.source, "9)  前项\n后项");
+    h.key(Key::Undo);
+    h.key(Key::SelectAll);
+    assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some(raw));
+}
+
+#[test]
 fn bullet_shift_left_from_body_selects_the_original_separator() {
     let mut h = draft("前文\n\n*   正文");
     h.key(Key::Home);

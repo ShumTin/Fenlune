@@ -1,21 +1,25 @@
-#[cfg(windows)]
-use std::os::windows::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
-#[cfg(windows)]
-use std::ptr::{null, null_mut};
+use std::ops::Range;
+use std::path::PathBuf;
 
 use cpui::{FileDialog, FileDialogOutcome, Shortcut, Ui};
-#[cfg(windows)]
-use windows_sys::Win32::System::Com::{CoInitialize, CoTaskMemFree, CoUninitialize};
-#[cfg(windows)]
-use windows_sys::Win32::UI::Shell::{SHOpenFolderAndSelectItems, SHParseDisplayName};
 
 use crate::app::Fenlune;
 use crate::chrome::TabInfo;
+use crate::document::images::{TYPES as IMAGE_TYPES, is_image as is_image_file};
+use crate::editor::{ImageAction, ImagePreview, Link, LinkDecision, image_reference};
 use crate::file::FileError;
-use crate::reader::pdf;
+use crate::reader::{Picture, html, pdf};
 use crate::style::Icon;
 use crate::tabs::Tab;
+
+#[cfg(windows)]
+pub(crate) use self::dialog::owner as window_handle;
+pub(crate) use self::explorer::Reveal;
+
+#[cfg(windows)]
+mod dialog;
+mod explorer;
+mod links;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Command {
@@ -26,6 +30,8 @@ pub(crate) enum Command {
     SaveAs,
     Close,
     ExportPdf,
+    ExportHtml,
+    InsertImage,
     Find,
     Replace,
     Reveal,
@@ -55,18 +61,37 @@ pub(crate) enum Flow {
     #[default]
     Idle,
     Picking(Picker),
+    #[cfg(windows)]
+    SystemDialog(Picker, FileDialog),
     Unsaved(Save),
     Saving(Save),
     Normalize(PathBuf, Save),
     Conflict(String, Save),
+    Recover(Vec<String>),
+    DiscardDrafts(Vec<String>),
+    Link(Link),
+    Preview(ImagePreview),
     Notice(String),
 }
 
+#[derive(Clone)]
 pub(crate) enum Picker {
     Open,
     Folder,
+    Image {
+        id: u64,
+        revision: u64,
+        placement: ImagePlacement,
+    },
     Save(Save),
     ExportPdf(u64),
+    ExportHtml(u64),
+}
+
+#[derive(Clone)]
+pub(crate) enum ImagePlacement {
+    Insert(Range<usize>),
+    Replace(Picture),
 }
 
 enum Choice {
@@ -77,41 +102,6 @@ enum Choice {
 
 const PICKER: &str = "file-picker";
 const PROMPT: &str = "file-prompt";
-
-#[cfg(windows)]
-fn reveal(path: &Path) -> Result<(), String> {
-    if !path.is_file() {
-        return Err("原文件已移动或不存在，无法在资源管理器中显示。".into());
-    }
-    let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
-    let mut item = null_mut();
-    // 只传入以零结尾的本地文件名，系统返回的标识列表在调用后释放。
-    let status = unsafe {
-        let init = CoInitialize(null());
-        if init < 0 {
-            return Err("无法初始化资源管理器。".into());
-        }
-        let parsed = SHParseDisplayName(name.as_ptr(), null_mut(), &mut item, 0, null_mut());
-        let result = if parsed >= 0 && !item.is_null() {
-            let opened = SHOpenFolderAndSelectItems(item, 0, null(), 0);
-            CoTaskMemFree(item.cast());
-            opened
-        } else {
-            parsed
-        };
-        CoUninitialize();
-        result
-    };
-    if status < 0 {
-        return Err(format!("无法在资源管理器中显示文件（{status:#x}）。"));
-    }
-    Ok(())
-}
-
-#[cfg(not(windows))]
-fn reveal(_: &Path) -> Result<(), String> {
-    Err("此操作仅在 Windows 上可用。".into())
-}
 
 impl Command {
     fn enabled(self, tab: &TabInfo<'_>) -> bool {
@@ -164,7 +154,7 @@ pub(crate) fn shortcut(ui: &Ui<'_>) -> Option<Command> {
 }
 
 pub(crate) fn file_menu(ui: &mut Ui<'_>, tab: &TabInfo<'_>) -> Option<Command> {
-    let trigger = Icon::MENU.button(ui, "文件").small().response();
+    let trigger = Icon::MENU.small_button(ui, "文件").response();
     let mut command = None;
     ui.dropdown_menu(&trigger).children(|ui| {
         for (action, label, icon, shortcut) in commands() {
@@ -216,12 +206,81 @@ impl Fenlune {
             Command::Find => self.tabs.current_mut().editor.open_find(),
             Command::Replace => self.tabs.current_mut().editor.open_replace(),
             Command::ExportPdf => self.pick(ui, Picker::ExportPdf(id)),
+            Command::ExportHtml => self.pick(ui, Picker::ExportHtml(id)),
+            Command::InsertImage => {
+                let tab = self.tabs.current();
+                let target = Picker::Image {
+                    id,
+                    revision: tab.revision,
+                    placement: ImagePlacement::Insert(tab.editor.selection(ui)),
+                };
+                self.pick(ui, target);
+            }
             Command::Reveal => {
-                if let Some(path) = &self.tabs.current().document.path
-                    && let Err(message) = reveal(path)
-                {
-                    self.flow = Flow::Notice(message);
+                if let Some(path) = &self.tabs.current().document.path {
+                    self.show_in_explorer(ui, path.clone());
                 }
+            }
+        }
+    }
+
+    pub(crate) fn handle_image(&mut self, ui: &mut Ui<'_>, action: ImageAction) {
+        let tab = self.tabs.current();
+        let note = tab.document.path.as_deref();
+        match action {
+            ImageAction::Preview(preview) => {
+                self.flow = Flow::Preview(preview);
+                ui.request_repaint();
+            }
+            ImageAction::Paste(range, png) => {
+                if tab.document.source.get(range.clone()).is_none() {
+                    return;
+                }
+                match self.tabs.images.paste(note, png) {
+                    Ok(target) => {
+                        let tab = self.tabs.current_mut();
+                        tab.editor
+                            .insert_screenshot(ui, &tab.document.source, range, &target);
+                    }
+                    Err(err) => {
+                        self.flow = Flow::Notice(format!("无法保存截图，正文未更改。\n{err}"))
+                    }
+                }
+            }
+            ImageAction::Drop(at, paths) => {
+                if !tab.document.source.is_char_boundary(at) {
+                    return;
+                }
+                let text = paths
+                    .iter()
+                    .map(|path| {
+                        let label = path.file_stem().and_then(|s| s.to_str()).unwrap_or("图片");
+                        image_reference(label, &self.tabs.images.existing(note, path))
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n\n");
+                self.tabs
+                    .current_mut()
+                    .editor
+                    .put_picture(ui, at..at, &text);
+            }
+            ImageAction::Replace(picture) => {
+                let request = Picker::Image {
+                    id: tab.id,
+                    revision: tab.revision,
+                    placement: ImagePlacement::Replace(picture),
+                };
+                self.pick(ui, request);
+            }
+            ImageAction::Reveal(path) => self.show_in_explorer(ui, path),
+        }
+    }
+
+    fn show_in_explorer(&mut self, ui: &mut Ui<'_>, path: PathBuf) {
+        if self.reveal.is_none() {
+            match Reveal::file(ui.waker(), path) {
+                Ok(task) => self.reveal = Some(task),
+                Err(message) => self.flow = Flow::Notice(message),
             }
         }
     }
@@ -249,7 +308,11 @@ impl Fenlune {
     fn finish_close_all(&mut self, ui: &mut Ui<'_>, target: CloseTarget) {
         match target {
             CloseTarget::Tabs => self.tabs.close_all(),
-            CloseTarget::Window => ui.close_window(),
+            CloseTarget::Window => {
+                self.finish_recovery();
+                self.window.save(ui);
+                ui.close_window();
+            }
         }
     }
 
@@ -271,13 +334,23 @@ impl Fenlune {
             }
             _ => self.tabs.current(),
         };
-        let mut picker = match request {
+        let mut picker = match &request {
             Picker::Open => FileDialog::open_file().title("打开文档"),
             Picker::Folder => FileDialog::open_folder().title("打开文件夹"),
+            Picker::Image { placement, .. } => FileDialog::open_file()
+                .title(match placement {
+                    ImagePlacement::Insert(_) => "插入图片",
+                    ImagePlacement::Replace(_) => "替换图片",
+                })
+                .filter("图片", IMAGE_TYPES),
             Picker::ExportPdf(_) => FileDialog::save_file()
                 .title("导出为 PDF")
                 .file_name(format!("{}.pdf", tab.title()))
                 .filter("PDF", &["pdf"]),
+            Picker::ExportHtml(_) => FileDialog::save_file()
+                .title("导出为 HTML")
+                .file_name(format!("{}.html", tab.title()))
+                .filter("HTML", &["html"]),
             Picker::Save(_) => {
                 let name = if tab.document.path.is_none() {
                     format!("{}.md", tab.name())
@@ -295,52 +368,121 @@ impl Fenlune {
                 .filter("Markdown", &["md", "markdown", "mdown"])
                 .filter("所有文件", &["*"]);
         }
+        // 等下一帧打开，让菜单先收起，上一帧的文字和选区也已写回。
+        #[cfg(windows)]
+        if dialog::owner(ui).is_some() {
+            self.flow = Flow::SystemDialog(request, picker);
+            ui.request_repaint();
+            return;
+        }
         ui.show_file_dialog(PICKER, picker);
         self.flow = Flow::Picking(request);
     }
 
     pub(crate) fn receive_path(&mut self, ui: &mut Ui<'_>) {
-        let Flow::Picking(_) = self.flow else { return };
-        let Some(result) = ui.file_dialog_outcome(PICKER) else {
-            return;
-        };
-        match (std::mem::take(&mut self.flow), result) {
-            (Flow::Picking(Picker::Open), FileDialogOutcome::Chosen([path])) => {
-                self.open(path.clone())
+        let (request, result) = match &self.flow {
+            #[cfg(windows)]
+            Flow::SystemDialog(request, picker) => (request, dialog::show(ui, picker)),
+            Flow::Picking(request) => {
+                let result = match ui.file_dialog_outcome(PICKER) {
+                    Some(FileDialogOutcome::Chosen([path])) => Ok(Some(path.clone())),
+                    Some(FileDialogOutcome::Cancelled) => Ok(None),
+                    Some(_) => Err(()),
+                    None => return,
+                };
+                (request, result)
             }
-            (Flow::Picking(Picker::Folder), FileDialogOutcome::Chosen([path])) => {
-                match self.sidebar.add_folder(path.clone()) {
-                    Ok(()) => self.show_files(ui),
-                    Err(err) => self.flow = Flow::Notice(format!("无法打开文件夹。\n{err}")),
+            _ => return,
+        };
+        let request = request.clone();
+        self.flow = Flow::Idle;
+        match (request, result) {
+            (Picker::Open, Ok(Some(path))) => self.open(path),
+            (
+                Picker::Image {
+                    id,
+                    revision,
+                    placement,
+                },
+                Ok(Some(path)),
+            ) => {
+                let tab = self.tabs.current();
+                if tab.id != id || tab.revision != revision {
+                    self.flow = Flow::Notice("文稿已更改，请重新选择插入位置。".into());
+                } else if !is_image_file(&path) {
+                    self.flow = Flow::Notice("请选择有效的图片文件。".into());
+                } else {
+                    let target = self
+                        .tabs
+                        .images
+                        .existing(tab.document.path.as_deref(), &path);
+                    let tab = self.tabs.current_mut();
+                    match placement {
+                        ImagePlacement::Insert(selection) => {
+                            tab.editor
+                                .insert_image(ui, &tab.document, selection, &path, &target);
+                        }
+                        ImagePlacement::Replace(picture) => {
+                            let text = picture.replace(&tab.document.source, &target);
+                            tab.editor.put_picture(ui, picture.span, &text);
+                        }
+                    }
                 }
             }
-            (Flow::Picking(Picker::Save(task)), FileDialogOutcome::Chosen([path])) => {
-                self.check_format(ui, path.clone(), task);
+            (Picker::Folder, Ok(Some(path))) => match self.sidebar.add_folder(path) {
+                Ok(()) => self.show_files(ui),
+                Err(err) => self.flow = Flow::Notice(format!("无法打开文件夹。\n{err}")),
+            },
+            (Picker::Save(task), Ok(Some(path))) => {
+                self.check_format(ui, path, task);
             }
-            (Flow::Picking(Picker::ExportPdf(id)), FileDialogOutcome::Chosen([path])) => {
-                if let Err(message) = self.export_pdf(id, path.clone()) {
+            (Picker::ExportPdf(id), Ok(Some(path))) => {
+                if let Err(message) = self.export_pdf(id, path) {
                     self.flow = Flow::Notice(format!("导出 PDF 失败。\n{message}"));
                 }
                 self.tabs.current_mut().editor.activate();
             }
-            (_, FileDialogOutcome::Cancelled) => self.tabs.current_mut().editor.activate(),
-            _ => self.flow = Flow::Notice("无法打开系统文件选择器，请重试。".into()),
+            (Picker::ExportHtml(id), Ok(Some(path))) => {
+                if let Err(message) = self.export_html(id, path) {
+                    self.flow = Flow::Notice(format!("导出 HTML 失败。\n{message}"));
+                }
+                self.tabs.current_mut().editor.activate();
+            }
+            (_, Ok(None)) => self.tabs.current_mut().editor.activate(),
+            (_, Err(())) => self.flow = Flow::Notice("无法打开系统文件选择器，请重试。".into()),
         }
     }
 
-    fn export_pdf(&self, id: u64, mut path: PathBuf) -> Result<(), String> {
-        let tab = self.tabs.get(id).ok_or("原文稿已关闭。")?;
+    fn export_path(&self, mut path: PathBuf, extension: &str) -> Result<PathBuf, String> {
         if path.extension().is_none() {
-            path.set_extension("pdf");
+            path.set_extension(extension);
             // 补后缀后的文件没有经过系统覆盖确认。
             if path.try_exists().map_err(|e| e.to_string())? {
-                return Err("同名 PDF 已存在，请选择完整文件名并确认覆盖。".into());
+                let kind = extension.to_ascii_uppercase();
+                return Err(format!("同名 {kind} 已存在，请选择完整文件名并确认覆盖。"));
             }
         }
         if self.tabs.owner(&path).is_some() {
             return Err(FileError::AlreadyOpen.to_string());
         }
-        pdf::export(&tab.document.source, &path)
+        Ok(path)
+    }
+
+    fn export_pdf(&self, id: u64, path: PathBuf) -> Result<(), String> {
+        let tab = self.tabs.get(id).ok_or("原文稿已关闭。")?;
+        let path = self.export_path(path, "pdf")?;
+        pdf::export(&tab.document.source, tab.document.image_base(), &path)
+    }
+
+    fn export_html(&self, id: u64, path: PathBuf) -> Result<(), String> {
+        let tab = self.tabs.get(id).ok_or("原文稿已关闭。")?;
+        let path = self.export_path(path, "html")?;
+        html::export(
+            &tab.document.source,
+            tab.title(),
+            tab.document.image_base(),
+            &path,
+        )
     }
 
     // 每次只处理一篇，遇到选路径、确认或错误就暂停，成功的保存不会回滚。
@@ -416,10 +558,7 @@ impl Fenlune {
                         tab.id == task.id
                             || matches!(task.after, After::CloseAll(_)) && tab.document.dirty()
                     })
-                    .map(|tab| match &tab.document.path {
-                        Some(path) => path.display().to_string(),
-                        None => tab.name().to_owned(),
-                    })
+                    .map(|tab| tab.name())
                     .collect();
                 let confirm = if names.len() > 1 {
                     "全部保存"
@@ -449,6 +588,28 @@ impl Fenlune {
                 )
             }
             Flow::Conflict(reason, _) => ("已停止覆盖", reason.clone(), "另存为…"),
+            Flow::Recover(names) => (
+                "恢复未保存的草稿？",
+                format!(
+                    "上次有 {} 篇文稿未保存。恢复后将打开独立草稿，原文件保持不变。\n\n{}",
+                    names.len(),
+                    names.join("\n")
+                ),
+                if names.len() > 1 {
+                    "全部恢复"
+                } else {
+                    "恢复"
+                },
+            ),
+            Flow::DiscardDrafts(names) => (
+                "确认丢弃草稿？",
+                format!(
+                    "将永久删除以下 {} 份恢复副本，原文件保持不变。\n\n{}",
+                    names.len(),
+                    names.join("\n")
+                ),
+                "确认丢弃",
+            ),
             Flow::Notice(message) => ("提示", message.clone(), "知道了"),
             _ => return None,
         };
@@ -456,6 +617,18 @@ impl Fenlune {
     }
 
     pub(crate) fn prompt(&mut self, ui: &mut Ui<'_>) {
+        if let Flow::Link(link) = &mut self.flow {
+            if let Some(choice) = link.prompt(ui) {
+                let editor = &mut self.tabs.current_mut().editor;
+                match choice {
+                    LinkDecision::Insert => editor.insert_link(ui, link),
+                    LinkDecision::Cancel => editor.activate(),
+                }
+                self.flow = Flow::Idle;
+                ui.request_repaint();
+            }
+            return;
+        }
         let Some((title, message, confirm)) = self.prompt_text() else {
             return;
         };
@@ -472,10 +645,15 @@ impl Fenlune {
                 });
                 ui.row().w_fill().gap(8).children(|ui| {
                     ui.spacer();
+                    let recovering = matches!(self.flow, Flow::Recover(_));
+                    let cancel = if recovering { "稍后" } else { "取消" };
                     if !matches!(self.flow, Flow::Notice(_))
-                        && ui.button("取消").outline().clicked()
+                        && ui.button(cancel).outline().clicked()
                     {
                         return Some(Choice::Cancel);
+                    }
+                    if recovering && ui.button("丢弃…").outline().clicked() {
+                        return Some(Choice::Discard);
                     }
                     if matches!(self.flow, Flow::Unsaved(_))
                         && ui.button("不保存").outline().clicked()
@@ -490,12 +668,19 @@ impl Fenlune {
             })
             .flatten();
         if ui.dialog_dismissed(PROMPT) {
+            if matches!(self.flow, Flow::Recover(_)) {
+                self.postpone_recovery();
+            }
             self.flow = Flow::Idle;
             self.tabs.current_mut().editor.activate();
         }
         let Some(choice) = choice else { return };
         ui.close_dialog(PROMPT);
         match (std::mem::take(&mut self.flow), choice) {
+            (Flow::Recover(_), Choice::Accept) => self.restore_drafts(ui),
+            (Flow::Recover(_), Choice::Cancel) => self.postpone_recovery(),
+            (Flow::Recover(names), Choice::Discard) => self.flow = Flow::DiscardDrafts(names),
+            (Flow::DiscardDrafts(_), Choice::Accept) => self.discard_drafts(),
             (Flow::Unsaved(task), Choice::Discard) => match task.after {
                 After::CloseTab => self.tabs.remove(task.id),
                 After::CloseAll(target) => self.finish_close_all(ui, target),

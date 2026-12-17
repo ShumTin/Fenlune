@@ -4,8 +4,9 @@ use cpui::{Key, Ui};
 
 use crate::reader::{Block, Reader};
 
-use super::Editor;
-use super::format::Edit;
+use super::format::{Edit, last_selected};
+use super::menu::splice;
+use super::{Editor, View};
 
 impl Edit {
     // 输入第三个反引号时一次写入两行。沿用原插入点，语言名仍写在首行。
@@ -74,7 +75,8 @@ impl<'a> Line<'a> {
     pub fn item(&self) -> Option<Range<usize>> {
         let block = self.block?;
         if let Some(b) = block.bullet.filter(|_| block.range.start == self.start) {
-            return Some(b.marker - self.start..b.content - self.start);
+            let end = b.task().map_or(b.content, |task| task.at - 1);
+            return Some(b.marker - self.start..end - self.start);
         }
         if !block.ordered_item() {
             return None;
@@ -93,6 +95,19 @@ impl<'a> Line<'a> {
         Some(start..self.text.len() - rest.len())
     }
 
+    // 任务状态属于列表前缀，续写时只沿用缩进和项目符号。
+    pub fn task(&self, item: &Range<usize>) -> Option<Range<usize>> {
+        let rest = &self.text[item.end..];
+        let [b'[', b' ' | b'x' | b'X', b']', ..] = rest.as_bytes() else {
+            return None;
+        };
+        let body = &rest[3..];
+        if !body.is_empty() && !body.starts_with([' ', '\t']) {
+            return None;
+        }
+        Some(item.end..self.text.len() - body.trim_start_matches([' ', '\t']).len())
+    }
+
     fn newline(&self, source: &str, reader: &Reader, caret: usize) -> Option<Edit> {
         let line = self.text;
         let mut text = String::from("\n");
@@ -100,11 +115,14 @@ impl<'a> Line<'a> {
             let indent = line.len() - line.trim_start_matches([' ', '\t']).len();
             text.push_str(&line[..indent.min(caret - self.start)]);
         } else if let Some(item) = self.item() {
-            if caret < self.start + item.end {
+            let task = self.task(&item);
+            let body = task.as_ref().map_or(item.end, |r| r.end);
+            if caret < self.start + body {
                 return None;
             }
-            if line[item.end..].trim().is_empty() {
-                return shift_items(source, reader, caret..caret, ListLevel::outdent)
+            if line[body..].trim().is_empty() {
+                return shift_items(source, reader, &(caret..caret), ListLevel::outdent)
+                    .filter(has_indent_change)
                     .or_else(|| Some(self.exit(item.start)));
             }
             let prefix = &line[item.clone()];
@@ -115,6 +133,9 @@ impl<'a> Line<'a> {
                 text.push_str(&prefix[i..]);
             } else {
                 text.push_str(&line[..item.end]);
+            }
+            if task.is_some() {
+                text.push_str("[ ] ");
             }
         } else {
             let margin = self.margin();
@@ -205,34 +226,50 @@ impl ListLevel<'_> {
     }
 }
 
-// 同一组列表的子项跟随所选上级等量移动，整个选区只产生一次修改。
-fn shift_items<'a>(
-    source: &'a str,
-    reader: &'a Reader,
-    selection: Range<usize>,
-    step: impl Fn(&ListLevel<'a>, &Reader) -> isize,
-) -> Option<Edit> {
+fn line_edit(source: &str, selection: &Range<usize>) -> Edit {
     let low = selection.start.min(selection.end);
-    let high = selection.start.max(selection.end);
     let first = source[..low].rfind('\n').map_or(0, |i| i + 1);
-    let mut edit = Edit {
+    Edit {
         target: first..first,
         text: String::new(),
         selection: selection.clone(),
-    };
-    let mut start = first;
+    }
+}
+
+fn has_indent_change(edit: &Edit) -> bool {
+    !edit.target.is_empty() || !edit.text.is_empty()
+}
+
+fn selected_lines(source: &str, first: usize, last: usize) -> impl Iterator<Item = (usize, &str)> {
+    source[first..]
+        .split('\n')
+        .scan(first, |start, raw| {
+            let at = *start;
+            *start += raw.len() + 1;
+            Some((at, raw))
+        })
+        .take_while(move |(start, _)| *start <= last)
+}
+
+// 混合选区沿用列表规则。同一组的子项跟随所选上级等量移动。
+fn shift_items<'a>(
+    source: &'a str,
+    reader: &'a Reader,
+    selection: &Range<usize>,
+    step: impl Fn(&ListLevel<'a>, &Reader) -> isize,
+) -> Option<Edit> {
+    let mut edit = line_edit(source, selection);
+    let mut found = false;
     let mut group: Option<ListLevel> = None;
     let mut delta = 0;
-    for raw in source[first..].split('\n') {
-        if start >= high && start != first {
-            break;
-        }
+    for (start, raw) in selected_lines(source, edit.target.start, last_selected(source, selection))
+    {
         let line = Line::new(raw, start, reader);
-        start += raw.len() + 1;
         let Some(level) = line.level(source) else {
             group = None;
             continue;
         };
+        found = true;
         let marker = line.start + level.quote.len() + level.indent;
         if group
             .as_ref()
@@ -242,10 +279,34 @@ fn shift_items<'a>(
             group = Some(level);
         }
         if delta != 0 {
-            append_indent(&mut edit, source, &selection, marker, delta);
+            append_indent(&mut edit, source, selection, marker, delta);
         }
     }
-    (!edit.target.is_empty() || !edit.text.is_empty()).then_some(edit)
+    found.then_some(edit)
+}
+
+const INDENT: usize = 2;
+
+fn outdent(raw: &str) -> isize {
+    let width = if raw.starts_with('\t') {
+        1
+    } else {
+        raw.bytes().take(INDENT).take_while(|&b| b == b' ').count()
+    };
+    -(width as isize)
+}
+
+fn shift_text(source: &str, selection: &Range<usize>, step: fn(&str) -> isize) -> Edit {
+    let mut edit = line_edit(source, selection);
+    for (start, raw) in selected_lines(source, edit.target.start, last_selected(source, selection))
+    {
+        let delta = step(raw);
+        if delta != 0 {
+            let marker = start + (-delta).max(0) as usize;
+            append_indent(&mut edit, source, selection, marker, delta);
+        }
+    }
+    edit
 }
 
 fn append_indent(
@@ -272,23 +333,55 @@ fn append_indent(
 }
 
 impl Editor {
-    pub(super) fn structure_key(&mut self, ui: &mut Ui<'_>, source: &str, key: Key) {
+    pub(super) fn indent_key(&mut self, ui: &mut Ui<'_>, source: &str) {
+        let selection = self.selection(ui);
+        let reader = self.reader.as_ref().filter(|_| self.view != View::Source);
+        let edit = if ui.input().shift {
+            reader
+                .and_then(|r| shift_items(source, r, &selection, ListLevel::outdent))
+                .unwrap_or_else(|| shift_text(source, &selection, outdent))
+        } else {
+            reader
+                .and_then(|r| shift_items(source, r, &selection, ListLevel::indent))
+                .unwrap_or_else(|| shift_text(source, &selection, |_| INDENT as isize))
+        };
+        if has_indent_change(&edit) {
+            ui.take_key(Key::Tab);
+            self.apply_edit(ui, edit);
+            self.activate();
+        }
+    }
+
+    pub(super) fn enter_key(&mut self, ui: &mut Ui<'_>, source: &str) {
         let input = ui.input();
         let Some(reader) = &self.reader else { return };
         let selected = self.selection(ui);
-        let caret = selected.end;
-        let edit = match key {
-            Key::Enter if !input.shift && selected.start == caret => {
-                let start = source[..caret].rfind('\n').map_or(0, |p| p + 1);
-                let raw = source[start..].split('\n').next().unwrap_or_default();
-                Line::new(raw, start, reader).newline(source, reader, caret)
+        let edit = {
+            // 只保护整张选中的图片。标记中或跨段的普通文字选区仍由原生输入框处理。
+            let range = selected.start.min(selected.end)..selected.start.max(selected.end);
+            let picture = !range.is_empty()
+                && reader.blocks[reader.block_at(range.start)]
+                    .pictures
+                    .iter()
+                    .any(|p| p.span == range);
+            if !picture && !range.is_empty() {
+                return;
             }
-            Key::Tab if input.shift => shift_items(source, reader, selected, ListLevel::outdent),
-            Key::Tab => shift_items(source, reader, selected, ListLevel::indent),
-            _ => None,
+            let caret = range.end;
+            if input.shift || self.view == View::Split {
+                if picture && let Some(full) = self.input {
+                    ui.select_text(&full, caret..caret);
+                }
+                return;
+            }
+            let start = source[..caret].rfind('\n').map_or(0, |p| p + 1);
+            let raw = source[start..].split('\n').next().unwrap_or_default();
+            Line::new(raw, start, reader)
+                .newline(source, reader, caret)
+                .or_else(|| picture.then(|| splice(caret..caret, "\n")))
         };
         if let Some(edit) = edit {
-            ui.take_key(key);
+            ui.take_key(Key::Enter);
             self.apply_edit(ui, edit);
             self.activate();
         }

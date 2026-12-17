@@ -6,12 +6,14 @@ use std::path::{Path, PathBuf, absolute};
 use cpui::{Key, Theme, Ui};
 
 use crate::chrome::{self, TabInfo};
+use crate::file::is_markdown;
 use crate::reader::Heading;
-use crate::style::{Icon, Palette};
+use crate::style::{Icon, Palette, tooltip};
 
 use self::recent::Recent;
 pub(crate) use self::splitter::Splitter;
 
+mod expansion;
 mod recent;
 mod splitter;
 #[cfg(test)]
@@ -41,6 +43,7 @@ impl Default for FileGroups {
 
 pub(crate) enum SideAction {
     Open(PathBuf),
+    OpenFolder,
     Create(PathBuf),
     Jump(usize),
     Error(String),
@@ -84,11 +87,14 @@ impl Entry {
 
     fn children(&self) -> io::Result<Vec<Self>> {
         let mut entries = Vec::new();
-        // 只读取用户展开的一层，不沿符号链接递归访问其他目录。
+        // 只读取当前展开的一层，不跟随符号链接。
         for entry in fs::read_dir(&self.path)? {
             let entry = entry?;
             let ty = entry.file_type()?;
             let path = entry.path();
+            if ty.is_symlink() {
+                continue;
+            }
             let kind = if ty.is_dir() {
                 EntryKind::Collapsed
             } else if ty.is_file() && is_markdown(&path) {
@@ -105,14 +111,6 @@ impl Entry {
         entries.sort_by_cached_key(Entry::sort_key);
         Ok(entries)
     }
-}
-
-fn is_markdown(path: &Path) -> bool {
-    path.extension().is_some_and(|ext| {
-        ["md", "markdown", "mdown"]
-            .iter()
-            .any(|suffix| ext.eq_ignore_ascii_case(suffix))
-    })
 }
 
 #[derive(Default)]
@@ -207,25 +205,6 @@ impl Sidebar {
             pos += 1;
         }
         self.entries.insert(pos, file);
-    }
-
-    fn collapse(&mut self, index: usize) {
-        let depth = self.entries[index].depth;
-        let start = index + 1;
-        let count = self.entries[start..]
-            .iter()
-            .take_while(|e| e.depth > depth)
-            .count();
-        self.entries.drain(start..start + count);
-        self.entries[index].kind = EntryKind::Collapsed;
-    }
-
-    fn expand(&mut self, index: usize) -> io::Result<()> {
-        let children = self.entries[index].children()?;
-        self.collapse(index);
-        self.entries[index].kind = EntryKind::Expanded;
-        self.entries.splice(index + 1..index + 1, children);
-        Ok(())
     }
 
     fn header(&mut self, ui: &mut Ui<'_>) {
@@ -353,12 +332,29 @@ impl Sidebar {
         let line = Palette::get(ui).line;
         ui.row().w_fill().h(1).bg(line);
         let folder = ui.key("folders", |ui| {
-            group_header(ui, "文件夹", &mut self.groups.folders_open);
-            if self.groups.folders_open {
+            let composing = !ui.input().preedit.is_empty();
+            let open = ui
+                .row()
+                .w_fill()
+                .h(GROUP_HEADER)
+                .gap(0)
+                .pr(8)
+                .items_center()
+                .children(|ui| {
+                    ui.column().w_fill().children(|ui| {
+                        group_header(ui, "文件夹", &mut self.groups.folders_open);
+                    });
+                    Icon::FOLDER_OPEN
+                        .small_button(ui, "打开文件夹")
+                        .disabled(composing)
+                        .clicked()
+                });
+            let tree = if self.groups.folders_open {
                 self.folders(ui, tabs, active)
             } else {
                 None
-            }
+            };
+            open.then_some(SideAction::OpenFolder).or(tree)
         });
         if self.groups.recent_open && self.groups.folders_open {
             let composing = !ui.input().preedit.is_empty();
@@ -432,7 +428,7 @@ fn group_header(ui: &mut Ui<'_>, label: &str, open: &mut bool) {
     let colors = Palette::get(ui);
     let theme = Theme {
         foreground: colors.muted,
-        muted: colors.mist,
+        muted: colors.chrome,
         muted_foreground: colors.muted.alpha(0.),
         row_height: GROUP_HEADER - 4.,
         ..ui.theme()
@@ -582,8 +578,7 @@ impl Item<'_> {
         };
         ui.with_theme(theme, |ui| {
             Icon::FILE_PLUS
-                .button(ui, "新建文件")
-                .small()
+                .small_button(ui, "新建文件")
                 .aria_label(format_args!("在{}中新建文件", self.label))
                 .absolute()
                 .right(14)
@@ -601,11 +596,11 @@ impl Item<'_> {
         } else {
             item
         };
-        let item = match self.path {
-            Some(path) => item.tooltip(path.display()),
-            None => item.tooltip(self.label),
-        };
         let response = item.response();
+        match self.path {
+            Some(path) => tooltip(ui, &response, path.display()),
+            None => tooltip(ui, &response, self.label),
+        }
         if self.dirty {
             let top = (ui.theme().row_height - 7.) / 2.;
             ui.column()

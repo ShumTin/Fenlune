@@ -3,17 +3,20 @@ use std::ops::Range;
 use cpui::{Font, Key, Place, Rect, Response, Sizing, TextSelection, Theme, Ui};
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::reader::{Block, Bullet, Reader, hit};
-use crate::style::{CODE_SCALE, code_line_height};
+use crate::reader::{Block, Bullet, Reader, TextHighlight, highlighted_text, hit};
+use crate::style::{CODE_SCALE, Palette, code_line_height, tooltip};
 
 use super::inline::{self, Projection};
+use super::menu::Request;
 use super::search::Search;
 use super::title::FileTitle;
-use super::{MAX_TEXT_WIDTH, PAGE_PADDING_X};
+use super::{Gallery, MAX_TEXT_WIDTH, PAGE_PADDING_X, pictures};
 
 mod bullet;
 mod menu;
 mod wrap;
+
+const IMAGE_PADDING: f32 = 4.;
 
 struct Field {
     input: Response,
@@ -61,6 +64,10 @@ impl ActiveParagraph {
     }
 
     pub fn reveal_caret(&self, ui: &mut Ui<'_>, list: &Response, index: usize) {
+        // 拆分段落后，新输入框第一次布局的位置仍是原点。等测量完成再判断光标是否越界。
+        if self.input.rect().h <= 0. {
+            return;
+        }
         if let Some(selection) = ui.text_selection(&self.input) {
             reveal_line(
                 ui,
@@ -87,6 +94,8 @@ pub(super) struct LivePage {
     pub list: Response,
     pub active: Option<ActiveParagraph>,
     pub selection: Option<Range<usize>>,
+    pub request: Option<Request>,
+    pub link_hovered: bool,
 }
 
 pub(super) struct Row {
@@ -100,6 +109,13 @@ enum RowBlock {
 }
 
 impl Row {
+    fn part(part: Block) -> Self {
+        Self {
+            range: part.range.clone(),
+            block: Some(RowBlock::Part(Box::new(part))),
+        }
+    }
+
     fn block<'a>(&'a self, reader: &'a Reader) -> Option<&'a Block> {
         match self.block.as_ref()? {
             RowBlock::Parsed(i) => Some(&reader.blocks[*i]),
@@ -113,11 +129,10 @@ impl Row {
         block: Option<&Block>,
         source: &str,
         line: f32,
-        selection: Option<&Range<usize>>,
+        highlights: &[TextHighlight],
     ) -> Option<Response> {
         let Some(block) = block else {
             let text = &source[self.range.clone()];
-            let color = ui.theme().selection;
             let area = ui.row().w_fill().overflow_hidden().min_h(line);
             let area = if self.block.is_some() {
                 area.mono()
@@ -125,26 +140,20 @@ impl Row {
                 area
             };
             let (_, area) = area.children_with_response(|ui| {
-                if let Some(range) = selection {
+                if let Some(first) = highlights.first() {
                     if text.is_empty() {
-                        ui.column().w(5).h(line).bg(color).children(|_| {});
+                        ui.column().w(5).h(line).bg(first.color).children(|_| {});
                         return;
                     }
-                    let start = range.start.saturating_sub(self.range.start).min(text.len());
-                    let end = range.end.saturating_sub(self.range.start).min(text.len());
-                    ui.rich_text::<()>(|line| {
-                        line.text(&text[..start]);
-                        line.text(&text[start..end]).bg(color);
-                        line.text(&text[end..]);
-                    })
-                    .w(Sizing::Percent(1.));
+                    highlighted_text(ui, source, self.range.clone(), highlights)
+                        .w(Sizing::Percent(1.));
                 } else if !text.is_empty() {
                     ui.text(text).w(Sizing::Percent(1.));
                 }
             });
             return Some(area);
         };
-        let bounds = block.show_live(ui, source, selection);
+        let bounds = block.show_live(ui, source, highlights);
         if block.is_code()
             || block.editable() && block.inline.is_empty() && !block.plain_text(source)
         {
@@ -198,11 +207,15 @@ fn collect_rows(rows: &mut Vec<Row>, source: &str, reader: &Reader) {
             if start < block.range.start {
                 push_gap_rows(rows, start, &source[start..block.range.start - 1]);
             }
-            if let Some(parts) = block.list_parts(source) {
-                rows.extend(parts.map(|part| Row {
-                    range: part.range.clone(),
-                    block: Some(RowBlock::Part(Box::new(part))),
-                }));
+            if let Some([head, tail]) = block.list_parts(source) {
+                rows.push(Row::part(head));
+                if let Some(parts) = tail.picture_parts(source) {
+                    rows.extend(parts.into_iter().map(Row::part));
+                } else {
+                    rows.push(Row::part(tail));
+                }
+            } else if let Some(parts) = block.picture_parts(source) {
+                rows.extend(parts.into_iter().map(Row::part));
             } else {
                 rows.push(Row {
                     range: block.range.clone(),
@@ -266,6 +279,7 @@ struct RowLayout<'a> {
     field: Option<Response>,
     bounds: Option<Response>,
     dot: Option<bullet::Dot>,
+    picture_edge: Option<usize>,
     preview: Option<&'a Block>,
 }
 
@@ -299,6 +313,7 @@ impl RowLayout<'_> {
 
     fn under_pointer(&self, ui: &Ui<'_>, point: (f32, f32), drag: Option<Drag>, pad: f32) -> bool {
         if self.clicked()
+            || !ui.dropped_files().is_empty() && self.area.rect().contains(point.0, point.1)
             || ui.input().pressed
                 && (self.area.pressed()
                     || self.field.or(self.bounds).is_some_and(|r| r.pressed())
@@ -325,6 +340,9 @@ impl RowLayout<'_> {
         point: (f32, f32),
         projection: &Projection<'_>,
     ) -> usize {
+        if let Some(at) = self.picture_edge {
+            return at;
+        }
         if let Some(dot) = self.dot.filter(|d| d.before(point)) {
             return dot.prefix.marker;
         }
@@ -372,14 +390,55 @@ impl RowLayout<'_> {
         if let Some(dot) = self.dot.filter(|d| start <= d.prefix.marker) {
             caret.x = dot.caret_x();
         }
-        let rect = full.rect();
-        ui.set_ime_caret(
-            full,
-            Rect::new(caret.x - rect.x, caret.y - rect.y, 1., caret.h),
-        );
-        preedit(ui, caret, self.style);
+        position_input(ui, full, caret, self.style);
         caret
     }
+}
+
+// 上下留白分别对应图前和图后，只有与图同高的区域才根据左右位置判断。
+fn image_hit(
+    ui: &Ui<'_>,
+    rect: Rect,
+    span: &Range<usize>,
+    point: Option<(f32, f32)>,
+) -> Option<usize> {
+    let (x, y) = point?;
+    let bottom = rect.y + rect.h.max(pictures::min_height(ui));
+    if !(rect.y - IMAGE_PADDING..bottom + IMAGE_PADDING).contains(&y) {
+        return None;
+    }
+    let before = y < rect.y || y < rect.bottom() && x < rect.x;
+    Some(if before { span.start } else { span.end })
+}
+
+fn image_caret(ui: &mut Ui<'_>, rect: Rect, span: &Range<usize>, at: usize) -> Option<Rect> {
+    let line = line_metrics(ui).0;
+    let (left, top) = if at == span.start {
+        (-3., 0.)
+    } else if at == span.end {
+        (rect.w + 2., (rect.h - line).max(0.))
+    } else {
+        return None;
+    };
+    if ui.input().preedit.is_empty() {
+        let color = ui.theme().accent;
+        ui.column()
+            .absolute()
+            .left(left)
+            .top(top + IMAGE_PADDING)
+            .size(1.5, line)
+            .bg(color);
+    }
+    Some(Rect::new(rect.x + left, rect.y + top, 1., line))
+}
+
+fn position_input(ui: &mut Ui<'_>, full: &Response, caret: Rect, style: Theme) {
+    let rect = full.rect();
+    ui.set_ime_caret(
+        full,
+        Rect::new(caret.x - rect.x, caret.y - rect.y, 1., caret.h),
+    );
+    preedit(ui, caret, style);
 }
 
 // 替换起点由实际排版决定，中文提交仍由原生控件处理。
@@ -446,10 +505,14 @@ impl<'a> Paragraph<'a> {
         previous: Option<ActiveParagraph>,
         drag: &mut Option<Drag>,
         title: &mut FileTitle,
+        gallery: &mut Gallery<'_>,
     ) -> LivePage {
         let mut active = None;
         let mut target = None;
         let mut ime_line = None;
+        let mut toggle = None;
+        let mut link_hovered = false;
+        let mut follow = None;
         let mut menu = menu::EditMenu::load(ui);
         if ui.input().pressed || ui.input().cancel || !ui.input().preedit.is_empty() {
             *drag = None;
@@ -469,12 +532,17 @@ impl<'a> Paragraph<'a> {
             && block
                 .and_then(|b| b.bullet)
                 .is_some_and(|b| b.marker == selected.start);
+        // 整张图片沿用全文选区，复制和删除作用于完整引用，段落只在编辑标记时展开。
+        let selected_picture = block.is_some_and(|b| b.pictures.iter().any(|p| p.span == selected));
+        // 整图选区已有外框。按下鼠标准备拖选时也要保持图片折叠，避免松开前多出一行说明。
         let across = before_marker
-            || !selected.is_empty()
+            || !selected_picture
+                && !selected.is_empty()
                 && (selected.start < range.start
                     || selected.end > range.end
                     || drag.is_some_and(|d| !d.native && d.row == self.index));
-        if !across && selected.start < range.start {
+        let document_selection = across || selected_picture;
+        if !document_selection && selected.start < range.start {
             ui.select_text(full, range.start..range.start);
         }
         let shown = if previous.is_some_and(|p| p.input.focused())
@@ -485,7 +553,11 @@ impl<'a> Paragraph<'a> {
             revealed.0..revealed.1
         };
         let projection = Projection::new(self.source, range, block, shown);
-        let theme = ui.theme();
+        let colors = Palette::get(ui);
+        let mut theme = ui.theme();
+        if self.search.current().as_ref() == Some(&selected) {
+            theme.selection = colors.find_current;
+        }
         let base = theme.font_size / theme.text_scale;
         // 与 CPUI 无边框多行输入框使用相同的首行高度和行距。
         let (line, advance) = line_metrics(ui);
@@ -519,27 +591,44 @@ impl<'a> Paragraph<'a> {
                     if preview.is_none() && block.is_some_and(Block::is_code) {
                         body = body.px(code_pad).bg_muted().rounded(6);
                     }
-                    if index == self.index && !across {
+                    if index == self.index && !document_selection {
                         let input =
                             body.children(|ui| self.edit(ui, block, full, last, &projection));
                         (Some(input), None)
                     } else {
+                        let highlights = match highlight {
+                            Some(range) => vec![TextHighlight {
+                                range: range.clone(),
+                                color: style.selection,
+                            }],
+                            None => self.search.highlights(row.range.clone(), colors).collect(),
+                        };
                         let bounds = body
                             .pb(if preview.is_some_and(Block::is_code) {
                                 0.
                             } else {
                                 advance - line
                             })
-                            .children(|ui| row.preview(ui, preview, self.source, line, highlight));
+                            .children(|ui| {
+                                row.preview(ui, preview, self.source, line, &highlights)
+                            });
                         (None, bounds)
                     }
                 };
                 let mut dot = None;
-                let show = |ui: &mut Ui<'_>| {
-                    // 圆点和缩进只创建一次，文本测量、预览与输入框共享剩余宽度。
+                let mut show = |ui: &mut Ui<'_>| {
+                    // 列表标记和缩进只创建一次，文本测量、预览与输入框共享剩余宽度。
                     if let (Some(b), Some(prefix)) = (block, bullet) {
-                        let marker = |ui: &mut Ui<'_>, _: &str| {
-                            dot = Some(bullet::Dot::show(ui, prefix, &selected, full));
+                        let marker = |ui: &mut Ui<'_>, label: &str| {
+                            // 增减行时同一行号可能换了任务，不能沿用上一项的勾选动画。
+                            dot = Some(ui.key(("marker", self.rows.len()), |ui| {
+                                let hit = self
+                                    .search
+                                    .highlights(prefix.marker..prefix.content, colors)
+                                    .next()
+                                    .map(|hit| hit.color);
+                                bullet::Dot::show(ui, prefix, label, &selected, full, hit)
+                            }));
                         };
                         ui.stack()
                             .w_fill()
@@ -550,6 +639,8 @@ impl<'a> Paragraph<'a> {
                     }
                 };
                 // 外层接住行距和页边距的点击，输入框内的点击和拖选仍由原生控件处理。
+                let mut picture_edge = None;
+                let mut picture_caret = None;
                 let ((field, bounds), area) = ui
                     .column()
                     .w_fill()
@@ -561,7 +652,48 @@ impl<'a> Paragraph<'a> {
                             title.show(ui);
                             ui.column().h(pad);
                         }
-                        ui.with_theme(style, show)
+                        let Some(block) = block.filter(|block| !block.pictures.is_empty()) else {
+                            return ui.with_theme(style, show);
+                        };
+                        // 标记内有光标时显示原生编辑框。只有图片的段落收起时不再占一行说明文字。
+                        let editing = |picture: &crate::reader::Picture| {
+                            index == self.index
+                                && !document_selection
+                                && selected.start < picture.span.end
+                                && selected.end > picture.span.start
+                        };
+                        let collapsed = block.images_only(self.source)
+                            && !block.pictures.iter().any(editing)
+                            && highlight.is_none();
+                        let result = if collapsed {
+                            // 首行还包含文稿标题下的留白，不能用隐藏的图片说明测算光标。
+                            picture_edge = block.pictures.first().map(|p| p.span.start);
+                            (None, None)
+                        } else {
+                            ui.with_theme(style, &mut show)
+                        };
+                        for picture in &block.pictures {
+                            ui.column()
+                                .w_fill()
+                                .max_w(MAX_TEXT_WIDTH)
+                                .py(IMAGE_PADDING)
+                                .children(|ui| {
+                                    let rect = gallery.show(ui, picture);
+                                    if let Some(at) = image_hit(ui, rect, &picture.span, pointer) {
+                                        picture_edge = Some(at);
+                                    }
+                                    if collapsed
+                                        && index == self.index
+                                        && full.focused()
+                                        && selected.is_empty()
+                                        && picture_caret.is_none()
+                                    {
+                                        picture_caret =
+                                            image_caret(ui, rect, &picture.span, selected.start);
+                                    }
+                                });
+                        }
+                        result
                     });
                 let field = field.map(|Field { input, caret }| {
                     active = Some(ActiveParagraph {
@@ -577,6 +709,11 @@ impl<'a> Paragraph<'a> {
                     });
                     input
                 });
+                if let Some(edit) = dot.and_then(|d| d.toggle(self.selection))
+                    && ui.input().preedit.is_empty()
+                {
+                    toggle = Some(Request::Replace(edit));
+                }
                 let layout = RowLayout {
                     index,
                     style,
@@ -584,8 +721,38 @@ impl<'a> Paragraph<'a> {
                     field,
                     bounds,
                     dot,
+                    picture_edge,
                     preview,
                 };
+                if let Some(point) = pointer
+                    && let Some(surface) = field.or(bounds).filter(|r| r.hovered() || r.clicked())
+                    && let Some(block) = block.filter(|b| b.has_links())
+                    && !gallery.captured
+                    && ui.input().preedit.is_empty()
+                    && let Some(at) = ui.with_theme(style, |ui| {
+                        let advance = layout.advance(ui);
+                        if field.is_some() {
+                            projection.character_at(ui, surface.rect(), point, advance)
+                        } else {
+                            hit::character_at(
+                                ui,
+                                self.source,
+                                row.range.clone(),
+                                layout.content(row),
+                                surface.rect(),
+                                point,
+                                advance,
+                            )
+                        }
+                    })
+                    && let Some(address) = block.link_at(at)
+                {
+                    tooltip(ui, &surface, format_args!("Ctrl + 单击打开链接\n{address}"));
+                    link_hovered = ui.input().command;
+                    if link_hovered && (surface.clicked() || layout.clicked()) {
+                        follow = Some(Request::OpenLink(address.to_owned()));
+                    }
+                }
                 for surface in field
                     .or(bounds)
                     .into_iter()
@@ -596,7 +763,10 @@ impl<'a> Paragraph<'a> {
                         Some(layout.offset_at(ui, self.source, row, ui.pointer()?, &projection))
                     });
                 }
-                if across
+                if let Some(caret) = picture_caret {
+                    position_input(ui, full, caret, style);
+                    ime_line = Some((index, area.rect().y, caret));
+                } else if document_selection
                     && full.focused()
                     && (row.range.start..=row.range.end).contains(&selected.start)
                 {
@@ -617,13 +787,48 @@ impl<'a> Paragraph<'a> {
             }
         }
         menu.track(list, || Some(self.source.len()));
-        let selection = menu
-            .show(ui, full, self, &projection)
-            .or_else(|| self.pointer_selection(ui, &list, drag, target, &projection));
+        if gallery.captured {
+            *drag = None;
+            return LivePage {
+                list,
+                active,
+                selection: None,
+                request: gallery.request.take(),
+                link_hovered: false,
+            };
+        }
+        let dropped = if !ui.dropped_files().is_empty() && list.hovered() {
+            let at = target.as_ref().zip(ui.pointer()).map_or(
+                self.selection.caret,
+                |(layout, point)| {
+                    layout.offset_at(
+                        ui,
+                        self.source,
+                        &self.rows[layout.index],
+                        point,
+                        &projection,
+                    )
+                },
+            );
+            pictures::dropped(ui, at).map(Request::Image)
+        } else {
+            None
+        };
+        let request = dropped
+            .or(toggle)
+            .or(follow)
+            .or_else(|| menu.show(ui, self, &projection));
+        let selection = if request.is_none() {
+            self.pointer_selection(ui, &list, drag, target, &projection)
+        } else {
+            None
+        };
         LivePage {
             list,
             active,
             selection,
+            request,
+            link_hovered,
         }
     }
 
@@ -702,7 +907,7 @@ impl<'a> Paragraph<'a> {
                 .w_fill()
                 .pb(if block.is_code() { 0. } else { advance - line })
                 .opacity(0.)
-                .children(|ui| block.measure_live(ui));
+                .children(|ui| block.measure_live(ui, self.source));
         }
         let margin = block.map_or(0., Block::source_top);
         let code_pad = ui.theme().font_size / CODE_SCALE;
@@ -802,7 +1007,23 @@ impl<'a> Paragraph<'a> {
             .block(self.reader)
             .filter(|_| ui.input().preedit.is_empty())
             .and_then(|block| block.highlighted_source(self.source));
-        let mixed = (!projection.code.is_empty()).then(|| projection.layout(ui, expected));
+        let row = &self.rows[self.index];
+        let mut highlights: Vec<_> = self
+            .search
+            .highlights(row.range.clone(), Palette::get(ui))
+            .filter_map(|hit| projection.highlight(hit))
+            .collect();
+        if !projection.code.is_empty()
+            && expected.start != expected.end
+            && self.search.current() != Some(self.selection.range())
+        {
+            highlights.clear();
+            highlights.push(TextHighlight {
+                range: expected.start.min(expected.end)..expected.start.max(expected.end),
+                color: ui.theme().selection,
+            });
+        }
+        let mixed = (!projection.code.is_empty()).then(|| projection.layout(ui, &highlights));
         let height = match &mixed {
             Some(layout) => Some(layout.height() + advance - line),
             None => previous
@@ -818,10 +1039,9 @@ impl<'a> Paragraph<'a> {
         }
         // 插入和移除反引号时保留同一个原生输入框，避免焦点与选区被重置。
         let opacity = if mixed.is_some() { 0. } else { 1. };
-        let input =
-            ui.column().w_fill().opacity(opacity).children(|ui| {
-                ui.with_theme(theme, |ui| self.textarea(ui, height, value, projection))
-            });
+        let input = ui.column().w_fill().opacity(opacity).children(|ui| {
+            ui.with_theme(theme, |ui| self.textarea(ui, height, value, &highlights))
+        });
         let mut caret = edge;
         if let Some(layout) = mixed {
             layout.overlay(ui);
@@ -846,7 +1066,7 @@ impl<'a> Paragraph<'a> {
         } else if let Some(code) = source {
             code.overlay(ui, advance);
         } else if styled {
-            projection.show_styles(ui);
+            projection.show_styles(ui, &highlights);
         }
         let caret = caret.map(|rect| {
             wrap::draw_caret(ui, &input, rect);
@@ -891,10 +1111,9 @@ impl<'a> Paragraph<'a> {
         ui: &mut Ui<'_>,
         height: Option<f32>,
         value: &mut String,
-        projection: &Projection<'_>,
+        highlights: &[TextHighlight],
     ) -> Response {
         // 末行也占完整行距，段落随内容展开，整篇只由列表滚动。
-        let highlight = ui.theme().selection;
         let mut field = ui
             .textarea(value)
             .aria_label("当前段落")
@@ -906,23 +1125,14 @@ impl<'a> Paragraph<'a> {
         {
             field = field.mono();
         }
-        if let Some(range) = self.search.current()
-            && range == self.selection.range()
-        {
-            let selection = projection.selection(self.selection);
-            field = field.highlight(selection, highlight);
+        for hit in highlights {
+            field = field.highlight(hit.range.clone(), hit.color);
         }
         let field = match height {
             Some(height) => field.h(height),
             None => field.max_rows(u32::MAX),
         };
-        field
-            .placeholder(if self.source.is_empty() {
-                "开始写作…"
-            } else {
-                ""
-            })
-            .response()
+        field.response()
     }
 }
 

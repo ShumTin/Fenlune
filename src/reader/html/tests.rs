@@ -1,0 +1,107 @@
+use std::fs;
+
+use base64::Engine;
+use cpui::{Bitmap, ClipboardImage};
+use tempfile::tempdir;
+
+use super::{STANDARD, export, render};
+
+#[test]
+fn exported_page_keeps_structure_marks_and_only_safe_links() {
+    let page = render(
+        "# 月光 笔记\n\n[跳转](#月光-笔记) [站点](https://example.test/?a=1&b=2)\n\n\
+         ==前**粗体**后== `==原样==` ~~旧文~~\n下一行\n\n\
+         - [x] 完成\n- [ ] 进行中\n\n> 引用\n\n\
+         | 甲 | 乙 |\n|---|---|\n|1|2|\n\n```rs\nx < y\n```\n\n\
+         ## 月光 笔记\n\n<script>alert(1)</script>\n\n\
+         [坏地址](javascript:alert%281%29) [数据](data:text/html,test) <b>字</b>",
+        "草稿 & <文档>",
+        None,
+    );
+    for part in [
+        "<!doctype html>",
+        "<title>草稿 &amp; &lt;文档&gt;</title>",
+        "<h1 id=\"月光-笔记\">",
+        "<h2 id=\"月光-笔记-1\">",
+        "href=\"#%E6%9C%88",
+        "https://example.test/?a=1&amp;b=2",
+        "<mark>前<strong>粗体</strong>后</mark>",
+        "<code>==原样==</code>",
+        "<del>旧文</del><br />",
+        "type=\"checkbox\" checked",
+        "<blockquote>",
+        "<table>",
+        "<code class=\"language-rs\">x &lt; y",
+        "&lt;script&gt;",
+        "&lt;b&gt;字",
+        "坏地址",
+        "数据",
+        "</body>\n</html>",
+    ] {
+        assert!(
+            page.contains(part),
+            "缺少 {part}，{}",
+            page.split("<main>").last().unwrap()
+        );
+    }
+    for forbidden in [
+        "<script>",
+        "javascript:",
+        "data:text/html",
+        "<b>字",
+        "<img src=\"http",
+    ] {
+        assert!(!page.contains(forbidden));
+    }
+}
+
+#[test]
+fn exported_paragraph_indents_survive_html_space_collapsing() {
+    let page = render("  **首行**\n  第二行\n\n  - 列表", "测试", None);
+    let body = page.split_once("<main>").unwrap().1;
+    assert!(
+        body.contains("<p>\u{a0}\u{a0}<strong>首行</strong><br />\n\u{a0}\u{a0}第二行</p>"),
+        "{body}"
+    );
+    assert!(body.contains("<li>列表</li>"));
+}
+
+#[test]
+fn embedded_picture_can_be_decoded_without_the_original_folder() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("月 光.png");
+    let bitmap = Bitmap::from_rgba(2, 1, vec![32, 10, 30, 255, 100, 25, 10, 255]).unwrap();
+    fs::write(path, ClipboardImage::from_bitmap(&bitmap).unwrap().png()).unwrap();
+    let page = render(
+        "![风景 & 图|320](月%20光.png \"图示\")\n\n![缺图](无.png)\n\n![网络|200](https://example.test/1000?a=1&b=2)",
+        "图集",
+        Some(&dir.path().join("稿.md")),
+    );
+    assert_eq!(page.matches("<img ").count(), 2);
+    assert!(page.contains("alt=\"风景 &amp; 图\" title=\"图示\" width=\"320\""));
+    assert!(page.contains("缺图（无.png）"));
+    assert!(page.contains(
+        "alt=\"网络\" width=\"200\" loading=\"lazy\" src=\"https://example.test/1000?a=1&amp;b=2\""
+    ));
+    let encoded = page
+        .split_once("data:image/png;base64,")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap();
+    let decoded = Bitmap::from_png(&STANDARD.decode(encoded).unwrap()).unwrap();
+    assert_eq!(decoded.rgba(), bitmap.rgba());
+}
+
+#[test]
+fn export_validates_extension_before_writing() {
+    let dir = tempdir().unwrap();
+    let note = dir.path().join("保留.md");
+    fs::write(&note, "原稿").unwrap();
+    assert!(export("新稿", "标题", None, &note).is_err());
+    assert_eq!(fs::read_to_string(&note).unwrap(), "原稿");
+    let target = dir.path().join("稿.HTML");
+    export("正文", "标题", None, &target).unwrap();
+    assert!(fs::read_to_string(target).unwrap().contains("<p>正文</p>"));
+}

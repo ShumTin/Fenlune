@@ -103,6 +103,21 @@ fn paste_survives_a_following_undo_and_is_removed_in_one_step() {
 }
 
 #[test]
+fn plain_paste_shortcut_keeps_literal_text_and_its_own_undo_step() {
+    let literal = "```\n\t原文 **保留**\n```\n";
+    for mut h in editors() {
+        h.type_text("旧文");
+        h.key(Key::SelectAll);
+        h.ctx.input.text.push_str(literal);
+        h.shortcut(Shortcut::command('v').shift());
+        assert_eq!(h.app.tabs.current().document.source, literal);
+        h.type_text("续");
+        undo_to(&mut h, literal);
+        undo_to(&mut h, "旧文");
+    }
+}
+
+#[test]
 fn formatting_and_switching_tabs_end_the_typing_group() {
     for mut h in editors() {
         let view = h.app.tabs.current().editor.view;

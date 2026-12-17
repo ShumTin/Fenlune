@@ -1,21 +1,31 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use cpui::{App, Appearance, Key, Shortcut, Ui, Window};
+use cpui::{App, AppControl, Appearance, Key, Shortcut, Ui, Waker, Window};
 
 use crate::chrome::{self, TitleAction};
-use crate::editor::View;
+use crate::document::images::Settings;
 use crate::editor::title::{FileTitle, TitleState};
+use crate::editor::{EditCommand, Gallery, ImageCache, View};
 use crate::sidebar::{FOOTER, SideAction, Sidebar, Splitter};
 use crate::style::{Icon, Palette};
 use crate::tabs::{Tab, Tabs};
 use crate::workflow::{self, CloseTarget, Flow};
 
+use self::recovery::Recovery;
+use self::window::WindowState;
+
+mod recovery;
 mod welcome;
+mod window;
 
 const NARROW: f32 = 700.0;
+pub(crate) const INITIAL_SIZE: (f32, f32) = (1100., 780.);
 pub(crate) const MIN_WINDOW_WIDTH: f32 = 440.;
+pub(crate) const MIN_WINDOW_HEIGHT: f32 = 300.;
 
 enum DocumentAction {
+    Edit(EditCommand),
+    OpenLink(String),
     View(View),
     Quit,
     Cycle(isize),
@@ -37,8 +47,13 @@ fn editing(ui: &Ui<'_>) -> bool {
 pub(crate) struct Fenlune {
     pub(crate) tabs: Tabs,
     pub(crate) flow: Flow,
+    pub(crate) reveal: Option<workflow::Reveal>,
     pub(crate) sidebar: Sidebar,
+    recovery: Option<Recovery>,
+    images: ImageCache,
     sidebar_width: Splitter,
+    pub(crate) window: WindowState,
+    close_waker: Option<Waker>,
     collapsed: bool,
     floating: bool,
     composing: bool,
@@ -52,8 +67,13 @@ impl Default for Fenlune {
         Self {
             tabs: Tabs::default(),
             flow: Flow::Idle,
+            reveal: None,
             sidebar: Sidebar::default(),
+            recovery: None,
+            images: ImageCache::default(),
             sidebar_width: Splitter::new(210.),
+            window: WindowState::default(),
+            close_waker: None,
             collapsed: false,
             floating: false,
             composing: false,
@@ -71,6 +91,12 @@ impl Fenlune {
             app.open(path);
         }
         app
+    }
+
+    pub(crate) fn restore_local(&mut self, dir: &Path) {
+        self.tabs.images = Settings::load(dir);
+        self.sidebar.restore_recent(dir.join("recent.txt"));
+        self.window.restore(dir.join("window.txt"));
     }
 
     pub(crate) fn show_files(&mut self, ui: &Ui<'_>) {
@@ -105,10 +131,11 @@ impl Fenlune {
         }
     }
 
-    fn sidebar_action(&mut self, action: SideAction) {
+    fn sidebar_action(&mut self, ui: &mut Ui<'_>, action: SideAction) {
         self.floating = false;
         match action {
             SideAction::Open(path) => self.open(path),
+            SideAction::OpenFolder => self.command(ui, workflow::Command::Folder),
             SideAction::Create(folder) => match self.tabs.create_in(&folder) {
                 Ok(path) => {
                     if let Err(err) = self.sidebar.created(&path) {
@@ -155,14 +182,13 @@ impl Fenlune {
     }
 
     fn settings(&mut self, ui: &mut Ui<'_>) {
-        let trigger = Icon::SETTINGS_2.button(ui, "写作设置").small().response();
+        let trigger = Icon::SETTINGS_2.small_button(ui, "写作设置").response();
         ui.popover(&trigger).w(210).children(|ui| {
             ui.row().w_fill().items_center().gap(8).children(|ui| {
                 ui.text("正文字号");
                 ui.spacer();
                 if Icon::MINUS
-                    .button(ui, "减小字号")
-                    .small()
+                    .small_button(ui, "减小字号")
                     .disabled(self.font_size <= 12)
                     .clicked()
                 {
@@ -170,8 +196,7 @@ impl Fenlune {
                 }
                 ui.text(self.font_size);
                 if Icon::PLUS
-                    .button(ui, "增大字号")
-                    .small()
+                    .small_button(ui, "增大字号")
                     .disabled(self.font_size >= 24)
                     .clicked()
                 {
@@ -203,7 +228,11 @@ impl Fenlune {
                 if tab.document.dirty() {
                     ui.row().gap(6).items_center().children(|ui| {
                         ui.column().w(7).h(7).rounded_full().bg(colors.dirty);
-                        ui.text("未保存");
+                        if self.recovery.as_ref().is_some_and(|r| r.failed(tab.id)) {
+                            ui.text("草稿备份失败，请手动保存");
+                        } else {
+                            ui.text("未保存");
+                        }
                     });
                 } else if tab.document.path.is_none() {
                     ui.text("新文稿");
@@ -260,11 +289,15 @@ impl Fenlune {
                     for tab in self.tabs.pages.iter_mut().filter(|tab| !tab.is_start()) {
                         ui.key(tab.id, |ui| {
                             if tab.id == active {
+                                let (source, base) = tab.document.editor_parts();
+                                let mut gallery =
+                                    Gallery::new(&mut self.images, base, tab.editor.view);
                                 if tab.editor.show(
                                     ui,
-                                    &mut tab.document.source,
+                                    source,
                                     previous,
                                     &mut self.title,
+                                    &mut gallery,
                                 ) {
                                     tab.edited();
                                 }
@@ -282,7 +315,14 @@ impl Fenlune {
     }
 
     fn keyboard(&mut self, ui: &mut Ui<'_>) -> Option<DocumentAction> {
-        if ui.shortcut_pressed(Shortcut::command('t')) {
+        if self.title.state == TitleState::Idle
+            && let Some(command) = self.tabs.current().editor.shortcut(ui)
+        {
+            return Some(DocumentAction::Edit(command));
+        }
+        if ui.shortcut_pressed(Shortcut::command('t').shift())
+            || ui.shortcut_pressed(Shortcut::command('t'))
+        {
             return Some(DocumentAction::Title(TitleAction::NewTab));
         } else if ui.shortcut_pressed(Shortcut::command(Key::Tab)) {
             ui.take_key(Key::Tab);
@@ -305,6 +345,11 @@ impl Fenlune {
             return;
         }
         if self.pending.is_none()
+            && let Some(command) = self.tabs.current().editor.take_code_shortcut(ui)
+        {
+            self.pending = Some(DocumentAction::Edit(command));
+        }
+        if self.pending.is_none()
             && !self.tabs.current().is_start()
             && ui.shortcut_pressed(Shortcut::command('e'))
         {
@@ -322,11 +367,16 @@ impl Fenlune {
 
     fn dispatch(&mut self, ui: &mut Ui<'_>, action: DocumentAction) {
         match action {
+            DocumentAction::Edit(command) => {
+                let tab = self.tabs.current_mut();
+                tab.editor.execute(ui, &tab.document.source, command);
+            }
             // 视图需在布局前切换，其他操作等编辑器写回后再执行。
             DocumentAction::View(_) => {}
             DocumentAction::Quit => self.request_close_all(ui, CloseTarget::Window),
             DocumentAction::Title(title) => self.navigation(ui, title),
-            DocumentAction::Sidebar(side) => self.sidebar_action(side),
+            DocumentAction::Sidebar(side) => self.sidebar_action(ui, side),
+            DocumentAction::OpenLink(address) => self.open_link(ui, address),
             DocumentAction::Cycle(step) => self.tabs.cycle(step),
         }
     }
@@ -415,12 +465,17 @@ impl Fenlune {
                 .disabled(blocked)
                 .children(|ui| self.sidebar_width.horizontal(ui, limits));
         }
-        if !blocked {
+        let image = self.tabs.current_mut().editor.image_action.take();
+        let link = self.tabs.current_mut().editor.open_link.take();
+        if !blocked && let Some(action) = image {
+            self.handle_image(ui, action);
+        } else if !blocked {
             let action = self
                 .pending
                 .take()
                 .or_else(|| title.map(DocumentAction::Title))
                 .or_else(|| side.map(DocumentAction::Sidebar))
+                .or_else(|| link.map(DocumentAction::OpenLink))
                 .or_else(|| self.keyboard(ui));
             // 先处理旧标签的名称，再切页或用新名称打开保存对话框。
             if self.title.state != TitleState::Editing || action.is_some() {
@@ -448,7 +503,7 @@ impl Fenlune {
         } else {
             ("切换到深色", Icon::MOON, Appearance::Dark)
         };
-        if icon.button(ui, label).small().clicked() {
+        if icon.small_button(ui, label).clicked() {
             ui.set_appearance(appearance);
             self.tabs.current_mut().editor.activate();
             ui.request_repaint();
@@ -457,22 +512,82 @@ impl Fenlune {
 }
 
 impl App for Fenlune {
+    fn update(&mut self, app: &mut AppControl<'_>) {
+        if app.windows().is_empty() {
+            app.quit();
+            return;
+        }
+        self.close_waker.get_or_insert_with(|| app.waker());
+        // 最小化时 CPUI 暂停绘制。从任务栏关闭时恢复窗口，让编辑器处理输入和保存提示。
+        if matches!(self.pending, Some(DocumentAction::Quit))
+            && app.is_window_minimized(Window::MAIN)
+        {
+            app.focus_window(Window::MAIN);
+        }
+        if let Some(recovery) = &mut self.recovery {
+            recovery.poll(&self.tabs);
+        }
+    }
+
     fn ui(&mut self, ui: &mut Ui<'_>) {
+        self.window.observe(ui);
+        if self.tabs.pages.iter().all(Tab::is_start) {
+            self.images = ImageCache::default();
+        } else {
+            self.images.poll();
+        }
+        if let Some(recovery) = &mut self.recovery {
+            recovery.poll(&self.tabs);
+            // 系统对话框会进入自己的消息循环，先把待写入的恢复副本交给后台线程。
+            #[cfg(windows)]
+            if matches!(self.flow, Flow::SystemDialog(..)) {
+                recovery.checkpoint(&self.tabs);
+            }
+        }
         self.receive_path(ui);
+        self.check_recovery();
         self.composing = !ui.input().preedit.is_empty();
-        if self.composing {
-            // CPUI 会在帧末用 Tab 移走焦点，组词时须保留候选框及输入目标。
+        let viewing = matches!(self.flow, Flow::Preview(_));
+        if self.composing || viewing {
+            // CPUI 会在帧末处理 Tab，避免组词或查看原图时把焦点移到别的输入框。
             ui.take_key(Key::Tab);
         }
+        // 原图可以铺满窗口。先截住退出键，避免同时收起下面的查找栏或图片标记。
+        let escape = viewing && ui.take_key(Key::Escape);
         ui.column().fill().children(|ui| self.workspace(ui));
+        if let Flow::Preview(preview) = &mut self.flow
+            && (escape || ui.key("image-preview", |ui| preview.show(ui)))
+        {
+            self.flow = Flow::Idle;
+            self.tabs.current_mut().editor.activate();
+            ui.request_repaint();
+        }
+        if let Some(link) = self.tabs.current_mut().editor.link.take() {
+            self.flow = Flow::Link(link);
+        }
+        // 等当前弹窗和输入法组词结束，避免后台错误覆盖用户正在处理的操作。
+        if !self.blocked()
+            && let Some(result) = self.reveal.as_ref().and_then(|task| task.poll(ui))
+        {
+            self.reveal = None;
+            if let Err(message) = result {
+                self.flow = Flow::Notice(message);
+            }
+        }
         self.prompt(ui);
         self.save_pending(ui);
+        if let Some(recovery) = &mut self.recovery {
+            recovery.update(ui, &self.tabs);
+        }
     }
 
     fn close_requested(&mut self, _: Window) -> bool {
         // Windows 可能先发关闭请求再重绘。留到编辑器消费完本轮输入后判断是否需要保存。
         if !self.blocked() && self.pending.is_none() {
             self.pending = Some(DocumentAction::Quit);
+            if let Some(waker) = &self.close_waker {
+                waker.wake();
+            }
         }
         false
     }

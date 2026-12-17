@@ -1,13 +1,28 @@
 use crate::file::{self, FileError, Format, Snapshot};
 use std::path::{Path, PathBuf, absolute};
 
-#[derive(Default)]
+pub(crate) mod images;
+
 pub(crate) struct Document {
     pub source: String,
     pub path: Option<PathBuf>,
-    saved: String,
+    origin: Option<PathBuf>,
+    saved: Option<String>,
     format: Format,
     disk: Option<Snapshot>,
+}
+
+impl Default for Document {
+    fn default() -> Self {
+        Self {
+            source: String::new(),
+            path: None,
+            origin: None,
+            saved: Some(String::new()),
+            format: Format::default(),
+            disk: None,
+        }
+    }
 }
 
 impl Document {
@@ -16,16 +31,45 @@ impl Document {
         let disk = Snapshot::read(&path)?;
         let (source, format) = disk.decode()?;
         Ok(Self {
-            saved: source.clone(),
+            saved: Some(source.clone()),
             source,
             path: Some(path),
+            origin: None,
             format,
             disk: Some(disk),
         })
     }
 
+    // 恢复稿没有可覆盖的磁盘基线。即便正文被清空，也要等用户保存或明确放弃。
+    pub fn recovered(source: String, format: Format, origin: Option<PathBuf>) -> Self {
+        Self {
+            source,
+            path: None,
+            origin,
+            saved: None,
+            format,
+            disk: None,
+        }
+    }
+
+    // 恢复稿仅用原位置解析相对图片地址，保存仍须选择新文件。
+    pub(crate) fn image_base(&self) -> Option<&Path> {
+        self.path.as_deref().or(self.origin.as_deref())
+    }
+
+    pub(crate) fn editor_parts(&mut self) -> (&mut String, Option<&Path>) {
+        (
+            &mut self.source,
+            self.path.as_deref().or(self.origin.as_deref()),
+        )
+    }
+
+    pub fn format(&self) -> Format {
+        self.format
+    }
+
     pub fn dirty(&self) -> bool {
-        self.source != self.saved
+        self.saved.as_ref() != Some(&self.source)
     }
 
     pub fn target(&self) -> Option<&Path> {
@@ -79,7 +123,8 @@ impl Document {
         let disk = file::write(target, bytes, current)?;
         self.disk = Some(disk);
         self.path = Some(path);
-        self.saved.clone_from(&self.source);
+        self.origin = None;
+        self.saved.get_or_insert_default().clone_from(&self.source);
         if self.mixed() {
             self.format.ending = file::Ending::Lf;
         }

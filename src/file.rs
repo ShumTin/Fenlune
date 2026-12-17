@@ -3,10 +3,18 @@ use std::fs;
 use std::io::{self, Write};
 #[cfg(windows)]
 use std::os::windows::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
+use std::path::{Path, PathBuf, absolute};
 use tempfile::NamedTempFile;
 #[cfg(windows)]
 use windows_sys::Win32::Storage::FileSystem::MoveFileW;
+
+pub(crate) fn is_markdown(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| {
+        ["md", "markdown", "mdown"]
+            .iter()
+            .any(|suffix| ext.eq_ignore_ascii_case(suffix))
+    })
+}
 
 #[derive(Debug)]
 pub(crate) enum FileError {
@@ -45,7 +53,7 @@ impl fmt::Display for FileError {
     }
 }
 
-#[derive(Default, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub(crate) enum Ending {
     #[default]
     Lf,
@@ -53,7 +61,7 @@ pub(crate) enum Ending {
     Mixed,
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub(crate) struct Format {
     pub bom: bool,
     pub ending: Ending,
@@ -168,6 +176,39 @@ fn verify(target: &Path, original: &Snapshot) -> Result<(), FileError> {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error.into()),
         _ => Err(FileError::Conflict),
     }
+}
+
+// 先检查用户选择的文件名和解析后的真实目标，生成期间再以快照保护已有文件。
+pub(crate) fn export(
+    path: &Path,
+    extension: &str,
+    render: impl FnOnce() -> Result<Vec<u8>, String>,
+) -> Result<(), String> {
+    let path = absolute(path).map_err(|e| e.to_string())?;
+    let target = resolve(&path).map_err(|e| e.to_string())?;
+    for name in [&path, &target] {
+        if !name
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
+            || name
+                .file_name()
+                .is_some_and(|name| name.as_encoded_bytes().contains(&b':'))
+        {
+            return Err(format!("请选择扩展名为 .{extension} 的文件。"));
+        }
+    }
+    let original = match Snapshot::read(&target) {
+        Ok(snapshot) => Some(snapshot),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.to_string()),
+    };
+    let bytes = render()?;
+    if original.is_none() && target.try_exists().map_err(|e| e.to_string())? {
+        return Err("导出期间已创建同名文件，请选择其他路径。".into());
+    }
+    write(target, bytes, original.as_ref())
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 pub(crate) fn write(

@@ -5,7 +5,7 @@ use cpui::{
     accesskit::Role,
 };
 
-use crate::style::{Icon, Palette, menu_row};
+use crate::style::{Icon, Palette, menu_row, tooltip};
 use crate::workflow::{Command, file_menu};
 
 pub(crate) const HEIGHT: f32 = 41.0;
@@ -129,7 +129,7 @@ fn tab_controls(ui: &mut Ui<'_>, tabs: &[TabInfo<'_>], active: u64) -> Option<Ti
     let (new, menu) = ui.with_theme(controls(ui), |ui| {
         (
             Icon::PLUS
-                .button(ui, "新建标签页  Ctrl+T")
+                .button(ui, "新建标签页  Ctrl+Shift+T")
                 .aria_label("新建标签页")
                 .clicked(),
             Icon::CHEVRON_DOWN.button(ui, "所有文稿").response(),
@@ -338,9 +338,9 @@ impl TabInfo<'_> {
                 .response()
         });
         if let Some(path) = self.path {
-            ui.tooltip(&response, path.display());
+            tooltip(ui, &response, path.display());
         } else {
-            ui.tooltip(&response, self.name);
+            tooltip(ui, &response, self.name);
         }
         response
     }
@@ -352,9 +352,8 @@ impl TabInfo<'_> {
         };
         ui.with_theme(theme, |ui| {
             Icon::X
-                .button(ui, "关闭文稿")
+                .small_button(ui, "关闭文稿")
                 .aria_label(format_args!("关闭 {}", self.name))
-                .small()
                 .absolute()
                 .right(6)
                 .top(6)
@@ -365,15 +364,16 @@ impl TabInfo<'_> {
     fn menu_item(&self, ui: &mut Ui<'_>, active: u64) -> bool {
         let selected = self.id == active;
         menu_row(ui, selected.then_some(Icon::CHECK), |ui| {
-            let chosen = Icon::FILE
+            let item = Icon::FILE
                 .menu(ui, "")
                 .checked(selected)
                 .aria_role(Role::MenuItemRadio)
                 .aria_label(self.name)
-                .when_some(self.path, |m, path| {
-                    m.aria_description(path.display()).tooltip(path.display())
-                })
-                .clicked();
+                .when_some(self.path, |m, path| m.aria_description(path.display()))
+                .response();
+            if let Some(path) = self.path {
+                tooltip(ui, &item, path.display());
+            }
             // 文件名与未保存标记共用一行，两侧为图标和勾选留位。
             let icon = ui.theme().font_size + 2.;
             ui.row()
@@ -382,7 +382,7 @@ impl TabInfo<'_> {
                 .pl(16. + icon)
                 .pr(26)
                 .children(|ui| self.caption(ui, active));
-            chosen
+            item.clicked()
         })
     }
 }

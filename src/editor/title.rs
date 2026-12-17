@@ -1,6 +1,14 @@
-use cpui::{Font, Key, Ui};
+use cpui::{Font, FontWeight, Key, Response, Theme, Ui};
+use pulldown_cmark::HeadingLevel;
+
+use crate::reader::{Fragment, Weight, draw_fragments, heading_metrics};
 
 use super::MAX_TEXT_WIDTH;
+use super::menu::title_menu;
+
+fn title_metrics(theme: Theme) -> (f32, f32) {
+    heading_metrics(theme.font_size / theme.text_scale, HeadingLevel::H1)
+}
 
 #[derive(Default, Clone, Copy, PartialEq)]
 pub(crate) enum TitleState {
@@ -31,30 +39,36 @@ impl FileTitle {
 
     pub(super) fn show(&mut self, ui: &mut Ui<'_>) {
         let base = ui.theme();
-        let theme = base.with_font_size((base.font_size / base.text_scale * 1.6).round());
+        let (size, _) = title_metrics(base);
+        self.draw(ui, Font::ui(base.with_font_size(size).font_size), 0.);
+    }
+
+    pub(super) fn show_reading(&mut self, ui: &mut Ui<'_>) {
+        // 阅读和分栏预览的富文本分别缩放字号和行高，输入框在同一行高中居中。
+        let base = ui.theme();
+        let (size, height) = title_metrics(base);
+        let face = Font::ui(base.text_size(size));
+        let metrics = ui.font_system().metrics(face);
+        let line = (metrics.ascent + metrics.descent).ceil();
+        self.draw(ui, face.bold(), (height * base.text_scale - line) / 2.);
+    }
+
+    fn draw(&mut self, ui: &mut Ui<'_>, face: Font, inset: f32) {
+        let theme = Theme {
+            font_size: face.size,
+            ..ui.theme()
+        };
         let field = ui
-            .column()
+            .stack()
             .w_fill()
             .max_w(MAX_TEXT_WIDTH)
-            .pb(14)
-            .children(|ui| {
-                // 只有文件名本身可以进入改名，右侧的页边空白仍交给正文处理。
-                let width = (ui
-                    .font_system()
-                    .measure(Font::ui(theme.font_size), &self.text)
-                    + 12.)
-                    .min(ui.available_width());
-                ui.with_theme(theme, |ui| {
-                    ui.text_input(&mut self.text)
-                        .aria_label("文件名")
-                        .placeholder("未命名")
-                        .unframed()
-                        .w_fill()
-                        .when(self.state == TitleState::Idle, |input| input.w(width))
-                        .response()
-                })
-            });
-        if self.state == TitleState::Blur
+            .mt(inset)
+            .mb(14. + inset)
+            .overflow_hidden()
+            .children(|ui| ui.with_theme(theme, |ui| self.input(ui, face)));
+        if title_menu(ui, &field, &self.text) {
+            self.state = TitleState::Editing;
+        } else if self.state == TitleState::Blur
             && ui.input().preedit.is_empty()
             && ui.key_pressed(Key::Escape)
         {
@@ -75,5 +89,52 @@ impl FileTitle {
         ) {
             ui.select_text(&field, 0..0);
         }
+    }
+
+    fn input(&mut self, ui: &mut Ui<'_>, face: Font) -> Response {
+        let mut theme = ui.theme();
+        let idle = self.state == TitleState::Idle;
+        let face = if idle { face } else { Font::ui(face.size) };
+        let composing = !idle && !ui.input().preedit.is_empty();
+        // 输入框保留光标、选区和组词，文字与正文的一级标题复用同一套粗体绘制。
+        if !composing {
+            theme.foreground = theme.foreground.alpha(0.);
+        }
+        // 只有文件名本身可以进入改名，右侧的页边空白仍交给正文处理。
+        let width = idle.then(|| ui.font_system().measure(face, &self.text) + 12.);
+        let field = ui.with_theme(theme, |ui| {
+            let available = ui.available_width();
+            ui.text_input(&mut self.text)
+                .aria_label("文件名")
+                .placeholder("未命名")
+                .unframed()
+                .w_fill()
+                .when_some(width, |input, width| input.w(width.min(available)))
+                .response()
+        });
+        if !composing && !self.text.is_empty() {
+            let part = Fragment {
+                text: &self.text,
+                weight: Weight::Bold,
+                ..Default::default()
+            };
+            let part = if face.weight == FontWeight::BOLD {
+                part
+            } else {
+                part.bold(ui)
+            };
+            // 长文件名保持单行，绘制位置跟随原生输入框横向滚动。
+            let width = width.unwrap_or_else(|| ui.font_system().measure(face, &self.text) + 12.);
+            let offset = ui.scroll_offset(&field);
+            ui.stack()
+                .absolute()
+                .top(0)
+                .left(-offset)
+                .w(width)
+                .children(|ui| {
+                    draw_fragments(ui, &[part]).aria_value("");
+                });
+        }
+        field
     }
 }

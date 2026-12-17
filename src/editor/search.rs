@@ -2,6 +2,7 @@ use std::ops::Range;
 
 use cpui::{Key, Response, Theme, Ui};
 
+use crate::reader::TextHighlight;
 use crate::style::{Icon, Palette};
 
 use super::{Editor, View};
@@ -29,6 +30,35 @@ impl Search {
     pub(super) fn current(&self) -> Option<Range<usize>> {
         let start = *self.matches.get(self.index)?;
         Some(start..start + self.query.len())
+    }
+
+    // 即时视图只取当前行相交的命中，不为每一行遍历整篇文稿。
+    pub(super) fn highlights(
+        &self,
+        area: Range<usize>,
+        colors: Palette,
+    ) -> impl Iterator<Item = TextHighlight> + '_ {
+        let len = self.query.len();
+        let first = self
+            .matches
+            .partition_point(|&start| start + len <= area.start);
+        self.matches[first..]
+            .iter()
+            .take_while(move |&&start| start < area.end)
+            .enumerate()
+            .map(move |(i, &start)| TextHighlight {
+                range: start.max(area.start)..(start + len).min(area.end),
+                color: if first + i == self.index {
+                    colors.find_current
+                } else {
+                    colors.find_other
+                },
+            })
+    }
+
+    pub(super) fn invalidate(&mut self) {
+        // 正文已写回，下一轮才按新版本重算。旧字节位置可能落在中文字符中间。
+        self.matches.clear();
     }
 
     fn close(&mut self) {
@@ -87,8 +117,7 @@ impl Search {
                 };
                 let clicked = ui.with_theme(theme, |ui| {
                     Icon::X
-                        .button(ui, "清除")
-                        .small()
+                        .small_button(ui, "清除")
                         .absolute()
                         .right(4)
                         .top(2)
@@ -124,9 +153,8 @@ impl Search {
             ui.select_text(input, range);
         }
         Icon::X
-            .button(ui, "关闭查找")
-            .small()
-            .tooltip("关闭查找  Esc")
+            .small_button(ui, "关闭查找  Esc")
+            .aria_label("关闭查找")
             .clicked()
     }
 
@@ -135,15 +163,13 @@ impl Search {
         let pos = if count == 0 { 0 } else { self.index + 1 };
         ui.text(format_args!("{pos}/{count}"));
         let previous = Icon::CHEVRON_UP
-            .button(ui, "上一个")
-            .small()
-            .tooltip("上一个  Shift+Enter")
+            .small_button(ui, "上一个  Shift+Enter")
+            .aria_label("上一个")
             .disabled(count == 0)
             .clicked();
         let next = Icon::CHEVRON_DOWN
-            .button(ui, "下一个")
-            .small()
-            .tooltip("下一个  Enter")
+            .small_button(ui, "下一个  Enter")
+            .aria_label("下一个")
             .disabled(count == 0)
             .clicked();
         if count == 0 || !(previous || next || field.submitted()) {
@@ -261,12 +287,165 @@ fn search_row(ui: &mut Ui<'_>, build: impl FnOnce(&mut Ui<'_>) -> bool) -> bool 
 
 #[cfg(test)]
 mod tests {
-    use cpui::{Key, Shortcut};
-    use cpui_test::{Harness, Role};
+    use cpui::{Key, Rect, Shortcut};
+    use cpui_test::{Harness, Role, Setup};
 
     use crate::app::Fenlune;
+    use crate::style;
 
     use super::View;
+
+    fn backgrounds(h: &mut Harness<Fenlune>, area: Rect) -> [usize; 3] {
+        let frame = h.snapshot();
+        let mut counts = [0; 3];
+        for y in area.y.ceil() as usize..area.bottom() as usize {
+            for x in area.x.ceil() as usize..area.right() as usize {
+                let rgb = frame.pixels[y * frame.width as usize + x] & 0xffffff;
+                match rgb {
+                    0xffad42 | 0x904c08 => counts[0] += 1,
+                    0xbce4ff | 0x204e68 => counts[1] += 1,
+                    0xffed9e | 0x655421 => counts[2] += 1,
+                    _ => {}
+                }
+            }
+        }
+        counts
+    }
+
+    #[test]
+    fn find_colors_follow_the_current_word_and_leave_authored_highlights_intact() {
+        for theme in [style::light(), style::dark()] {
+            let setup = Setup::new()
+                .size(960, 680)
+                .theme(theme)
+                .fonts(style::fonts());
+            let mut h = Harness::with(setup, Fenlune::with_draft());
+            let raw = "甲月光 与 **月光**\n\n==月光== 与 `月光`\n\n- 月光";
+            h.type_text(raw);
+            let revision = h.app.tabs.current().revision;
+            h.shortcut(Shortcut::command('f'));
+            h.settle();
+            h.type_text("月光");
+            h.settle();
+            h.get(Role::Label, "1/5");
+            let active = h.get(Role::MultilineTextInput, "当前段落").rect();
+            let [current, other, _] = backgrounds(&mut h, active);
+            assert!(current > 100 && other > 100, "首段 {current} / {other}");
+            let mixed = h.get(Role::Label, "月光 与 月光").rect();
+            let [current, other, authored] = backgrounds(&mut h, mixed);
+            assert!(
+                current == 0 && other > 300 && authored == 0,
+                "混排 {current} / {other} / {authored}"
+            );
+            h.key(Key::Enter);
+            h.key(Key::Enter);
+            h.settle();
+            h.get(Role::Label, "3/5");
+            let active = h.get(Role::MultilineTextInput, "当前段落").rect();
+            let [current, other, _] = backgrounds(&mut h, active);
+            assert!(
+                current > 100 && other > 100,
+                "当前混排段 {current} / {other}"
+            );
+            h.key(Key::Escape);
+            h.settle();
+            assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("月光"));
+            h.key(Key::End);
+            h.settle();
+            let [current, other, authored] = backgrounds(&mut h, Rect::new(0., 0., 960., 680.));
+            assert_eq!((current, other), (0, 0));
+            assert!(authored > 100, "退出查找应恢复作者高亮");
+            let tab = h.app.tabs.current();
+            assert_eq!(tab.document.source, raw);
+            assert_eq!(tab.revision, revision);
+        }
+    }
+
+    #[test]
+    fn find_marks_literal_tables_and_indented_code_in_place() {
+        let setup = Setup::new()
+            .size(960, 680)
+            .theme(style::light())
+            .fonts(style::fonts());
+        let mut h = Harness::with(setup, Fenlune::with_draft());
+        let code = r#"let x = "月光";"#;
+        let table = "| 名称 |\n| --- |\n| 月光 |";
+        let raw = format!("月光\n\n> ```rust\n> {code}\n> ```\n\n{table}\n\n尾段");
+        h.type_text(&raw);
+        h.settle();
+        let code_area = h.get(Role::Label, code).rect();
+        let table_area = h.get(Role::Label, table).rect();
+        h.shortcut(Shortcut::command('f'));
+        h.settle();
+        h.type_text("月光");
+        h.settle();
+        h.get(Role::Label, "1/3");
+        for (text, before) in [(code, code_area), (table, table_area)] {
+            let area = h.get(Role::Label, text).rect();
+            assert_eq!((area.x, area.w, area.h), (before.x, before.w, before.h));
+            let [current, other, _] = backgrounds(&mut h, area);
+            assert!(current == 0 && other > 100, "{text} {current} / {other}");
+        }
+        h.key(Key::Enter);
+        h.settle();
+        let active = h.get(Role::MultilineTextInput, "当前段落").rect();
+        assert!(backgrounds(&mut h, active)[0] > 100);
+        assert_eq!(h.app.tabs.current().document.source, raw);
+    }
+
+    #[test]
+    fn searching_for_task_syntax_marks_the_boxes_without_toggling_them() {
+        let mut h = Harness::with(
+            Setup::new().size(960, 680).theme(style::light()),
+            Fenlune::with_draft(),
+        );
+        let raw = "- [ ] 甲\n- [ ] 乙\n- [x] 丙";
+        h.type_text(raw);
+        h.shortcut(Shortcut::command('f'));
+        h.settle();
+        h.type_text("[ ]");
+        h.settle();
+        h.get(Role::Label, "1/2");
+        let first = h.get(Role::Label, "甲").rect();
+        let second = h.get(Role::Label, "乙").rect();
+        let marker = |r: Rect| Rect::new(r.x - 28., r.y, 28., r.h);
+        assert!(backgrounds(&mut h, marker(first))[0] > 12);
+        assert!(backgrounds(&mut h, marker(second))[1] > 12);
+        h.key(Key::Enter);
+        h.settle();
+        assert!(backgrounds(&mut h, marker(first))[1] > 12);
+        assert!(backgrounds(&mut h, marker(second))[0] > 12);
+        assert_eq!(h.app.tabs.current().document.source, raw);
+    }
+
+    #[test]
+    fn source_search_colors_survive_navigation_and_clear_without_editing() {
+        for view in [View::Source, View::Split] {
+            let mut app = Fenlune::with_draft();
+            app.tabs.current_mut().editor.view = view;
+            let mut h = Harness::with(Setup::new().size(960, 680).theme(style::light()), app);
+            let raw = "月光 🌙\n\n[月光](月光.md)";
+            h.type_text(raw);
+            h.shortcut(Shortcut::command('f'));
+            h.settle();
+            h.type_text("月光");
+            for _ in 0..3 {
+                h.settle();
+                let area = h.get(Role::MultilineTextInput, "Markdown 源码").rect();
+                let [current, other, _] = backgrounds(&mut h, area);
+                assert!(
+                    current > 100 && other > current,
+                    "{view:?} {current} / {other}"
+                );
+                h.key(Key::Enter);
+            }
+            h.click(Role::Button, "清除");
+            h.settle();
+            let area = h.get(Role::MultilineTextInput, "Markdown 源码").rect();
+            assert_eq!(backgrounds(&mut h, area), [0; 3]);
+            assert_eq!(h.app.tabs.current().document.source, raw);
+        }
+    }
 
     #[test]
     fn clearing_a_query_keeps_keyboard_input_in_search_and_does_not_close_it() {

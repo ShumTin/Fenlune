@@ -354,6 +354,48 @@ impl Block {
     }
 }
 
+// 点击链接要落在实际字形范围内，不能把行尾的空白吸附到最后一个字符。
+pub(crate) fn character_at(
+    ui: &Ui<'_>,
+    source: &str,
+    range: Range<usize>,
+    content: Content<'_>,
+    bounds: Rect,
+    (x, y): (f32, f32),
+    advance: f32,
+) -> Option<usize> {
+    if !bounds.contains(x, y) || range.is_empty() {
+        return None;
+    }
+    let paragraph = Paragraph::new(ui, source, range, content);
+    let row = ((y - bounds.y) / advance) as usize;
+    let (actual, line) = paragraph.line(bounds.w, |i, _| i == row);
+    let dx = x - bounds.x;
+    let metrics = ui.font_system().metrics(paragraph.font);
+    if row != actual
+        || y - bounds.y - row as f32 * advance > (metrics.ascent + metrics.descent).ceil()
+        || dx >= paragraph.width(line.clone())
+    {
+        return None;
+    }
+    let mut at = paragraph.index_at(line.clone(), dx);
+    if dx < paragraph.caret_x(line.clone(), at) {
+        at = line.start
+            + paragraph.text[line.start..at]
+                .grapheme_indices(true)
+                .next_back()?
+                .0;
+    }
+    let span = paragraph
+        .spans
+        .iter()
+        .find(|span| span.visible.contains(&at))?;
+    Some(
+        span.origin
+            .map_or(span.source.start, |origin| origin + at - span.visible.start),
+    )
+}
+
 pub(crate) fn offset_at(
     ui: &Ui<'_>,
     source: &str,

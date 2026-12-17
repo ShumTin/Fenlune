@@ -3,7 +3,9 @@ use std::ops::Range;
 
 use cpui::{Font, Key, Rect, TextSelection, Ui};
 
-use crate::reader::{Block, Fragment, Inline, InlineStyle, draw_fragments, hit, mixed};
+use crate::reader::{
+    Block, Fragment, Inline, InlineStyle, TextHighlight, draw_fragments, hit, mixed,
+};
 
 use super::format::Edit;
 use super::history::replacement;
@@ -129,6 +131,11 @@ impl<'a> Projection<'a> {
         self.visible(full.anchor)..self.visible(full.caret)
     }
 
+    pub fn highlight(&self, mut hit: TextHighlight) -> Option<TextHighlight> {
+        hit.range = self.visible(hit.range.start)..self.visible(hit.range.end);
+        (!hit.range.is_empty()).then_some(hit)
+    }
+
     // 同一可见位置可能对应标记的两端。光标停在格式外，选区两端贴着选中的文字。
     fn caret(&self, pos: usize) -> usize {
         self.start
@@ -194,6 +201,25 @@ impl<'a> Projection<'a> {
             point,
             advance,
         )
+    }
+
+    pub(super) fn character_at(
+        &self,
+        ui: &Ui<'_>,
+        bounds: Rect,
+        point: (f32, f32),
+        advance: f32,
+    ) -> Option<usize> {
+        let at = hit::character_at(
+            ui,
+            &self.text,
+            0..self.text.len(),
+            self.content(ui.theme().font_size),
+            bounds,
+            point,
+            advance,
+        )?;
+        Some(self.selected(at..at).start)
     }
 
     pub fn offset_at(&self, ui: &Ui<'_>, bounds: Rect, point: (f32, f32), advance: f32) -> usize {
@@ -288,6 +314,10 @@ impl<'a> Projection<'a> {
                 let mut part = Fragment {
                     text: &self.text[from..marker.shown.start],
                     italic: styles.contains(&InlineStyle::Italic),
+                    strike: styles.contains(&InlineStyle::Strike),
+                    background: styles
+                        .contains(&InlineStyle::Highlight)
+                        .then(|| crate::reader::highlight_color(ui)),
                     link: styles.contains(&InlineStyle::Link),
                     code: styles.contains(&InlineStyle::Code),
                     ..Default::default()
@@ -322,24 +352,34 @@ impl<'a> Projection<'a> {
         fragments
     }
 
-    pub fn layout(&self, ui: &mut Ui<'_>, selection: &Range<usize>) -> mixed::Layout<'_> {
-        let selected = selection.start.min(selection.end)..selection.start.max(selection.end);
+    fn highlighted(&self, ui: &Ui<'_>, highlights: &[TextHighlight]) -> Vec<Fragment<'_>> {
+        let fragments = self.fragments(ui);
+        if highlights.is_empty() {
+            return fragments;
+        }
         let mut parts = Vec::new();
         let mut start = 0;
-        for part in self.fragments(ui) {
+        for part in fragments {
             let end = start + part.text.len();
-            if selected.is_empty() || selected.start >= end || selected.end <= start {
-                parts.push(part);
-            } else {
-                let local = selected.start.saturating_sub(start)..selected.end.min(end) - start;
-                parts.extend(part.highlight(local, ui.theme().selection));
-            }
+            let hits = TextHighlight::overlapping(highlights, &(start..end));
+            part.push_highlighted(
+                &mut parts,
+                hits.iter().map(|hit| {
+                    let local =
+                        hit.range.start.saturating_sub(start)..hit.range.end.min(end) - start;
+                    (local, hit.color)
+                }),
+            );
             start = end;
         }
-        mixed::Layout::live(ui, &parts)
+        parts
     }
 
-    pub fn show_styles(&self, ui: &mut Ui<'_>) {
-        draw_fragments(ui, &self.fragments(ui)).aria_value("");
+    pub fn layout(&self, ui: &mut Ui<'_>, highlights: &[TextHighlight]) -> mixed::Layout<'_> {
+        mixed::Layout::live(ui, &self.highlighted(ui, highlights))
+    }
+
+    pub fn show_styles(&self, ui: &mut Ui<'_>, highlights: &[TextHighlight]) {
+        draw_fragments(ui, &self.highlighted(ui, highlights)).aria_value("");
     }
 }

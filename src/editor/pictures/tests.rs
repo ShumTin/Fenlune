@@ -1,0 +1,1302 @@
+use std::fs;
+#[cfg(windows)]
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::path::Path;
+#[cfg(windows)]
+use std::thread;
+use std::time::{Duration, Instant};
+
+use cpui::{App, Bitmap, ClipboardImage, CursorIcon, Key, Rect, Shortcut, TextScale, Ui};
+use cpui_test::{Harness, Role, Setup};
+use tempfile::tempdir;
+
+use crate::app::Fenlune;
+use crate::document::images::{Settings, resolve};
+use crate::reader::Reader;
+use crate::style;
+use crate::tests::{choose_path, select_view};
+use crate::workflow::Flow;
+
+use super::{ImagePreview, View};
+
+fn sample(w: u32, h: u32) -> ClipboardImage {
+    let pixel = [24, 104, 142, 255];
+    let bitmap = Bitmap::from_rgba(w, h, pixel.repeat((w * h) as usize)).unwrap();
+    ClipboardImage::from_bitmap(&bitmap).unwrap()
+}
+
+// 离屏帧通过 CPUI 的帧内剪贴板提供 PNG，不读取或写入系统剪贴板。
+struct Paste {
+    app: Fenlune,
+    image: ClipboardImage,
+}
+
+impl App for Paste {
+    fn ui(&mut self, ui: &mut Ui<'_>) {
+        ui.copy_image(self.image.clone());
+        self.app.ui(ui);
+    }
+}
+
+impl Paste {
+    fn source(&self) -> &str {
+        &self.app.tabs.current().document.source
+    }
+}
+
+fn draft(root: &Path, view: View) -> Harness<Paste> {
+    let mut app = Fenlune::with_draft();
+    app.tabs.images = Settings::load(root);
+    app.tabs.current_mut().editor.view = view;
+    let mut h = Harness::new(Paste {
+        app,
+        image: sample(104, 52),
+    });
+    h.ctx.set_locale(style::locale());
+    h.resize(980, 720);
+    h.settle();
+    h
+}
+
+fn picture<A: App>(h: &mut Harness<A>, name: &str) -> Rect {
+    let end = Instant::now() + Duration::from_secs(5);
+    loop {
+        h.frame();
+        if h.find(Role::Image, name).is_some() {
+            h.settle();
+            return h.get(Role::Image, name).rect();
+        }
+        assert!(Instant::now() < end, "没有显示图片 {name}");
+        std::thread::yield_now();
+    }
+}
+
+fn open(root: &Path, source: &str) -> Harness<Fenlune> {
+    let path = root.join("图文笔记.md");
+    fs::write(&path, source).unwrap();
+    let mut app = Fenlune::start(Some(path));
+    app.tabs.images = Settings::load(root);
+    let mut h = Harness::new(app);
+    h.ctx.set_locale(style::locale());
+    h.resize(1050, 720);
+    h.settle();
+    h
+}
+
+fn source(h: &Harness<Fenlune>) -> &str {
+    &h.app.tabs.current().document.source
+}
+
+#[test]
+fn clicking_either_margin_never_enters_a_hidden_image_address() {
+    let dir = tempdir().unwrap();
+    let name = "夜景 #1 (50%)";
+    fs::write(dir.path().join("夜景 #1 (50%).png"), sample(220, 110).png()).unwrap();
+    let mark = "![夜景 #1 (50%)](<夜景 %231 (50%25).png>)";
+    let mut h = open(dir.path(), mark);
+    let r = picture(&mut h, name);
+    for y in [r.y + 5., r.y + 60., r.bottom() - 1.] {
+        h.click_at((r.right() + 6., y));
+        h.settle();
+        assert!(h.find(Role::MultilineTextInput, "当前段落").is_none());
+        h.key(Key::Enter);
+        h.type_text("下文");
+        h.settle();
+        assert_eq!(source(&h), format!("{mark}\n下文"));
+        let field = h.get(Role::MultilineTextInput, "当前段落");
+        assert!(field.rect().y >= h.get(Role::Image, name).rect().bottom());
+        assert_eq!(field.node.value(), Some("下文"));
+        h.key(Key::Undo);
+        h.settle();
+        if source(&h) != mark {
+            h.key(Key::Undo);
+            h.settle();
+        }
+        assert_eq!(source(&h), mark);
+    }
+    h.click_at((r.x - 6., r.y + 18.));
+    h.settle();
+    h.key(Key::Enter);
+    h.settle();
+    assert_eq!(source(&h), format!("\n{mark}"));
+}
+
+#[test]
+fn whitespace_above_a_collapsed_picture_keeps_the_caret_before_the_reference() {
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("山.png"), sample(240, 100).png()).unwrap();
+    let name = "湖畔的日落与远山";
+    let mark = format!("![{name}](山.png)");
+    for prefix in ["", "- "] {
+        let raw = format!("{prefix}{mark}\n下方");
+        for distance in [1., 4., 5., 10., 18.] {
+            let mut h = open(dir.path(), &raw);
+            let r = picture(&mut h, name);
+            h.click(Role::Image, name);
+            h.settle();
+            let point = (r.x + 46., r.y - distance);
+            h.press_at(point);
+            h.settle();
+            assert_eq!(h.get(Role::Image, name).rect(), r);
+            h.release_at(point);
+            h.settle();
+            assert!(
+                h.find(Role::MultilineTextInput, "当前段落").is_none(),
+                "{raw} {distance}"
+            );
+            assert!(h.find(Role::Image, "原始尺寸预览").is_none());
+            assert_eq!(h.get(Role::Image, name).rect(), r);
+            assert!(!h.app.tabs.current().document.dirty());
+            h.type_text("前");
+            h.settle();
+            assert_eq!(source(&h), format!("{prefix}前{mark}\n下方"), "{distance}");
+        }
+    }
+}
+
+#[test]
+fn space_around_pictures_preserves_the_neighbouring_text_rows() {
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("山.png"), sample(190, 80).png()).unwrap();
+    let mark = "![远山](山.png)";
+    for before in ["上文\n", "上文\n\n"] {
+        let mut h = open(dir.path(), &format!("{before}{mark}"));
+        let r = picture(&mut h, "远山");
+        h.click_at((r.x + 110., r.y - 12.));
+        h.settle();
+        h.type_text("补充");
+        h.settle();
+        assert_eq!(
+            source(&h),
+            format!("{}补充\n{mark}", before.strip_suffix('\n').unwrap())
+        );
+    }
+    let mut h = open(dir.path(), &format!("{mark}\n![湖面](山.png)"));
+    let next = picture(&mut h, "湖面");
+    h.click_at((next.x + 46., next.y - 2.));
+    h.settle();
+    h.key(Key::Enter);
+    h.settle();
+    assert_eq!(source(&h), format!("{mark}\n\n![湖面](山.png)"));
+}
+
+#[test]
+fn collapsed_images_are_one_arrow_step_and_the_right_margin_targets_the_correct_row() {
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("湖.png"), sample(1050, 231).png()).unwrap();
+    let top = "![上图](湖.png)";
+    let bottom = "![下图|240](湖.png)";
+    let raw = format!("{top}\n{bottom}\n下方原文");
+    let mut h = open(dir.path(), &raw);
+    let a = picture(&mut h, "上图");
+    let b = picture(&mut h, "下图");
+    assert!(a.bottom() < b.y);
+    h.click_at((a.right() + 5., a.y + 74.));
+    h.settle();
+    h.key(Key::Left);
+    h.settle();
+    assert!(h.find(Role::MultilineTextInput, "当前段落").is_none());
+    h.shortcut(Shortcut::new(Key::Right).shift());
+    h.settle();
+    assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some(top));
+    h.click_at((b.right() + 74., b.y + 16.));
+    h.settle();
+    h.key(Key::Enter);
+    h.type_text("图注");
+    h.settle();
+    assert_eq!(source(&h), format!("{top}\n{bottom}\n图注\n下方原文"));
+    let field = h.get(Role::MultilineTextInput, "当前段落");
+    assert!(field.rect().y >= h.get(Role::Image, "下图").rect().bottom());
+    assert_eq!(field.node.value(), Some("图注\n下方原文"));
+    h.shortcut(Shortcut::command('s'));
+    h.settle();
+    let saved = fs::read_to_string(dir.path().join("图文笔记.md")).unwrap();
+    assert_eq!(saved, source(&h));
+    let mut reopened = Harness::new(Fenlune::start(Some(dir.path().join("图文笔记.md"))));
+    reopened.resize(1050, 720);
+    let image = picture(&mut reopened, "下图");
+    assert!(image.bottom() <= reopened.get(Role::Label, "图注\n下方原文").rect().y);
+}
+
+#[test]
+fn enter_after_a_selected_image_keeps_its_markup_and_list_context() {
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("图.png"), sample(96, 64).png()).unwrap();
+    let mark = "![花|80](图.png \"标题\")";
+    for (prefix, next) in [("", ""), ("1. ", "2. "), ("- [x] ", "- [ ] "), ("> ", "> ")] {
+        let original = format!("{prefix}{mark}");
+        let mut h = open(dir.path(), &original);
+        picture(&mut h, "花");
+        h.click(Role::Image, "花");
+        h.settle();
+        assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some(mark));
+        h.key(Key::Enter);
+        h.settle();
+        assert_eq!(source(&h), format!("{original}\n{next}"));
+        h.key(Key::Undo);
+        h.settle();
+        assert_eq!(source(&h), original);
+    }
+}
+
+#[test]
+fn a_missing_image_in_explorer_leaves_the_document_untouched() {
+    let dir = tempdir().unwrap();
+    let original = "![缺图](本地.png)";
+    let mut h = open(dir.path(), original);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while h.find(Role::Label, "缺图 · 图片不可用").is_none() {
+        h.frame();
+        assert!(Instant::now() < deadline);
+    }
+    h.settle();
+    h.secondary_click(Role::Label, "缺图 · 图片不可用");
+    h.settle();
+    h.click(Role::MenuItem, "在系统资源管理器中显示");
+    while h.app.reveal.is_some() {
+        assert!(Instant::now() < deadline);
+        h.frame();
+    }
+    h.settle();
+    assert!(matches!(h.app.flow, Flow::Notice(_)));
+    assert_eq!(source(&h), original);
+    assert!(!h.app.tabs.current().document.dirty());
+}
+
+#[test]
+fn image_clipboard_works_in_all_editors_and_plain_paste_never_writes_a_file() {
+    for view in [View::Live, View::Source, View::Split] {
+        let dir = tempdir().unwrap();
+        let mut h = draft(dir.path(), view);
+        h.type_text("封面");
+        h.key(Key::SelectAll);
+        h.settle();
+        h.shortcut(Shortcut::command('v').shift());
+        h.settle();
+        assert!(dir.path().read_dir().unwrap().next().is_none());
+        assert_eq!(h.app.source(), "封面");
+        h.shortcut(Shortcut::command('v'));
+        h.settle();
+        let body = h.app.source().to_owned();
+        assert!(body.starts_with("![封面]("), "{view:?}: {body}");
+        let reader = Reader::parse(&body);
+        let image = &reader.blocks[0].pictures[0];
+        let path = resolve(None, &image.target).unwrap();
+        assert_eq!(path.parent().unwrap(), dir.path().join("images"));
+        assert_eq!(fs::read(&path).unwrap(), h.app.image.png());
+        if view == View::Source {
+            assert!(h.find(Role::Image, "封面").is_none());
+        } else {
+            let rect = picture(&mut h, "封面");
+            assert_eq!((rect.w, rect.h), (104., 52.));
+        }
+        h.key(Key::Undo);
+        h.settle();
+        assert_eq!(h.app.source(), "封面");
+        h.key(Key::Redo);
+        h.settle();
+        assert_eq!(h.app.source(), body);
+        h.type_text("尾");
+        assert_eq!(h.app.source(), format!("{body}尾"));
+        assert!(path.is_file());
+    }
+}
+
+#[test]
+fn context_paste_stages_a_draft_then_relinks_it_on_save_with_one_step_undo() {
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("images.ini"), "location=assets").unwrap();
+    let mut h = draft(dir.path(), View::Live);
+    for label in ["粘贴为纯文本", "粘贴"] {
+        h.secondary_click(Role::MultilineTextInput, "当前段落");
+        h.settle();
+        h.click(Role::MenuItem, label);
+        h.settle();
+        if label == "粘贴为纯文本" {
+            assert!(h.app.source().is_empty());
+            assert!(!dir.path().join("draft-images").exists());
+        }
+    }
+    let before = h.app.source().to_owned();
+    assert!(before.contains("draft-images/shot-"), "{before}");
+    let note = dir.path().join("我的草稿.md");
+    let tabs = &mut h.app.app.tabs;
+    let id = tabs.current().id;
+    tabs.save(id, &note).unwrap();
+    h.settle();
+    let saved = fs::read_to_string(&note).unwrap();
+    assert!(saved.starts_with("![截图](assets/shot-"));
+    assert_eq!(h.app.source(), saved);
+    assert!(!h.app.app.tabs.current().document.dirty());
+    assert_eq!(picture(&mut h, "截图").w, 104.);
+    h.key(Key::Undo);
+    h.settle();
+    assert!(h.app.source().is_empty(), "{}", h.app.source());
+    h.key(Key::Redo);
+    h.settle();
+    assert_eq!(h.app.source(), saved);
+    assert_eq!(dir.path().join("assets").read_dir().unwrap().count(), 1);
+}
+
+#[test]
+fn a_failed_screenshot_write_keeps_the_selection_and_document_unchanged() {
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("images"), "已有文件").unwrap();
+    let mut h = draft(dir.path(), View::Live);
+    h.type_text("保留");
+    h.key(Key::SelectAll);
+    h.shortcut(Shortcut::new(Key::Insert).shift());
+    h.settle();
+    assert!(matches!(h.app.app.flow, Flow::Notice(_)));
+    assert_eq!(h.app.source(), "保留");
+    assert_eq!(
+        fs::read_to_string(dir.path().join("images")).unwrap(),
+        "已有文件"
+    );
+}
+
+#[test]
+fn first_save_when_assets_is_blocked_keeps_the_draft_then_retries_in_a_new_directory() {
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("images.ini"), "location=assets").unwrap();
+    let mut h = draft(dir.path(), View::Live);
+    h.shortcut(Shortcut::new(Key::Insert).shift());
+    h.settle();
+    let initial = h.app.source().to_owned();
+    assert!(initial.contains("draft-images/"));
+    let blocker = dir.path().join("assets");
+    fs::write(&blocker, "保留").unwrap();
+    let id = h.app.app.tabs.current().id;
+    let first = dir.path().join("测试.md");
+    assert!(h.app.app.tabs.save(id, &first).is_err());
+    assert!(!first.exists());
+    assert_eq!(fs::read_to_string(blocker).unwrap(), "保留");
+    assert_eq!(h.app.source(), initial);
+    assert!(h.app.app.tabs.current().document.path.is_none());
+    assert!(h.app.app.tabs.current().document.dirty());
+    let good = dir.path().join("手记");
+    fs::create_dir(&good).unwrap();
+    let second = good.join("成功.md");
+    h.app.app.tabs.save(id, &second).unwrap();
+    h.settle();
+    assert_eq!(picture(&mut h, "截图").w, 104.);
+    let saved = fs::read_to_string(&second).unwrap();
+    assert!(saved.starts_with("![截图](assets/"));
+    h.type_text("尾");
+    assert_eq!(h.app.source(), format!("{saved}尾"));
+}
+
+#[test]
+fn image_resizes_keep_aspect_across_modes_and_reopening_without_touching_the_file() {
+    let dir = tempdir().unwrap();
+    let png = sample(240, 120);
+    let file = dir.path().join("风景.png");
+    fs::write(&file, png.png()).unwrap();
+    let original = "![风景](风景.png \"说明\")";
+    let mut h = open(dir.path(), original);
+    let area = picture(&mut h, "风景");
+    assert_eq!((area.w, area.h), (240., 120.));
+    let corner = h.get(Role::Splitter, "等比调整图片大小").rect();
+    let from = (corner.x + 8., corner.y + 8.);
+    let to = (from.0 - 80., from.1 - 40.);
+    h.press_at(from);
+    h.move_to(to);
+    assert_eq!(source(&h), original);
+    h.release_at(to);
+    h.settle();
+    let scaled = "![风景|160](风景.png \"说明\")";
+    assert_eq!(source(&h), scaled);
+    let area = picture(&mut h, "风景");
+    assert_eq!((area.w, area.h), (160., 80.));
+    h.key(Key::Undo);
+    h.settle();
+    assert_eq!(source(&h), original);
+    h.key(Key::Redo);
+    h.settle();
+    assert_eq!(source(&h), scaled);
+    h.shortcut(Shortcut::command('s'));
+    h.settle();
+    assert_eq!(
+        fs::read_to_string(dir.path().join("图文笔记.md")).unwrap(),
+        scaled
+    );
+    let mut h = Harness::new(Fenlune::start(Some(dir.path().join("图文笔记.md"))));
+    h.resize(1050, 720);
+    h.settle();
+    assert_eq!(picture(&mut h, "风景").w, 160.);
+    select_view(&mut h, "分栏模式");
+    assert_eq!(picture(&mut h, "风景").h, 80.);
+    select_view(&mut h, "阅读视图");
+    assert_eq!(picture(&mut h, "风景").w, 160.);
+    assert!(h.find(Role::Splitter, "等比调整图片大小").is_none());
+    assert_eq!(fs::read(file).unwrap(), png.png());
+}
+
+#[test]
+fn context_menu_resets_copies_and_replaces_without_losing_the_title_or_alt() {
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("A.png"), sample(180, 90).png()).unwrap();
+    let next = dir.path().join("第二 张.png");
+    fs::write(&next, sample(232, 116).png()).unwrap();
+    let mut h = open(dir.path(), "![说明|120](A.png \"标题\")");
+    picture(&mut h, "说明");
+    h.secondary_click(Role::Image, "说明");
+    h.settle();
+    let path = h.click(Role::MenuItem, "复制图片路径").clipboard.unwrap();
+    assert_eq!(Path::new(&path), dir.path().join("A.png"));
+    h.settle();
+    h.secondary_click(Role::Image, "说明");
+    h.settle();
+    h.click(Role::MenuItem, "恢复原始尺寸");
+    h.settle();
+    assert_eq!(source(&h), "![说明](A.png \"标题\")");
+    assert_eq!(picture(&mut h, "说明").w, 180.);
+    h.secondary_click(Role::Image, "说明");
+    h.settle();
+    h.click(Role::MenuItem, "替换图片…");
+    choose_path(&mut h, vec![next]);
+    h.settle();
+    assert_eq!(source(&h), "![说明](<第二 张.png> \"标题\")");
+    assert_eq!(picture(&mut h, "说明").w, 232.);
+    h.click(Role::Image, "说明");
+    h.settle();
+    assert_eq!(h.get(Role::Image, "说明").rect().w, 232.);
+    assert!(h.find(Role::MultilineTextInput, "当前段落").is_none());
+    h.click(Role::Button, "编辑图片标记");
+    h.settle();
+    assert_eq!(h.get(Role::Image, "说明").rect().w, 232.);
+    assert!(h.find(Role::MultilineTextInput, "当前段落").is_some());
+}
+
+#[test]
+fn selected_pictures_have_a_white_inner_ring_and_gray_outer_frame_in_all_views() {
+    let dir = tempdir().unwrap();
+    let note = dir.path().join("湖.md");
+    let raw = "![湖](湖.png)";
+    fs::write(&note, raw).unwrap();
+    fs::write(dir.path().join("湖.png"), sample(192, 112).png()).unwrap();
+    for (view, scale, theme) in [
+        (View::Live, 1., style::light()),
+        (View::Split, 1.25, style::dark()),
+        (View::Read, 1.5, style::light()),
+        (View::Live, 2., style::dark()),
+    ] {
+        let setup = Setup::new().size(1050, 720).scale(scale).theme(theme);
+        let mut h = Harness::with(setup, Fenlune::start(Some(note.clone())));
+        h.ctx.set_locale(style::locale());
+        match view {
+            View::Split => select_view(&mut h, "分栏模式"),
+            View::Read => select_view(&mut h, "阅读视图"),
+            _ => {}
+        }
+        let r = picture(&mut h, "湖");
+        let px = |v: f32| (v * scale).round() as usize;
+        let (left, top, right, bottom) = (px(r.x), px(r.y), px(r.right()), px(r.bottom()));
+        let (cx, cy) = ((left + right) / 2, (top + bottom) / 2);
+        let pixel = |h: &Harness<Fenlune>, x: usize, y: usize| {
+            let snapshot = h.snapshot();
+            snapshot.pixels[y * snapshot.width as usize + x] & 0xffffff
+        };
+        let paper = pixel(&h, left - 8, cy);
+        let photo = pixel(&h, cx, cy);
+        assert_ne!(photo, paper);
+        for x in [left, right - 1] {
+            for y in [top, bottom - 1] {
+                assert_eq!(pixel(&h, x, y), paper, "{view:?} ({x}, {y})");
+            }
+        }
+        h.click(Role::Image, "湖");
+        h.move_to((2., 2.));
+        h.settle();
+        assert_eq!(h.get(Role::Image, "湖").rect(), r);
+        let sample_edges = |offset: usize| {
+            [
+                pixel(&h, left - offset, cy),
+                pixel(&h, right - 1 + offset, cy),
+                pixel(&h, cx, top - offset),
+                pixel(&h, cx, bottom - 1 + offset),
+            ]
+        };
+        assert_eq!(sample_edges(0), [photo; 4], "{view:?}");
+        let thickness = px(4.);
+        let white_width = (2. * scale).floor() as usize;
+        for offset in 1..=white_width {
+            assert_eq!(sample_edges(offset), [0xffffff; 4], "{view:?} {offset}");
+        }
+        let border = sample_edges(thickness)[0];
+        assert_ne!(border, paper);
+        assert_ne!(border, 0xffffff);
+        assert_eq!(border >> 16, border & 255);
+        assert_eq!((border >> 8) & 255, border & 255);
+        for offset in white_width + 1..=thickness {
+            assert_eq!(sample_edges(offset), [border; 4], "{view:?} {offset}");
+        }
+        assert_eq!(sample_edges(thickness + 1), [paper; 4]);
+        assert_eq!(source(&h), raw);
+        assert!(!h.app.tabs.current().document.dirty());
+    }
+}
+
+#[test]
+fn selecting_then_editing_an_image_keeps_it_visible_and_preserves_the_reference() {
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("山.png"), sample(640, 320).png()).unwrap();
+    let mark = "![远山|256](山.png \"题注\")";
+    let original = format!("上文\n\n{mark}\n\n下文");
+    let mut h = open(dir.path(), &original);
+    let initial = picture(&mut h, "远山");
+    h.hover(Role::Image, "远山");
+    h.settle();
+    assert!(h.find(Role::Button, "查看原始尺寸").is_none());
+    let edit = h.get(Role::Button, "编辑图片标记").rect();
+    let grip = h.get(Role::Splitter, "等比调整图片大小").rect();
+    assert!(
+        initial.right() - edit.right() <= 12. && edit.y - initial.y <= 12.,
+        "{initial:?} {edit:?}"
+    );
+    assert!(edit.bottom() < grip.y);
+    assert_eq!(
+        (grip.right(), grip.bottom()),
+        (initial.right(), initial.bottom())
+    );
+    h.click(Role::Image, "远山");
+    h.move_to((1., 1.));
+    h.settle();
+    assert_eq!(h.get(Role::Image, "远山").rect(), initial);
+    assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some(mark));
+    assert!(!h.app.tabs.current().document.dirty());
+    h.click(Role::Button, "编辑图片标记");
+    h.settle();
+    let field = h.get(Role::MultilineTextInput, "当前段落").rect();
+    let editing = h.get(Role::Image, "远山").rect();
+    assert!(field.bottom() <= editing.y && editing.w == initial.w);
+    h.type_text("青");
+    h.settle();
+    assert_eq!(source(&h), original.replace("远山", "青远山"));
+    assert_eq!(h.get(Role::Image, "青远山").rect().w, initial.w);
+    h.move_to((1., 1.));
+    h.key(Key::Escape);
+    h.settle();
+    assert!(h.find(Role::MultilineTextInput, "当前段落").is_none());
+    assert!(h.find(Role::Button, "编辑图片标记").is_none());
+    assert_eq!(h.get(Role::Image, "青远山").rect(), initial);
+    h.key(Key::Undo);
+    h.settle();
+    assert_eq!(source(&h), original);
+}
+
+#[test]
+fn two_clicks_open_the_original_centered_with_only_a_decoded_filename() {
+    let dir = tempdir().unwrap();
+    let folder = dir.path().join("素材");
+    fs::create_dir(&folder).unwrap();
+    let name = "夜景 #1 (50%).png";
+    fs::write(folder.join(name), sample(400, 400).png()).unwrap();
+    let raw = "![说明|160](<素材/夜景 %231 (50%25).png>)";
+    let mut h = open(dir.path(), raw);
+    h.resize(1244, 800);
+    let initial = picture(&mut h, "说明");
+    h.click(Role::Image, "说明");
+    h.settle();
+    h.click_at((initial.right() + 10., initial.y + 35.));
+    h.settle();
+    h.click(Role::Image, "说明");
+    h.settle();
+    assert!(matches!(h.app.flow, Flow::Idle));
+    h.move_to((8., 5.));
+    h.settle();
+    h.click(Role::Image, "说明");
+    h.settle();
+    let original = h.get(Role::Image, "原始尺寸预览").rect();
+    assert_eq!(original, Rect::new(422., 200., 400., 400.));
+    let title = h.get(Role::Label, name).rect();
+    assert!((title.x + title.w / 2. - 622.).abs() < 1. && title.bottom() <= 36.);
+    let close = h.get(Role::Button, "关闭原图预览").rect();
+    assert!(close.x > 1190. && close.bottom() <= 36.);
+    let frame = h.snapshot();
+    let color = |x: usize, y: usize| frame.pixels[y * frame.width as usize + x] & 0xffffff;
+    assert_eq!(color(622, 400), 0x18688e);
+    assert!(
+        [color(420, 400), color(826, 400)]
+            .iter()
+            .all(|rgb| *rgb < 0x222222)
+    );
+    h.click_at((1100., 480.));
+    h.settle();
+    assert!(matches!(h.app.flow, Flow::Idle));
+    assert_eq!(h.get(Role::Image, "说明").rect(), initial);
+    assert_eq!(source(&h), raw);
+    assert!(!h.app.tabs.current().document.dirty());
+}
+
+#[test]
+fn preview_refits_the_entire_image_on_window_resize_without_upscaling() {
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("图.png"), sample(960, 720).png()).unwrap();
+    let raw = "![示例|240](图.png)";
+    let mut h = open(dir.path(), raw);
+    picture(&mut h, "示例");
+    h.click(Role::Image, "示例");
+    h.settle();
+    h.click(Role::Image, "示例");
+    h.settle();
+    for (width, height, wanted) in [
+        (968, 681, (812., 609.)),
+        (440, 300, (304., 228.)),
+        (440, 600, (440., 330.)),
+        (1300, 900, (960., 720.)),
+        (960, 680, (811., 608.)),
+    ] {
+        h.resize(width, height);
+        h.settle();
+        let r = h.get(Role::Image, "原始尺寸预览").rect();
+        let title = h.get(Role::Label, "图.png").rect();
+        let close = h.get(Role::Button, "关闭原图预览").rect();
+        assert!(
+            r.x >= 0. && r.right() <= width as f32 && r.bottom() <= height as f32,
+            "{r:?}"
+        );
+        assert!(r.y >= title.bottom() && r.y >= close.bottom(), "{r:?}");
+        assert!((r.x + r.right() - width as f32).abs() <= 1., "{r:?}");
+        assert!((r.y + r.bottom() - height as f32).abs() <= 1., "{r:?}");
+        assert!(
+            (r.w - wanted.0).abs() <= 1. && (r.h - wanted.1).abs() <= 1.,
+            "{r:?}"
+        );
+        assert!((r.w * 0.75 - r.h).abs() <= 1., "{r:?}");
+    }
+    h.key(Key::Escape);
+    h.settle();
+    assert_eq!(h.get(Role::Image, "示例").rect().w, 240.);
+    assert_eq!(source(&h), raw);
+    assert!(!h.app.tabs.current().document.dirty());
+}
+
+#[test]
+fn a_thin_preview_keeps_at_least_one_physical_pixel_across() {
+    for scale in [1., 1.25, 1.5, 2.] {
+        for (width, height) in [(4000, 1), (1, 4000)] {
+            let bitmap = Bitmap::from_png(sample(width, height).png()).unwrap();
+            let mut app = Fenlune::with_draft();
+            app.flow = Flow::Preview(ImagePreview::new(bitmap, Path::new("细线.png")));
+            let mut h = Harness::with(Setup::new().size(440, 300).scale(scale), app);
+            h.settle();
+            let r = h.get(Role::Image, "原始尺寸预览").rect();
+            let ink = h
+                .snapshot()
+                .pixels
+                .iter()
+                .filter(|&&p| p & 0xffffff == 0x18688e)
+                .count();
+            let length = (r.w.max(r.h) * scale).round() as usize;
+            assert_eq!(ink, length, "{scale} {r:?}");
+        }
+    }
+}
+
+#[test]
+fn portrait_preview_shows_all_four_corners_below_the_title_at_large_text_scale() {
+    let dir = tempdir().unwrap();
+    let mut pixels = vec![255_u8; 400 * 1200 * 4];
+    let corners = [
+        (0, 0, [224, 28, 72, 255]),
+        (360, 0, [28, 106, 224, 255]),
+        (0, 1160, [40, 180, 72, 255]),
+        (360, 1160, [232, 144, 24, 255]),
+    ];
+    for (left, top, color) in corners {
+        for y in top..top + 40 {
+            for x in left..left + 40 {
+                let i = (y * 400 + x) * 4;
+                pixels[i..i + 4].copy_from_slice(&color);
+            }
+        }
+    }
+    let png = ClipboardImage::from_bitmap(&Bitmap::from_rgba(400, 1200, pixels).unwrap()).unwrap();
+    fs::write(dir.path().join("长图.png"), png.png()).unwrap();
+    let note = dir.path().join("正文.md");
+    fs::write(&note, "![图|80](长图.png)").unwrap();
+    let setup = Setup::new().size(960, 680).scale(1.5);
+    let mut h = Harness::with(setup, Fenlune::start(Some(note)));
+    picture(&mut h, "图");
+    h.click(Role::Image, "图");
+    h.settle();
+    h.click(Role::Image, "图");
+    h.settle();
+    h.ctx.set_text_scale(TextScale::Fixed(1.5));
+    h.resize(440, 300);
+    h.settle();
+    let rect = h.get(Role::Image, "原始尺寸预览").rect();
+    assert_eq!(rect, Rect::new(188., 54., 64., 192.));
+    assert!(h.get(Role::Button, "关闭原图预览").rect().bottom() <= rect.y);
+    assert!(h.get(Role::Label, "长图.png").rect().bottom() <= rect.y);
+    let frame = h.snapshot();
+    for (x, y, [r, g, b, _]) in corners {
+        let col = if x == 0 {
+            rect.x + 1.
+        } else {
+            rect.right() - 1.
+        };
+        let row = if y == 0 {
+            rect.y + 1.
+        } else {
+            rect.bottom() - 1.
+        };
+        let pos = (row * 1.5) as usize * frame.width as usize + (col * 1.5) as usize;
+        assert_eq!(
+            frame.pixels[pos] & 0xffffff,
+            u32::from_be_bytes([0, r, g, b])
+        );
+    }
+    h.click(Role::Image, "原始尺寸预览");
+    h.settle();
+    assert!(matches!(h.app.flow, Flow::Preview(_)));
+    h.click(Role::Button, "关闭原图预览");
+    h.settle();
+    assert!(matches!(h.app.flow, Flow::Idle));
+}
+
+#[test]
+fn only_the_selected_image_body_uses_the_zoom_cursor() {
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("图.png"), sample(180, 100).png()).unwrap();
+    for view in [View::Live, View::Read, View::Split] {
+        let mut h = open(dir.path(), "![山](图.png)\n\n![水](图.png)");
+        match view {
+            View::Read => select_view(&mut h, "阅读视图"),
+            View::Split => select_view(&mut h, "分栏模式"),
+            _ => {}
+        }
+        let first = picture(&mut h, "山");
+        picture(&mut h, "水");
+        assert_eq!(h.hover(Role::Image, "山").cursor, CursorIcon::Pointer);
+        h.click(Role::Image, "山");
+        h.settle();
+        assert_eq!(h.frame().cursor, CursorIcon::ZoomIn, "{view:?}");
+        if view != View::Read {
+            assert_ne!(
+                h.hover(Role::Button, "编辑图片标记").cursor,
+                CursorIcon::ZoomIn
+            );
+            assert_eq!(
+                h.move_to((first.right() - 6., first.bottom() - 6.)).cursor,
+                CursorIcon::ResizeNwse
+            );
+        }
+        assert_eq!(h.hover(Role::Image, "水").cursor, CursorIcon::Pointer);
+        assert_ne!(
+            h.move_to((first.right() + 4., first.y + 40.)).cursor,
+            CursorIcon::ZoomIn
+        );
+        assert_eq!(h.hover(Role::Image, "山").cursor, CursorIcon::ZoomIn);
+        h.click(Role::Image, "山");
+        h.settle();
+        assert_ne!(h.frame().cursor, CursorIcon::ZoomIn);
+        h.key(Key::Escape);
+        h.settle();
+        assert!(!h.app.tabs.current().document.dirty());
+    }
+}
+
+#[test]
+fn large_preview_stays_centered_and_protects_the_editor() {
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("山.png"), sample(1600, 1000).png()).unwrap();
+    let original = "![远山|240](山.png \"题注\")";
+    let mut h = open(dir.path(), original);
+    let initial = picture(&mut h, "远山");
+    h.click(Role::Image, "远山");
+    h.settle();
+    assert!(matches!(h.app.flow, Flow::Idle));
+    h.click(Role::Image, "远山");
+    h.settle();
+    assert!(matches!(h.app.flow, Flow::Preview(_)));
+    h.get(Role::Label, "山.png");
+    let first = h.get(Role::Image, "原始尺寸预览").rect();
+    assert!(first.x >= 0. && first.right() <= 1050.);
+    assert!(first.y >= 36. && first.bottom() <= 684.);
+    assert!((first.w - first.h * 1.6).abs() <= 1.);
+    assert!((first.y + first.bottom() - 720.).abs() <= 1.);
+    h.drag_at((510., 360.), (440., 310.));
+    h.settle();
+    assert_eq!(h.get(Role::Image, "原始尺寸预览").rect(), first);
+    h.scroll_at((480., 350.), 0., 60.);
+    h.settle();
+    assert_eq!(h.get(Role::Image, "原始尺寸预览").rect(), first);
+    h.key(Key::Tab);
+    h.key(Key::Delete);
+    h.type_text("预览时不写入");
+    h.shortcut(Shortcut::command('t'));
+    h.settle();
+    assert_eq!(h.app.tabs.pages.len(), 1);
+    assert_eq!(source(&h), original);
+    h.key(Key::Escape);
+    h.settle();
+    assert!(matches!(h.app.flow, Flow::Idle));
+    assert_eq!(h.get(Role::Image, "远山").rect(), initial);
+    assert!(h.find(Role::Image, "原始尺寸预览").is_none());
+    assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some(original));
+    h.click(Role::Image, "远山");
+    h.settle();
+    h.click(Role::Button, "关闭原图预览");
+    h.settle();
+    assert!(matches!(h.app.flow, Flow::Idle));
+    assert!(!h.app.tabs.current().document.dirty());
+}
+
+#[test]
+fn preview_during_an_edit_restores_the_caret_and_never_enters_undo_history() {
+    let dir = tempdir().unwrap();
+    let file = dir.path().join("空说明.png");
+    let image = sample(840, 560);
+    fs::write(&file, image.png()).unwrap();
+    let original = "![](空说明.png)";
+    let mut h = open(dir.path(), original);
+    picture(&mut h, "图片");
+    h.hover(Role::Image, "图片");
+    h.settle();
+    h.click(Role::Button, "编辑图片标记");
+    h.settle();
+    h.type_text("湖光");
+    h.settle();
+    h.key(Key::Left);
+    h.settle();
+    let before = h.get(Role::Image, "湖光").rect();
+    h.click(Role::Image, "湖光");
+    h.settle();
+    h.key(Key::Undo);
+    h.shortcut(Shortcut::command('s'));
+    h.shortcut(Shortcut::command('e'));
+    h.settle();
+    assert_eq!(h.app.tabs.current().editor.view, View::Live);
+    assert_eq!(source(&h), "![湖光](空说明.png)");
+    assert!(h.app.tabs.current().document.dirty());
+    assert_eq!(
+        fs::read_to_string(dir.path().join("图文笔记.md")).unwrap(),
+        original
+    );
+    h.key(Key::Escape);
+    h.settle();
+    assert_eq!(h.get(Role::Image, "湖光").rect(), before);
+    h.get(Role::MultilineTextInput, "当前段落");
+    h.type_text("上");
+    h.settle();
+    assert_eq!(source(&h), "![湖上光](空说明.png)");
+    h.key(Key::Undo);
+    h.settle();
+    assert_eq!(source(&h), "![湖光](空说明.png)");
+    h.key(Key::Undo);
+    h.settle();
+    assert_eq!(source(&h), original);
+    assert_eq!(fs::read(file).unwrap(), image.png());
+}
+
+#[test]
+fn closing_the_preview_preserves_a_scrolled_page_even_when_the_pointer_is_over_the_backdrop() {
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("小.png"), sample(300, 180).png()).unwrap();
+    let text = "正文段落\n\n".repeat(10);
+    let original = format!("{text}![小图](小.png)\n\n{text}");
+    let mut h = open(dir.path(), &original);
+    h.scroll_at((480., 310.), 0., 450.);
+    h.settle();
+    let before = picture(&mut h, "小图");
+    assert!(before.y > 90. && before.bottom() < 680., "{before:?}");
+    h.click(Role::Image, "小图");
+    h.settle();
+    h.click(Role::Image, "小图");
+    h.settle();
+    h.get(Role::Image, "原始尺寸预览");
+    h.scroll_at((850., 490.), 0., 225.);
+    h.settle();
+    h.click_at((850., 490.));
+    h.settle();
+    assert!(matches!(h.app.flow, Flow::Idle));
+    assert_eq!(h.get(Role::Image, "小图").rect(), before);
+    assert_eq!(source(&h), original);
+}
+
+#[test]
+fn two_images_in_one_paragraph_keep_distinct_selections_and_edits() {
+    let dir = tempdir().unwrap();
+    let png = sample(200, 100);
+    let path = dir.path().join("双图.png");
+    fs::write(&path, png.png()).unwrap();
+    let first = "![山](双图.png)";
+    let second = "![水|160](双图.png)";
+    let original = format!("左{first}中{second}右");
+    let mut h = open(dir.path(), &original);
+    picture(&mut h, "山");
+    picture(&mut h, "水");
+    h.click(Role::Image, "山");
+    h.settle();
+    assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some(first));
+    h.click(Role::Image, "水");
+    h.move_to((2., 2.));
+    h.settle();
+    assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some(second));
+    let edit = h.get(Role::Button, "编辑图片标记").rect();
+    assert!(edit.y > h.get(Role::Image, "山").rect().bottom());
+    h.click(Role::Button, "编辑图片标记");
+    h.settle();
+    h.type_text("湖");
+    h.settle();
+    assert_eq!(source(&h), original.replace("水", "湖水"));
+    assert_eq!(h.get(Role::Image, "山").rect().w, 200.);
+    assert_eq!(h.get(Role::Image, "湖水").rect().w, 160.);
+    h.click(Role::Image, "山");
+    h.settle();
+    h.key(Key::Delete);
+    h.settle();
+    assert_eq!(
+        source(&h),
+        original.replace("水", "湖水").replace(first, "")
+    );
+    h.key(Key::Undo);
+    h.settle();
+    assert_eq!(source(&h), original.replace("水", "湖水"));
+    assert_eq!(fs::read(path).unwrap(), png.png());
+}
+
+#[test]
+fn tiny_images_can_open_in_read_and_split_without_covering_the_next_line() {
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("图标.png"), sample(18, 12).png()).unwrap();
+    let original = "![图标](图标.png)\n\n下一段";
+    let mut h = open(dir.path(), original);
+    for view in ["阅读视图", "分栏模式"] {
+        select_view(&mut h, view);
+        let small = picture(&mut h, "图标");
+        h.move_to((small.x + 2., small.y + 2.));
+        h.settle();
+        assert!(h.find(Role::Button, "查看原始尺寸").is_none());
+        if let Some(button) = h.find(Role::Button, "编辑图片标记") {
+            assert!(button.rect().x >= small.right());
+            assert!(button.rect().bottom() < h.get(Role::Label, "下一段").rect().y);
+        }
+        assert_eq!(
+            h.find(Role::Button, "编辑图片标记").is_some(),
+            view == "分栏模式"
+        );
+        h.click_at((small.x + 2., small.y + 2.));
+        h.settle();
+        assert!(matches!(h.app.flow, Flow::Idle));
+        h.click_at((small.x + 2., small.y + 2.));
+        h.settle();
+        let image = h.get(Role::Image, "原始尺寸预览").rect();
+        assert_eq!((image.w, image.h), (18., 12.));
+        assert!(image.x > 400. && image.y > 250.);
+        h.click_at((20., 300.));
+        h.settle();
+        assert!(matches!(h.app.flow, Flow::Idle));
+    }
+    assert_eq!(source(&h), original);
+    assert!(!h.app.tabs.current().document.dirty());
+    let small = h.get(Role::Image, "图标").rect();
+    h.move_to((small.x + 2., small.y + 2.));
+    h.settle();
+    h.click(Role::Button, "编辑图片标记");
+    h.settle();
+    h.type_text("小");
+    h.settle();
+    assert_eq!(source(&h), original.replace("![图标]", "![小图标]"));
+    assert_eq!(h.get(Role::Image, "小图标").rect().w, 18.);
+}
+
+#[test]
+fn a_wide_banner_fits_the_window_on_a_scaled_display() {
+    let dir = tempdir().unwrap();
+    let note = dir.path().join("图文笔记.md");
+    fs::write(&note, "![横幅](横幅.png)").unwrap();
+    fs::write(dir.path().join("横幅.png"), sample(1800, 90).png()).unwrap();
+    let mut app = Fenlune::start(Some(note));
+    app.tabs.images = Settings::load(dir.path());
+    let mut h = Harness::with(Setup::new().size(440, 450).scale(1.5), app);
+    let banner = picture(&mut h, "横幅");
+    assert!(banner.w < 440. && banner.h < 22.);
+    h.hover(Role::Image, "横幅");
+    h.settle();
+    let edit = h.get(Role::Button, "编辑图片标记").rect();
+    assert!(edit.right() <= h.get(Role::Splitter, "等比调整图片大小").rect().x);
+    h.click(Role::Image, "横幅");
+    h.settle();
+    h.click(Role::Image, "横幅");
+    h.settle();
+    let image = h.get(Role::Image, "原始尺寸预览").rect();
+    assert_eq!((image.w, image.h), (440., 22.));
+    h.key(Key::Right);
+    h.settle();
+    assert_eq!(h.get(Role::Image, "原始尺寸预览").rect(), image);
+    h.key(Key::Escape);
+    h.settle();
+    assert_eq!(h.get(Role::Image, "横幅").rect(), banner);
+    assert!(!h.app.tabs.current().document.dirty());
+}
+
+#[test]
+fn dropping_existing_files_links_without_copying_and_deletes_only_the_reference() {
+    let dir = tempdir().unwrap();
+    let file = dir.path().join("湖岸.png");
+    fs::write(&file, sample(80, 40).png()).unwrap();
+    let mut h = open(dir.path(), "前\n\n尾");
+    let row = h.get(Role::Label, "尾").rect();
+    h.move_to((row.x + 80., row.y + 8.));
+    h.ctx.input.dropped = vec![file.clone(), dir.path().join("图文笔记.md")];
+    h.frame();
+    h.settle();
+    assert_eq!(source(&h), "前\n\n尾![湖岸](湖岸.png)");
+    picture(&mut h, "湖岸");
+    h.key(Key::Backspace);
+    h.settle();
+    assert_eq!(source(&h), "前\n\n尾");
+    assert_eq!(dir.path().read_dir().unwrap().count(), 2);
+    assert!(file.is_file());
+}
+
+#[test]
+fn saving_a_copy_in_another_folder_preserves_local_image_targets_but_leaves_examples_alone() {
+    let dir = tempdir().unwrap();
+    let png = sample(132, 44);
+    let file = dir.path().join("图 1.png");
+    fs::write(&file, png.png()).unwrap();
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = server.local_addr().unwrap();
+    let original = format!(
+        "![一|99](<图 1.png> \"说明\")\n\n`![示意](<图 1.png>)`\n\n[文档](a.md)\n\n![二](missing.png)\n\n![三](http://{host}/test.png)"
+    );
+    let mut h = open(dir.path(), &original);
+    let folder = dir.path().join("另存");
+    fs::create_dir(&folder).unwrap();
+    let copy = folder.join("拷贝.md");
+    h.shortcut(Shortcut::command('s').shift());
+    choose_path(&mut h, vec![copy.clone()]);
+    h.settle();
+    let expected = original.replacen("<图 1.png>", "<../图 1.png>", 1);
+    assert_eq!(fs::read_to_string(&copy).unwrap(), expected);
+    assert_eq!(source(&h), expected);
+    assert_eq!(
+        fs::read_to_string(dir.path().join("图文笔记.md")).unwrap(),
+        original
+    );
+    assert_eq!(fs::read(file).unwrap(), png.png());
+    assert_eq!(folder.read_dir().unwrap().count(), 1);
+    let mut reopened = Harness::new(Fenlune::start(Some(copy)));
+    let r = picture(&mut reopened, "一");
+    assert_eq!((r.w, r.h), (99., 33.));
+}
+
+#[test]
+fn window_reflow_caps_oversized_images_and_zoom_uses_the_visible_width() {
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("wide.png"), sample(1680, 420).png()).unwrap();
+    let original = "![宽幅](wide.png)";
+    let mut h = open(dir.path(), original);
+    h.resize(1440, 850);
+    let large = picture(&mut h, "宽幅");
+    assert_eq!((large.w, large.h), (700., 175.));
+    h.resize(580, 620);
+    h.settle();
+    let narrow = picture(&mut h, "宽幅");
+    assert!(
+        narrow.w > 40. && narrow.w < 580. && narrow.right() <= 580.,
+        "{narrow:?}"
+    );
+    assert!((narrow.w - 4. * narrow.h).abs() <= 2.);
+    assert_eq!(source(&h), original);
+    assert!(!h.app.tabs.current().document.dirty());
+    h.secondary_click(Role::Image, "宽幅");
+    h.settle();
+    assert!(h.get(Role::MenuItem, "放大图片").node.is_disabled());
+    h.click(Role::MenuItem, "缩小图片");
+    h.settle();
+    let small = picture(&mut h, "宽幅");
+    assert!(
+        (small.w - narrow.w * 0.8).abs() <= 1.,
+        "{narrow:?} → {small:?}"
+    );
+    h.secondary_click(Role::Image, "宽幅");
+    h.settle();
+    h.click(Role::MenuItem, "恢复原始尺寸");
+    h.settle();
+    assert_eq!(source(&h), original);
+    h.resize(1050, 720);
+    h.settle();
+    select_view(&mut h, "分栏模式");
+    let split = picture(&mut h, "宽幅");
+    assert!(split.w < 525. && split.right() <= 1050., "{split:?}");
+    assert!((split.w - 4. * split.h).abs() <= 2.);
+    assert_eq!(source(&h), original);
+}
+
+#[test]
+fn clipboard_image_does_not_write_in_a_code_block_reading_mode_or_search() {
+    let dir = tempdir().unwrap();
+    let mut h = draft(dir.path(), View::Live);
+    let code = "~~~\nabc\n~~~";
+    h.type_text(code);
+    h.app.app.tabs.current_mut().editor.jump(5);
+    h.settle();
+    h.shortcut(Shortcut::command('v'));
+    h.settle();
+    assert_eq!(h.app.source(), code);
+    h.shortcut(Shortcut::command('f'));
+    h.settle();
+    h.shortcut(Shortcut::command('v'));
+    h.settle();
+    assert_eq!(h.app.source(), code);
+    let mut h = draft(dir.path(), View::Read);
+    h.shortcut(Shortcut::command('v'));
+    h.settle();
+    assert_eq!(h.app.source(), "");
+    assert!(!dir.path().join("images").exists());
+}
+
+#[test]
+fn missing_or_unsupported_images_keep_clickable_labels_and_never_dirty_the_source() {
+    let dir = tempdir().unwrap();
+    let original = "![远图](ftp://invalid/1.png)\n\n![缺图](空白.png)";
+    let mut h = open(dir.path(), original);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while h.find(Role::Label, "缺图 · 图片不可用").is_none() {
+        h.frame();
+        assert!(Instant::now() < deadline, "损坏或丢失的图片不应一直加载");
+        std::thread::yield_now();
+    }
+    h.settle();
+    h.click(Role::Label, "远图 · 图片不可用");
+    h.settle();
+    assert!(h.find(Role::MultilineTextInput, "当前段落").is_some());
+    assert_eq!(source(&h), original);
+    assert!(!h.app.tabs.current().document.dirty());
+}
+
+#[cfg(windows)]
+fn serve_image(listener: &TcpListener, data: &[u8]) {
+    let (mut socket, _) = listener.accept().unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut buf = [0u8; 2048];
+    let n = socket.read(&mut buf).unwrap();
+    let request = String::from_utf8_lossy(&buf[..n]);
+    assert!(request.starts_with("GET /1000?size=large "), "{request}");
+    write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", data.len()).unwrap();
+    socket.write_all(data).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn only_rendered_markdown_images_start_a_download() {
+    let dir = tempdir().unwrap();
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = server.local_addr().unwrap();
+    let url = format!("http://{host}/1000?size=large");
+    let raw = format!(
+        "`![示例](http://{host}/inline)`\n\n```md\n![代码](http://{host}/code)\n```\n\n{}![末图]({url})",
+        "正文\n\n".repeat(250)
+    );
+    let mut h = open(dir.path(), &raw);
+    assert!(h.find(Role::Label, "末图 · 正在载入").is_none());
+    select_view(&mut h, "源码视图");
+    h.shortcut(Shortcut::command(Key::End));
+    h.settle();
+    server.set_nonblocking(true).unwrap();
+    assert!(
+        server.accept().is_err(),
+        "代码、远处的图片和源码视图不应发起下载"
+    );
+    server.set_nonblocking(false).unwrap();
+    let service = thread::spawn(move || serve_image(&server, sample(84, 42).png()));
+    select_view(&mut h, "源码视图");
+    h.shortcut(Shortcut::command(Key::End));
+    let actual = picture(&mut h, "末图");
+    assert_eq!((actual.w, actual.h), (84., 42.));
+    assert_eq!(source(&h), raw);
+    service.join().unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn a_visible_remote_image_loads_once_across_views_and_supports_preview_resize_and_undo() {
+    let dir = tempdir().unwrap();
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/1000?size=large", server.local_addr().unwrap());
+    let raw = format!("![远图]({url})\n\n![缩略图|120]({url})");
+    let service = thread::spawn(move || {
+        serve_image(&server, sample(320, 160).png());
+        server
+    });
+    let mut h = open(dir.path(), &raw);
+    let actual = picture(&mut h, "远图");
+    let thumb = picture(&mut h, "缩略图");
+    assert_eq!(
+        (actual.w, actual.h, thumb.w, thumb.h),
+        (320., 160., 120., 60.)
+    );
+    let server = service.join().unwrap();
+    for view in ["阅读视图", "分栏模式", "分栏模式"] {
+        select_view(&mut h, view);
+        h.settle();
+        h.get(Role::Image, "远图");
+        h.get(Role::Image, "缩略图");
+    }
+    h.click(Role::Image, "远图");
+    h.settle();
+    h.click(Role::Image, "远图");
+    h.settle();
+    h.get(Role::Image, "原始尺寸预览");
+    h.key(Key::Escape);
+    h.settle();
+    assert_eq!(source(&h), raw);
+    assert!(!h.app.tabs.current().document.dirty());
+    h.secondary_click(Role::Image, "远图");
+    h.settle();
+    assert!(
+        h.get(Role::MenuItem, "在系统资源管理器中显示")
+            .node
+            .is_disabled()
+    );
+    h.click(Role::MenuItem, "缩小图片");
+    h.settle();
+    assert_eq!(source(&h), raw.replacen("远图", "远图|256", 1));
+    h.key(Key::Undo);
+    h.settle();
+    assert_eq!(source(&h), raw);
+    assert!(!dir.path().join("images").exists() && !dir.path().join("assets").exists());
+    server.set_nonblocking(true).unwrap();
+    assert!(server.accept().is_err(), "同一地址在多个视图中不应重复下载");
+}
+
+#[cfg(windows)]
+#[test]
+fn failed_remote_image_waits_for_retry_while_local_images_and_typing_still_work() {
+    let dir = tempdir().unwrap();
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/1000?size=large", server.local_addr().unwrap());
+    let raw = format!("![网络]({url})\n\n![本地](小图.png)\n\n正文");
+    fs::write(dir.path().join("小图.png"), sample(48, 24).png()).unwrap();
+    let mut h = open(dir.path(), &raw);
+    picture(&mut h, "本地");
+    h.get(Role::Label, "网络 · 正在载入");
+    h.shortcut(Shortcut::command(Key::End));
+    h.type_text("续写");
+    h.settle();
+    assert_eq!(source(&h), format!("{raw}续写"));
+    let service = thread::spawn(move || {
+        serve_image(&server, b"<html>not an image</html>");
+        serve_image(&server, sample(90, 30).png());
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while h.find(Role::Label, "网络 · 加载失败，点击重试").is_none() {
+        assert!(Instant::now() < deadline);
+        h.frame();
+        thread::yield_now();
+    }
+    h.settle();
+    h.click(Role::Label, "网络 · 加载失败，点击重试");
+    let result = picture(&mut h, "网络");
+    assert_eq!((result.w, result.h), (90., 30.));
+    assert_eq!(source(&h), format!("{raw}续写"));
+    service.join().unwrap();
+}
