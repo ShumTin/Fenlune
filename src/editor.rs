@@ -11,7 +11,7 @@ use self::history::History;
 pub(crate) use self::link::image_reference;
 pub(crate) use self::link::{Decision as LinkDecision, Link};
 use self::live::Paragraph;
-pub(crate) use self::menu::EditCommand;
+pub(crate) use self::menu::{EditCommand, format_shortcuts};
 pub(crate) use self::pictures::{Gallery, ImageAction, ImageCache, ImagePreview};
 
 mod commands;

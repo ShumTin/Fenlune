@@ -12,7 +12,8 @@ pub(crate) const HEIGHT: f32 = 41.0;
 const TAB_HEIGHT: f32 = 35.0;
 const FLARE: f32 = 10.0;
 const BUTTON: f32 = 30.0;
-const CAPTION: f32 = 40.0;
+pub(crate) const CAPTION: f32 = 40.0;
+pub(crate) const WINDOW_CONTROLS_WIDTH: f32 = 3.0 * CAPTION;
 
 pub(crate) struct TabInfo<'a> {
     pub id: u64,
@@ -48,7 +49,7 @@ pub(crate) fn title_bar(
     } else {
         sidebar_width.max(156.0)
     };
-    let room = width - left - 2.0 * BUTTON - 3.0 * CAPTION - 12.0;
+    let room = width - left - 2.0 * BUTTON - WINDOW_CONTROLS_WIDTH - 12.0;
 
     ui.stack()
         .w_fill()
@@ -153,7 +154,7 @@ fn tab_controls(ui: &mut Ui<'_>, tabs: &[TabInfo<'_>], active: u64) -> Option<Ti
     chosen.or(new.then_some(TitleAction::NewTab))
 }
 
-fn window_controls(ui: &mut Ui<'_>) {
+pub(crate) fn window_controls(ui: &mut Ui<'_>) {
     let theme = Theme {
         control_height: CAPTION,
         radius: 0.0,

@@ -42,6 +42,13 @@ fn file_tips_follow_the_appearance_and_keep_normal_size_over_compact_rows() {
         assert_eq!(background > 215, !theme.is_dark());
         let left = tip.x as usize;
         let right = tip.right() as usize;
+        // 圆角内侧应与中间的底色一致，不能透出外阴影。
+        for x in [left + 3, right - 4] {
+            for y in [tip.y as usize + 3, tip.bottom() as usize - 4] {
+                let corner = frame.pixels[y * frame.width as usize + x] & 255;
+                assert_eq!(corner, background, "路径提示圆角内侧 ({x}, {y})");
+            }
+        }
         for edge in [left, right - 1] {
             assert!(
                 pixel(edge).abs_diff(background) > 25,

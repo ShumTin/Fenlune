@@ -36,6 +36,7 @@ fn window_options(app: &Fenlune) -> Options {
     let options = Options::new(tabs::NEW_TAB)
         .min_size(app::MIN_WINDOW_WIDTH, app::MIN_WINDOW_HEIGHT)
         .decorations(false)
+        .appearance(app.appearance())
         .locale(style::locale())
         .fonts(style::fonts())
         .themes(style::light(), style::dark());

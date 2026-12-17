@@ -3,7 +3,7 @@ use cpui_test::{Harness, Role, Setup};
 
 use crate::app::Fenlune;
 use crate::style;
-use crate::tests::{draft, select_view};
+use crate::tests::{change_body_size, draft, select_view};
 
 const LISTS: &str = "1. 编号\n- 圆点\n- [ ] 待办\n- [x] 完成\n\n下段";
 
@@ -720,11 +720,7 @@ fn reflow_keeps_the_first_visible_paragraph_when_the_cursor_is_out_of_view() {
     h.ctx.set_text_scale(TextScale::Fixed(1.25));
     h.settle();
     assert_anchor(&h);
-    h.click(Role::Button, "写作设置");
-    h.settle();
-    h.click(Role::Button, "增大字号");
-    h.key(Key::Escape);
-    h.settle();
+    change_body_size(&mut h, 1);
     assert_anchor(&h);
     assert_eq!(h.app.tabs.current().document.source, raw);
 }
@@ -824,16 +820,7 @@ fn file_title_matches_the_first_heading_at_each_text_scale() {
         h.type_text(&format!("# {name}\n\n正文"));
         h.settle();
         if size != 16 {
-            h.click(Role::Button, "写作设置");
-            h.settle();
-            for _ in size..16 {
-                h.click(Role::Button, "减小字号");
-            }
-            for _ in 16..size {
-                h.click(Role::Button, "增大字号");
-            }
-            h.key(Key::Escape);
-            h.settle();
+            change_body_size(&mut h, size - 16);
         }
         let title = h.get(Role::TextInput, "文件名").rect();
         let first_heading = |h: &Harness<Fenlune>| {

@@ -29,6 +29,30 @@ pub(crate) fn draft(source: &str) -> Harness<Fenlune> {
     h
 }
 
+pub(crate) fn change_body_size(h: &mut Harness<Fenlune>, steps: i32) {
+    let windows = h.click(Role::Button, "设置").open_windows;
+    let id = Window::named("settings");
+    assert_eq!(windows.len(), 1);
+    assert_eq!(windows[0].0, id);
+    // 两个原生窗口各有焦点、布局和输入队列，只有应用状态共享。
+    let mut settings = Harness::new(Fenlune::default());
+    settings.ctx.set_windows(id, &[Window::MAIN, id]);
+    std::mem::swap(&mut settings.app, &mut h.app);
+    settings.settle();
+    let button = if steps < 0 {
+        "减小字号"
+    } else {
+        "增大字号"
+    };
+    for _ in 0..steps.unsigned_abs() {
+        settings.click(Role::Button, button);
+    }
+    assert!(settings.key(Key::Escape).request_close);
+    assert!(settings.app.close_requested(id));
+    std::mem::swap(&mut settings.app, &mut h.app);
+    h.settle();
+}
+
 pub(crate) fn folder_link(h: &Harness<Fenlune>, name: &str) -> Element {
     let top = h.get(Role::Button, "文件夹").rect().bottom();
     h.all(Role::Link)

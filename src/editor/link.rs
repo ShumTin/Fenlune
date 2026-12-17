@@ -155,7 +155,7 @@ impl Editor {
         let scroll = ui.scroll_offset(input);
         bounds.y -= scroll;
         bounds.h += scroll;
-        let Some(at) = hit::character_at(
+        let Some(hit) = hit::character_at(
             ui,
             source,
             0..source.len(),
@@ -167,9 +167,9 @@ impl Editor {
             return;
         };
         let reader = self.reader.get_or_insert_with(|| Reader::parse(source));
-        self.open_link = reader.blocks[reader.block_at(at)]
-            .link_at(at)
-            .map(str::to_owned);
+        self.open_link = reader.blocks[reader.block_at(hit.offset)]
+            .link_at(hit.offset)
+            .map(|link| link.address.to_owned());
     }
 
     pub(crate) fn insert_image(

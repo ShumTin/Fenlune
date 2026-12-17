@@ -4,7 +4,7 @@ use std::ops::Range;
 use cpui::{Font, Key, Rect, TextSelection, Ui};
 
 use crate::reader::{
-    Block, Fragment, Inline, InlineStyle, TextHighlight, draw_fragments, hit, mixed,
+    Block, Fragment, Inline, InlineStyle, LinkTarget, TextHighlight, draw_fragments, hit, mixed,
 };
 
 use super::format::Edit;
@@ -203,14 +203,14 @@ impl<'a> Projection<'a> {
         )
     }
 
-    pub(super) fn character_at(
+    pub(super) fn link_at(
         &self,
         ui: &Ui<'_>,
         bounds: Rect,
         point: (f32, f32),
         advance: f32,
-    ) -> Option<usize> {
-        let at = hit::character_at(
+    ) -> Option<(LinkTarget<'a>, Rect)> {
+        let hit = hit::character_at(
             ui,
             &self.text,
             0..self.text.len(),
@@ -219,7 +219,9 @@ impl<'a> Projection<'a> {
             point,
             advance,
         )?;
-        Some(self.selected(at..at).start)
+        let offset = self.selected(hit.offset..hit.offset).start;
+        let link = self.block?.link_at(offset)?;
+        Some((link, hit.link_anchor(self.visible(link.start))))
     }
 
     pub fn offset_at(&self, ui: &Ui<'_>, bounds: Rect, point: (f32, f32), advance: f32) -> usize {

@@ -11,7 +11,7 @@ use crate::editor::View;
 use crate::style;
 use crate::workflow::Flow;
 
-use super::{choose_path, select_view};
+use super::{change_body_size, choose_path, select_view};
 
 fn open(h: &mut Harness<Fenlune>, path: &Path) {
     h.shortcut(Shortcut::command('o'));
@@ -670,11 +670,7 @@ fn settings_and_theme_preserve_the_selected_text_and_resume_typing() {
         .set_themes(crate::style::light(), crate::style::dark());
     h.type_text("第一稿🌙");
     h.shortcut(Shortcut::new(Key::Left).shift());
-    h.click(Role::Button, "写作设置");
-    h.settle();
-    h.click(Role::Button, "增大字号");
-    h.key(Key::Escape);
-    h.settle();
+    change_body_size(&mut h, 1);
     h.click(Role::Button, "切换到深色");
     h.settle();
     assert!(h.ctx.theme().is_dark());

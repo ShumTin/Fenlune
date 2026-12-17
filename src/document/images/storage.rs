@@ -11,36 +11,40 @@ use crate::reader::Reader;
 
 use super::{MAX_FILE, file_address, local_path, relative_to, resolve};
 
-#[derive(Clone, Copy, Default, PartialEq)]
-enum Location {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Location {
     #[default]
     Shared,
     Assets,
 }
 
-#[derive(Clone, Copy, Default, PartialEq)]
-enum Reference {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Reference {
     #[default]
     Auto,
     Relative,
     Absolute,
 }
 
-#[derive(Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Settings {
-    location: Location,
-    reference: Reference,
+    pub location: Location,
+    pub reference: Reference,
     shared: Option<PathBuf>,
     staging: Option<PathBuf>,
 }
 
 impl Settings {
-    pub(crate) fn load(root: &Path) -> Self {
-        let mut settings = Self {
+    pub(crate) fn defaults(root: &Path) -> Self {
+        Self {
             shared: Some(root.join("images")),
             staging: Some(root.join("draft-images")),
             ..Self::default()
-        };
+        }
+    }
+
+    pub(crate) fn load(root: &Path) -> Self {
+        let mut settings = Self::defaults(root);
         if let Ok(text) = fs::read_to_string(root.join("images.ini")) {
             for line in text.trim_start_matches('\u{feff}').lines() {
                 let Some((key, value)) = line.split_once('=') else {
@@ -62,16 +66,39 @@ impl Settings {
         settings
     }
 
-    fn directory(&self, document: Option<&Path>) -> io::Result<PathBuf> {
-        match self.location {
-            Location::Shared => self.shared.clone(),
-            Location::Assets => match document {
-                Some(path) => path.parent().map(|dir| dir.join("assets")),
-                None => self.staging.clone(),
-            },
+    pub(crate) fn shared(&self) -> Option<&Path> {
+        self.shared.as_deref()
+    }
+
+    pub(crate) fn choose_directory(&mut self, dir: PathBuf) -> Result<(), &'static str> {
+        if !local_path(&dir) || !dir.is_dir() {
+            return Err("请选择本机上可用的文件夹。");
         }
-        .filter(|dir| local_path(dir))
-        .ok_or_else(|| io::Error::other("图片目录不可用，请在 images.ini 中指定本机绝对路径。"))
+        let Some(text) = dir.to_str() else {
+            return Err("文件夹名称无法写入 UTF-8 配置。");
+        };
+        if text.trim() != text || text.contains(['\r', '\n']) {
+            return Err("文件夹路径不能以空白结尾或包含换行符。");
+        }
+        self.shared = Some(dir);
+        Ok(())
+    }
+
+    pub(crate) fn reset_directory(&mut self, root: &Path) {
+        self.shared = Some(root.join("images"));
+    }
+
+    pub(crate) fn example(&self, note: &Path) -> io::Result<String> {
+        let file = self.directory(Some(note))?.join("shot-示例.png");
+        Ok(self.screenshot_address(Some(note), &file))
+    }
+
+    fn directory(&self, document: Option<&Path>) -> io::Result<PathBuf> {
+        match (self.location, document) {
+            (Location::Shared, _) => local_directory(self.shared.clone()),
+            (Location::Assets, Some(note)) => assets_directory(note),
+            (Location::Assets, None) => local_directory(self.staging.clone()),
+        }
     }
 
     // 已有文件只建立引用。未指定引用方式时，保留同盘优先使用相对路径的行为。
@@ -144,21 +171,22 @@ impl Settings {
             if !is_shot(&file) {
                 continue;
             }
-            let target = if self.staging.is_some() && file.parent() == self.staging.as_deref() {
+            let replacement = if self.staging.is_some() && file.parent() == self.staging.as_deref()
+            {
+                // 暂存截图已选择随文稿存放，首次保存前更换全局目录不应改变它的去向。
                 if !staged.contains_key(&file) {
-                    let dir = self.directory(Some(note))?;
+                    let dir = assets_directory(note)?;
                     staged.insert(file.clone(), transfer(&file, &dir)?);
                 }
-                &staged[&file]
+                self.existing(Some(note), &staged[&file])
             } else if self.reference == Reference::Relative
                 && self.shared.is_some()
                 && file.parent() == self.shared.as_deref()
             {
-                &file
+                self.existing(Some(note), &file)
             } else {
                 continue;
             };
-            let replacement = self.screenshot_address(Some(note), target);
             if source[range.clone()] != replacement {
                 result
                     .get_or_insert_with(|| source.to_owned())
@@ -167,6 +195,15 @@ impl Settings {
         }
         Ok(result)
     }
+}
+
+fn assets_directory(note: &Path) -> io::Result<PathBuf> {
+    local_directory(note.parent().map(|dir| dir.join("assets")))
+}
+
+fn local_directory(dir: Option<PathBuf>) -> io::Result<PathBuf> {
+    dir.filter(|path| local_path(path))
+        .ok_or_else(|| io::Error::other("图片目录不可用，请在设置中选择本机文件夹。"))
 }
 
 fn is_shot(file: &Path) -> bool {

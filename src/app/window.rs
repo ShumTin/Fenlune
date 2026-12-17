@@ -115,7 +115,7 @@ fn parse(text: &str) -> Option<(Rect, bool)> {
     Some((Rect::new(x, y, w, h), maximized))
 }
 
-fn initial_bounds((x, y): (f32, f32), size: (f32, f32), work: Rect) -> Rect {
+pub(super) fn initial_bounds((x, y): (f32, f32), size: (f32, f32), work: Rect) -> Rect {
     let w = size.0.min(work.w);
     let h = size.1.min(work.h);
     let x = x.clamp(work.x, work.x + (work.w - w));

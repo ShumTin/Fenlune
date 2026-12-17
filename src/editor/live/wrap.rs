@@ -99,7 +99,7 @@ mod tests {
 
     use crate::app::Fenlune;
     use crate::style;
-    use crate::tests::{draft, select_view};
+    use crate::tests::{change_body_size, draft, select_view};
 
     fn code_draft(source: &str) -> Harness<Fenlune> {
         let setup = Setup::new().theme(style::light()).fonts(style::fonts());
@@ -120,11 +120,7 @@ mod tests {
             let mut h = code_draft(&raw);
             h.resize(960, 680);
             if body != 16 {
-                h.click(Role::Button, "写作设置");
-                for _ in 16..body {
-                    h.click(Role::Button, "增大字号");
-                }
-                h.key(Key::Escape);
+                change_body_size(&mut h, body - 16);
             }
             h.settle();
             let check = |h: &Harness<Fenlune>| {

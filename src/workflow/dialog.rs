@@ -24,9 +24,9 @@ pub(crate) fn owner(ui: &Ui<'_>) -> Option<HWND> {
     Some(HWND(handle.hwnd.get() as _))
 }
 
-pub(super) fn show(ui: &Ui<'_>, picker: &FileDialog) -> std::result::Result<Option<PathBuf>, ()> {
+pub(crate) fn show(ui: &Ui<'_>, picker: &FileDialog) -> std::result::Result<Option<PathBuf>, ()> {
     let hwnd = owner(ui).ok_or(())?;
-    // 在主窗口所属线程显示系统模态框。沿用原窗口的消息队列，避免跨线程绑定输入。
+    // 在发起选择的窗口所属线程显示系统模态框，避免跨线程绑定输入。
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
         .ok()
         .map_err(|_| ())?;
@@ -72,7 +72,7 @@ fn configure(picker: &FileDialog) -> Result<IFileDialog> {
 }
 
 fn choose(hwnd: HWND, dialog: &IFileDialog) -> Result<Option<PathBuf>> {
-    // 指定创建它的主窗口为所有者，层级由系统维护，切换应用时不抢占其他程序。
+    // 指定发起选择的窗口为所有者，层级由系统维护，切换应用时不抢占其他程序。
     unsafe {
         if let Err(error) = dialog.Show(Some(hwnd)) {
             if error.code() == ERROR_CANCELLED.to_hresult() {

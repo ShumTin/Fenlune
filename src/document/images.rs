@@ -7,7 +7,7 @@ use percent_encoding::percent_decode_str;
 
 use crate::reader::links;
 
-pub(crate) use self::storage::Settings;
+pub(crate) use self::storage::{Location, Reference, Settings};
 
 #[cfg(windows)]
 mod remote;

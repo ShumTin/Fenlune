@@ -44,6 +44,12 @@ pub(crate) struct Block {
 }
 
 #[derive(Clone, Copy)]
+pub(crate) struct LinkTarget<'a> {
+    pub start: usize,
+    pub address: &'a str,
+}
+
+#[derive(Clone, Copy)]
 #[cfg_attr(test, derive(Debug, PartialEq))]
 pub(crate) struct Bullet {
     pub marker: usize,
@@ -915,14 +921,23 @@ impl Block {
         matches!(self.body, Body::Prose(..))
     }
 
-    pub(crate) fn link_at(&self, offset: usize) -> Option<&str> {
+    pub(crate) fn link_at(&self, offset: usize) -> Option<LinkTarget<'_>> {
         let Body::Prose(_, runs) = &self.body else {
             return None;
         };
-        runs.iter()
+        let target = runs
+            .iter()
             .find(|run| run.span.contains(&offset) && run.target.is_some())?
             .target
-            .as_deref()
+            .as_ref()?;
+        // 同一链接的各个样式片段共享地址，两个地址相同的独立链接仍有各自的起点。
+        let first = runs
+            .iter()
+            .find(|run| run.target.as_ref().is_some_and(|t| Arc::ptr_eq(t, target)))?;
+        Some(LinkTarget {
+            start: first.span.start,
+            address: target,
+        })
     }
 
     pub(crate) fn has_links(&self) -> bool {

@@ -239,6 +239,35 @@ impl Icon {
     ]);
     pub(crate) const SEARCH: Self =
         Self(&["m21 21-4.34-4.34", "M3 11a8 8 0 1 0 16 0a8 8 0 1 0 -16 0Z"]);
+    pub(crate) const INFO: Self = Self(&[
+        "M2 12a10 10 0 1 0 20 0a10 10 0 1 0 -20 0Z",
+        "M12 16v-4",
+        "M12 8h.01",
+    ]);
+    pub(crate) const KEYBOARD: Self = Self(&[
+        "M10 8h.01",
+        "M12 12h.01",
+        "M14 8h.01",
+        "M16 12h.01",
+        "M18 8h.01",
+        "M6 8h.01",
+        "M7 16h10",
+        "M8 12h.01",
+        "M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2H4a2 2 0 0 1 -2 -2V6a2 2 0 0 1 2 -2Z",
+    ]);
+    pub(crate) const MONITOR: Self = Self(&[
+        "M4 3h16a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2H4a2 2 0 0 1 -2 -2V5a2 2 0 0 1 2 -2Z",
+        "M8 21h8",
+        "M12 17v4",
+    ]);
+    pub(crate) const ROTATE_CCW: Self = Self(&[
+        "M3 12a9 9 0 1 0 9 -9a9.75 9.75 0 0 0 -6.74 2.74L3 8",
+        "M3 3v5h5",
+    ]);
+    pub(crate) const SETTINGS: Self = Self(&[
+        "M9.671 4.136a2.34 2.34 0 0 1 4.659 0a2.34 2.34 0 0 0 3.319 1.915a2.34 2.34 0 0 1 2.33 4.033a2.34 2.34 0 0 0 0 3.831a2.34 2.34 0 0 1 -2.33 4.033a2.34 2.34 0 0 0 -3.319 1.915a2.34 2.34 0 0 1 -4.659 0a2.34 2.34 0 0 0 -3.32 -1.915a2.34 2.34 0 0 1 -2.33 -4.033a2.34 2.34 0 0 0 0 -3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319 -1.915Z",
+        "M9 12a3 3 0 1 0 6 0a3 3 0 1 0 -6 0Z",
+    ]);
     pub(crate) const SETTINGS_2: Self = Self(&[
         "M14 17H5",
         "M19 7h-9",
@@ -329,6 +358,11 @@ impl Icon {
         Self::REPLACE,
         Self::SAVE,
         Self::SEARCH,
+        Self::INFO,
+        Self::KEYBOARD,
+        Self::MONITOR,
+        Self::ROTATE_CCW,
+        Self::SETTINGS,
         Self::SETTINGS_2,
         Self::SQUARE,
         Self::SUN,

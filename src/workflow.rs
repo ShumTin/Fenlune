@@ -14,6 +14,8 @@ use crate::tabs::Tab;
 
 #[cfg(windows)]
 pub(crate) use self::dialog::owner as window_handle;
+#[cfg(windows)]
+pub(crate) use self::dialog::show as show_system_dialog;
 pub(crate) use self::explorer::Reveal;
 
 #[cfg(windows)]
@@ -29,6 +31,7 @@ pub(crate) enum Command {
     Save,
     SaveAs,
     Close,
+    Settings,
     ExportPdf,
     ExportHtml,
     InsertImage,
@@ -105,11 +108,15 @@ const PROMPT: &str = "file-prompt";
 
 impl Command {
     fn enabled(self, tab: &TabInfo<'_>) -> bool {
-        !tab.start || matches!(self, Self::New | Self::Open | Self::Folder | Self::Close)
+        !tab.start
+            || matches!(
+                self,
+                Self::New | Self::Open | Self::Folder | Self::Close | Self::Settings
+            )
     }
 }
 
-pub(crate) fn commands() -> [(Command, &'static str, Icon, Shortcut); 6] {
+pub(crate) fn commands() -> [(Command, &'static str, Icon, Shortcut); 7] {
     [
         (
             Command::New,
@@ -137,6 +144,12 @@ pub(crate) fn commands() -> [(Command, &'static str, Icon, Shortcut); 6] {
             Shortcut::command('s').shift(),
         ),
         (Command::Close, "关闭标签", Icon::X, Shortcut::command('w')),
+        (
+            Command::Settings,
+            "设置",
+            Icon::SETTINGS,
+            Shortcut::command(','),
+        ),
     ]
 }
 
@@ -158,6 +171,9 @@ pub(crate) fn file_menu(ui: &mut Ui<'_>, tab: &TabInfo<'_>) -> Option<Command> {
     let mut command = None;
     ui.dropdown_menu(&trigger).children(|ui| {
         for (action, label, icon, shortcut) in commands() {
+            if action == Command::Settings {
+                ui.menu_separator();
+            }
             if icon
                 .menu(ui, label)
                 .shortcut(shortcut)
@@ -169,6 +185,14 @@ pub(crate) fn file_menu(ui: &mut Ui<'_>, tab: &TabInfo<'_>) -> Option<Command> {
         }
     });
     command
+}
+
+pub(crate) fn chosen_path(ui: &Ui<'_>, key: &str) -> Option<Result<Option<PathBuf>, ()>> {
+    Some(match ui.file_dialog_outcome(key)? {
+        FileDialogOutcome::Chosen([path]) => Ok(Some(path.clone())),
+        FileDialogOutcome::Cancelled => Ok(None),
+        _ => Err(()),
+    })
 }
 
 impl Fenlune {
@@ -203,6 +227,7 @@ impl Fenlune {
             Command::Save => self.flow = Flow::Saving(save),
             Command::SaveAs => self.pick(ui, Picker::Save(save)),
             Command::Close => self.close_tab(id),
+            Command::Settings => self.open_settings(ui),
             Command::Find => self.tabs.current_mut().editor.open_find(),
             Command::Replace => self.tabs.current_mut().editor.open_replace(),
             Command::ExportPdf => self.pick(ui, Picker::ExportPdf(id)),
@@ -384,11 +409,8 @@ impl Fenlune {
             #[cfg(windows)]
             Flow::SystemDialog(request, picker) => (request, dialog::show(ui, picker)),
             Flow::Picking(request) => {
-                let result = match ui.file_dialog_outcome(PICKER) {
-                    Some(FileDialogOutcome::Chosen([path])) => Ok(Some(path.clone())),
-                    Some(FileDialogOutcome::Cancelled) => Ok(None),
-                    Some(_) => Err(()),
-                    None => return,
+                let Some(result) = chosen_path(ui, PICKER) else {
+                    return;
                 };
                 (request, result)
             }

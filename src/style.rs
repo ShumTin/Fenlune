@@ -1,8 +1,12 @@
 use std::fmt::Display;
 
-use cpui::{Color, FontSet, FontSpec, Locale, Response, Theme, Ui};
 #[cfg(test)]
-use cpui::{Font, FontSystem};
+use cpui::FontSystem;
+use cpui::accesskit::Role;
+use cpui::{
+    Color, Element, Font, FontSet, FontSpec, Locale, Place, Rect, Response, Sizing, Text, Theme,
+    Ui, Widget,
+};
 #[cfg(all(test, windows))]
 use cpui_test::{Harness, Setup};
 
@@ -14,19 +18,55 @@ pub(crate) const CODE_SCALE: f32 = 0.85;
 
 pub(crate) fn tooltip(ui: &mut Ui<'_>, target: &Response, text: impl Display) {
     ui.tooltip_with(target, &text).children(|ui| {
-        let theme = ui.theme();
-        let edge = theme.tooltip.mix(theme.tooltip_foreground, 0.22);
-        // 边框覆盖提示框的外沿，不占用文字空间，也不改变悬停命中范围。
-        ui.column()
-            .absolute()
-            .inset(0)
-            .rounded_sm()
-            .border(1, edge)
-            .shadow(6, 0, theme.shadow);
-        ui.text(&text)
-            .text_sm()
-            .text_color(theme.tooltip_foreground);
+        tooltip_content(ui, &text);
     });
+}
+
+fn tooltip_content<'u, 'a>(ui: &'u mut Ui<'a>, text: impl Display) -> Element<'u, 'a, Text> {
+    let theme = ui.theme();
+    let edge = theme.tooltip.mix(theme.tooltip_foreground, 0.22);
+    // 阴影会画进圆角所在的方形区域，需要在同一层用底色盖住内侧。
+    ui.column()
+        .absolute()
+        .inset(0)
+        .bg(theme.tooltip)
+        .rounded_sm()
+        .border(1, edge)
+        .shadow(6, 0, theme.shadow);
+    ui.text(text).text_sm().text_color(theme.tooltip_foreground)
+}
+
+// 正文里的多个链接共用一个段落控件，按各自的文字位置放置提示框。
+struct LinkTooltip<'a> {
+    anchor: Rect,
+    address: &'a str,
+}
+
+impl Widget for LinkTooltip<'_> {
+    fn show(self, ui: &mut Ui<'_>) -> Response {
+        let theme = ui.theme();
+        let (width, height) = ui.window_size();
+        let (line, advance) = text_metrics(ui, theme.font_size_sm);
+        // 预留上下内边距各 4 像素，以及 CPUI 在链接和窗口两端各留的 4 像素。
+        let room = self.anchor.y.max(height - self.anchor.bottom()) - 16.;
+        let lines = 1 + ((room - line) / advance) as u32;
+        ui.overlay(Place::Below(self.anchor))
+            .max_w((320. * theme.text_scale).min(width - 8.))
+            .px(8)
+            .py(4)
+            .children_with_response(|ui| {
+                tooltip_content(ui, format_args!("Ctrl + 单击打开链接\n{}", self.address))
+                    .w(Sizing::Percent(1.))
+                    .line_clamp(lines);
+            })
+            .1
+    }
+}
+
+pub(crate) fn link_tooltip(ui: &mut Ui<'_>, anchor: Rect, address: &str) {
+    ui.add(LinkTooltip { anchor, address })
+        .aria_role(Role::Tooltip)
+        .aria_label(address);
 }
 
 pub(crate) fn locale() -> Locale {
@@ -37,6 +77,14 @@ pub(crate) fn locale() -> Locale {
 
 pub(crate) fn code_size(size: f32) -> f32 {
     size * CODE_SCALE
+}
+
+// 与 CPUI 无边框文字使用相同的首行高度和行距。
+pub(crate) fn text_metrics(ui: &Ui<'_>, size: f32) -> (f32, f32) {
+    let metrics = ui.font_system().metrics(Font::ui(size));
+    let line = (metrics.ascent + metrics.descent).ceil();
+    let advance = (size * 1.5).max(line).round();
+    (line, advance)
 }
 
 pub(crate) fn code_line_height(theme: Theme) -> f32 {

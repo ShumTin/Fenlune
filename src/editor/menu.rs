@@ -109,6 +109,13 @@ fn formats() -> [Item; 5] {
     ]
 }
 
+pub(crate) fn format_shortcuts() -> impl Iterator<Item = (&'static str, Shortcut)> {
+    formats()
+        .into_iter()
+        .chain(insertions())
+        .map(|item| (item.label, item.shortcut))
+}
+
 pub(super) const HEADING_ICONS: [Icon; 6] = [
     Icon::HEADING_1,
     Icon::HEADING_2,

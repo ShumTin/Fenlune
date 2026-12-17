@@ -116,6 +116,34 @@ fn folder_picker_keeps_the_start_tab_until_a_document_is_chosen() {
 }
 
 #[test]
+fn wordmark_stays_centered_and_the_star_clears_the_crescent_at_each_scale() {
+    for theme in [style::light(), style::dark()] {
+        for scale in [1., 1.25, 1.5, 2.] {
+            let setup = Setup::new().size(440, 300).scale(scale).theme(theme);
+            let h = Harness::with(setup, Fenlune::start(None));
+            let mark = h.get(Role::Heading, "Fenlune");
+            let action = h.get(Role::Button, "新建文件");
+            assert!((mark.center().0 - action.center().0).abs() < 1.);
+            assert!(mark.rect().bottom() < action.rect().y);
+
+            // 穿过星芒中心的横线，跳过左侧的 F 后应只穿过两处笔画。
+            let area = mark.rect();
+            let image = h.snapshot();
+            let row = ((area.y + 11.) * scale) as usize * image.width as usize;
+            let left = ((area.x + area.w / 3.) * scale) as usize;
+            let right = (area.right() * scale) as usize;
+            let line = &image.pixels[row + left..row + right];
+            let paper = line[0] & 255;
+            let strokes = line
+                .split(|p| (p & 255).abs_diff(paper) < 96)
+                .filter(|stroke| !stroke.is_empty())
+                .count();
+            assert_eq!(strokes, 2, "缩放 {scale} 下月牙与星芒应清晰分离");
+        }
+    }
+}
+
+#[test]
 fn start_actions_fit_the_smallest_window_and_reverse_contrast_by_theme() {
     for theme in [style::light(), style::dark()] {
         let setup = Setup::new().size(440, 300).scale(1.).theme(theme);

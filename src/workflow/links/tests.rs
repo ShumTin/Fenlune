@@ -1,11 +1,12 @@
 use std::fs;
 use std::time::Duration;
 
-use cpui::{CursorIcon, Key, Shortcut};
-use cpui_test::{Harness, Role};
+use cpui::{CursorIcon, Font, FontSystem, Key, Shortcut, TextScale};
+use cpui_test::{Harness, Role, Setup};
 use tempfile::tempdir;
 
 use crate::app::Fenlune;
+use crate::style;
 use crate::tests::{draft, select_view};
 use crate::workflow::Flow;
 
@@ -74,6 +75,150 @@ fn read_and_split_follow_local_links_next_to_plain_text_and_inline_code() {
             assert_eq!(h.app.tabs.pages.len(), 2);
             assert_eq!(h.app.tabs.pages[0].document.path.as_ref(), Some(&note));
         }
+    }
+}
+
+#[test]
+fn live_tooltip_stays_below_each_link_when_moving_within_one_paragraph() {
+    let fonts = FontSystem::new(&cpui_test::fonts()).unwrap();
+    let raw = "[使用与构建](../README.md) · [编辑区设计与验收](编辑区设计与验收.md) 结尾";
+    for tail in ["", "\n\n后文"] {
+        let mut h = draft(&format!("{raw}{tail}"));
+        let area = if tail.is_empty() {
+            h.get(Role::MultilineTextInput, "当前段落").rect()
+        } else {
+            h.get(Role::Label, "使用与构建 · 编辑区设计与验收 结尾")
+                .rect()
+        };
+        let point = |prefix: &str| {
+            (
+                area.x + fonts.measure(Font::ui(16.), prefix) + 5.,
+                area.y + 7.,
+            )
+        };
+        h.move_to(point(""));
+        assert!(h.all(Role::Tooltip).is_empty());
+        h.advance(Duration::from_millis(450));
+        h.settle();
+        h.get(Role::Label, "Ctrl + 单击打开链接\n../README.md");
+        let first = h.all(Role::Tooltip)[0].rect();
+        let next = point("使用与构建 · 编辑区设");
+        // 真实窗口在同一控件内移动时不一定重绘，不能直接用 move_to 强制画一帧。
+        h.ctx.input.pointer = Some(next);
+        if !h.ctx.hover_changed() {
+            assert!(
+                h.output()
+                    .wake
+                    .is_some_and(|at| at <= h.now() + Duration::from_millis(60))
+            );
+        }
+        h.advance(Duration::from_millis(60));
+        h.get(Role::Label, "Ctrl + 单击打开链接\n编辑区设计与验收.md");
+        assert!(
+            h.find(Role::Label, "Ctrl + 单击打开链接\n../README.md")
+                .is_none()
+        );
+        let tips = h.all(Role::Tooltip);
+        assert_eq!(tips.len(), 1);
+        let second = tips[0].rect();
+        let start = area.x + fonts.measure(Font::ui(16.), "使用与构建 · ");
+        assert!(
+            (first.x - area.x).abs() < 2. && (second.x - start).abs() < 2.,
+            "{first:?} {second:?}"
+        );
+        assert!(second.y > next.1 && second.y == first.y, "{second:?}");
+        h.move_to(point("使用与构建 · 编"));
+        assert_eq!(h.all(Role::Tooltip)[0].rect(), second);
+        h.key(Key::Escape);
+        h.advance(Duration::from_millis(250));
+        assert!(h.all(Role::Tooltip).is_empty());
+        h.move_to(point("使用与"));
+        assert_eq!(h.all(Role::Tooltip)[0].rect(), first);
+        h.move_to(point("使用与构建 "));
+        h.settle();
+        assert!(h.all(Role::Tooltip).is_empty());
+        assert_eq!(h.app.tabs.current().document.source, format!("{raw}{tail}"));
+    }
+}
+
+#[test]
+fn separate_links_to_the_same_file_have_independent_anchors_and_dismissal() {
+    let mut h = draft("[前页](同名.md)[查看**详情**](同名.md)\n\n后文");
+    let area = h.get(Role::Label, "前页查看详情").rect();
+    let fonts = FontSystem::new(&cpui_test::fonts()).unwrap();
+    let point = |prefix: &str| {
+        (
+            area.x + fonts.measure(Font::ui(16.), prefix) + 4.,
+            area.y + 5.,
+        )
+    };
+    h.move_to(point(""));
+    h.advance(Duration::from_millis(350));
+    let first = h.all(Role::Tooltip)[0].rect();
+    h.key(Key::Escape);
+    h.move_to(point("前页查看"));
+    h.advance(Duration::from_millis(150));
+    let second = h.all(Role::Tooltip)[0].rect();
+    assert!((second.x - first.x - fonts.measure(Font::ui(16.), "前页")).abs() < 2.);
+    h.move_to(point("前页"));
+    assert_eq!(h.all(Role::Tooltip)[0].rect(), second);
+}
+
+#[test]
+fn wrapped_link_tooltips_use_the_hovered_line_and_stay_inside_narrow_windows() {
+    let label = "月光笔记".repeat(18);
+    let raw = format!("开头 [{label}](目录/冬天的月光与星空.md)\n\n末段");
+    for (theme, scale) in [(style::light(), 1.), (style::dark(), 1.5)] {
+        let setup = Setup::new()
+            .size(440, 480)
+            .scale(1.25)
+            .theme(theme)
+            .fonts(style::fonts());
+        let mut h = Harness::with(setup, Fenlune::with_draft());
+        h.ctx.set_text_scale(TextScale::Fixed(scale));
+        h.type_text(&raw);
+        h.settle();
+        let area = h.get(Role::Label, &format!("开头 {label}")).rect();
+        let line = 24. * scale;
+        assert!(area.h > line * 2., "{area:?}");
+        h.move_to((area.x + 10., area.y + line + 5.));
+        h.advance(Duration::from_millis(350));
+        let tip = h.all(Role::Tooltip)[0].rect();
+        assert!((tip.x - area.x).abs() < 2., "{tip:?} {area:?}");
+        assert!((tip.y - area.y - 2. * line).abs() <= 8., "{tip:?} {area:?}");
+        assert!(tip.right() <= 440. && tip.bottom() <= 480., "{tip:?}");
+    }
+}
+
+#[test]
+fn long_link_addresses_wrap_and_leave_the_link_visible_near_the_window_edge() {
+    let dir = tempdir().unwrap();
+    let note = dir.path().join("长链接.md");
+    for part in ["abcdef1234", "abcdef123/"] {
+        let address = format!("https://example.test/{}", part.repeat(60));
+        let raw = format!("# 文稿\n\n[很长的地址]({address})\n\n下一段");
+        fs::write(&note, &raw).unwrap();
+        let setup = Setup::new()
+            .size(440, 300)
+            .theme(style::light())
+            .fonts(style::fonts());
+        let mut h = Harness::with(setup, Fenlune::start(Some(note.clone())));
+        h.settle();
+        let link = h.get(Role::Label, "很长的地址").rect();
+        h.move_to((link.x + 8., link.y + 6.));
+        h.advance(Duration::from_millis(350));
+        h.settle();
+        let tip = h.get(Role::Tooltip, &address).rect();
+        let text = h
+            .get(Role::Label, &format!("Ctrl + 单击打开链接\n{address}"))
+            .rect();
+        assert!(tip.y >= 0. && tip.bottom() <= link.y, "{tip:?} {link:?}");
+        assert!(tip.x >= 0. && tip.right() <= 440., "{tip:?}");
+        assert!(
+            text.h > link.h * 3. && text.right() <= tip.right(),
+            "{text:?}"
+        );
+        assert_eq!(h.app.tabs.current().document.source, raw);
     }
 }
 

@@ -215,6 +215,23 @@ fn choosing_relative_shared_images_relinks_new_drafts_and_falls_back_across_driv
 }
 
 #[test]
+fn changing_the_default_folder_does_not_redirect_staged_images_on_first_save() {
+    let root = tempdir().unwrap();
+    let mut settings = Settings::defaults(root.path());
+    settings.location = super::Location::Assets;
+    let address = settings.paste(None, shot()).unwrap();
+    let body = format!("![截图]({address})");
+    settings.location = super::Location::Shared;
+    let note = root.path().join("草稿.md");
+    let saved = settings.for_new_path(&body, None, &note).unwrap().unwrap();
+    assert!(saved.starts_with("![截图](assets/shot-"), "{saved}");
+    assert!(!root.path().join("images").exists());
+    let reader = Reader::parse(&saved);
+    let path = resolve(Some(&note), &reader.blocks[0].pictures[0].target).unwrap();
+    assert_eq!(fs::read(path).unwrap(), shot().png());
+}
+
+#[test]
 fn draft_transfer_only_updates_real_images_and_preserves_conflicting_files() {
     let root = tempdir().unwrap();
     fs::write(root.path().join("images.ini"), "location=assets").unwrap();

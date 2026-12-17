@@ -325,6 +325,13 @@ impl<'a> Paragraph<'a> {
             .map(|s| s.source_offset(pos))
     }
 
+    fn visible_at(&self, offset: usize) -> usize {
+        self.spans
+            .iter()
+            .find(|s| s.source.end >= offset)
+            .map_or(self.text.len(), |s| s.visible_offset(offset))
+    }
+
     fn cursor(&self, pos: usize, width: f32, advance: f32) -> (Rect, Range<usize>) {
         let (row, line) = self.line(width, |_, end| end > pos);
         let x = self.caret_x(line.clone(), pos.min(line.end));
@@ -354,16 +361,35 @@ impl Block {
     }
 }
 
+pub(crate) struct Character<'a> {
+    pub offset: usize,
+    paragraph: Paragraph<'a>,
+    line: Range<usize>,
+    row: Rect,
+}
+
+impl Character<'_> {
+    // 跨行的链接以命中行上第一个可见字为准，避免提示框盖在后续行的鼠标上。
+    pub fn link_anchor(&self, start: usize) -> Rect {
+        let pos = self
+            .paragraph
+            .visible_at(start)
+            .clamp(self.line.start, self.line.end);
+        let x = self.paragraph.caret_x(self.line.clone(), pos);
+        Rect::new(self.row.x + x, self.row.y, 1., self.row.h)
+    }
+}
+
 // 点击链接要落在实际字形范围内，不能把行尾的空白吸附到最后一个字符。
-pub(crate) fn character_at(
-    ui: &Ui<'_>,
-    source: &str,
+pub(crate) fn character_at<'a>(
+    ui: &'a Ui<'_>,
+    source: &'a str,
     range: Range<usize>,
-    content: Content<'_>,
+    content: Content<'a>,
     bounds: Rect,
     (x, y): (f32, f32),
     advance: f32,
-) -> Option<usize> {
+) -> Option<Character<'a>> {
     if !bounds.contains(x, y) || range.is_empty() {
         return None;
     }
@@ -372,10 +398,9 @@ pub(crate) fn character_at(
     let (actual, line) = paragraph.line(bounds.w, |i, _| i == row);
     let dx = x - bounds.x;
     let metrics = ui.font_system().metrics(paragraph.font);
-    if row != actual
-        || y - bounds.y - row as f32 * advance > (metrics.ascent + metrics.descent).ceil()
-        || dx >= paragraph.width(line.clone())
-    {
+    let top = bounds.y + row as f32 * advance;
+    let height = (metrics.ascent + metrics.descent).ceil();
+    if row != actual || y - top > height || dx >= paragraph.width(line.clone()) {
         return None;
     }
     let mut at = paragraph.index_at(line.clone(), dx);
@@ -390,10 +415,14 @@ pub(crate) fn character_at(
         .spans
         .iter()
         .find(|span| span.visible.contains(&at))?;
-    Some(
-        span.origin
+    Some(Character {
+        offset: span
+            .origin
             .map_or(span.source.start, |origin| origin + at - span.visible.start),
-    )
+        paragraph,
+        line,
+        row: Rect::new(bounds.x, top, bounds.w, height),
+    })
 }
 
 pub(crate) fn offset_at(
@@ -461,11 +490,7 @@ pub(crate) fn caret_at(
     advance: f32,
 ) -> Rect {
     let paragraph = Paragraph::new(ui, source, range, content);
-    let pos = paragraph
-        .spans
-        .iter()
-        .find(|s| s.source.end >= offset)
-        .map_or(paragraph.text.len(), |s| s.visible_offset(offset));
+    let pos = paragraph.visible_at(offset);
     let (mut caret, _) = paragraph.cursor(pos, bounds.w, advance);
     caret.x += bounds.x;
     caret.y += bounds.y;

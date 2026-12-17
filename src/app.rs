@@ -3,7 +3,6 @@ use std::path::{Path, PathBuf};
 use cpui::{App, AppControl, Appearance, Key, Shortcut, Ui, Waker, Window};
 
 use crate::chrome::{self, TitleAction};
-use crate::document::images::Settings;
 use crate::editor::title::{FileTitle, TitleState};
 use crate::editor::{EditCommand, Gallery, ImageCache, View};
 use crate::sidebar::{FOOTER, SideAction, Sidebar, Splitter};
@@ -12,9 +11,13 @@ use crate::tabs::{Tab, Tabs};
 use crate::workflow::{self, CloseTarget, Flow};
 
 use self::recovery::Recovery;
+use self::settings::Preferences;
 use self::window::WindowState;
 
+#[cfg(windows)]
+mod icon;
 mod recovery;
+mod settings;
 mod welcome;
 mod window;
 
@@ -59,7 +62,7 @@ pub(crate) struct Fenlune {
     composing: bool,
     pending: Option<DocumentAction>,
     title: FileTitle,
-    font_size: i32,
+    preferences: Preferences,
 }
 
 impl Default for Fenlune {
@@ -79,7 +82,7 @@ impl Default for Fenlune {
             composing: false,
             pending: None,
             title: FileTitle::default(),
-            font_size: 16,
+            preferences: Preferences::default(),
         }
     }
 }
@@ -94,7 +97,7 @@ impl Fenlune {
     }
 
     pub(crate) fn restore_local(&mut self, dir: &Path) {
-        self.tabs.images = Settings::load(dir);
+        self.preferences.load(dir, &mut self.tabs.images);
         self.sidebar.restore_recent(dir.join("recent.txt"));
         self.window.restore(dir.join("window.txt"));
     }
@@ -181,29 +184,25 @@ impl Fenlune {
         })
     }
 
+    pub(crate) fn appearance(&self) -> Appearance {
+        self.preferences.look.theme
+    }
+
     fn settings(&mut self, ui: &mut Ui<'_>) {
-        let trigger = Icon::SETTINGS_2.small_button(ui, "写作设置").response();
-        ui.popover(&trigger).w(210).children(|ui| {
-            ui.row().w_fill().items_center().gap(8).children(|ui| {
-                ui.text("正文字号");
-                ui.spacer();
-                if Icon::MINUS
-                    .small_button(ui, "减小字号")
-                    .disabled(self.font_size <= 12)
-                    .clicked()
-                {
-                    self.font_size -= 1;
-                }
-                ui.text(self.font_size);
-                if Icon::PLUS
-                    .small_button(ui, "增大字号")
-                    .disabled(self.font_size >= 24)
-                    .clicked()
-                {
-                    self.font_size += 1;
-                }
-            });
-        });
+        if Icon::SETTINGS
+            .small_button(ui, "设置  Ctrl+,")
+            .aria_label("设置")
+            .disabled(self.blocked())
+            .clicked()
+        {
+            self.open_settings(ui);
+        }
+    }
+
+    pub(crate) fn open_settings(&mut self, ui: &mut Ui<'_>) {
+        self.floating = false;
+        self.tabs.current_mut().editor.activate();
+        settings::open(ui);
     }
 
     fn status(&mut self, ui: &mut Ui<'_>) {
@@ -284,7 +283,7 @@ impl Fenlune {
                     self.start_page(ui);
                 }
                 let active = self.tabs.current().id;
-                let theme = ui.theme().with_font_size(self.font_size);
+                let theme = ui.theme().with_font_size(self.preferences.look.font_size);
                 ui.with_theme(theme, |ui| {
                     for tab in self.tabs.pages.iter_mut().filter(|tab| !tab.is_start()) {
                         ui.key(tab.id, |ui| {
@@ -504,7 +503,7 @@ impl Fenlune {
             ("切换到深色", Icon::MOON, Appearance::Dark)
         };
         if icon.small_button(ui, label).clicked() {
-            ui.set_appearance(appearance);
+            self.preferences.set_theme(ui, appearance);
             self.tabs.current_mut().editor.activate();
             ui.request_repaint();
         }
@@ -513,7 +512,7 @@ impl Fenlune {
 
 impl App for Fenlune {
     fn update(&mut self, app: &mut AppControl<'_>) {
-        if app.windows().is_empty() {
+        if !app.windows().contains(&Window::MAIN) {
             app.quit();
             return;
         }
@@ -530,6 +529,18 @@ impl App for Fenlune {
     }
 
     fn ui(&mut self, ui: &mut Ui<'_>) {
+        #[cfg(windows)]
+        icon::install(ui);
+        if ui.window() == settings::window_id() {
+            #[cfg(windows)]
+            if self.preferences.opening_picker()
+                && let Some(recovery) = &mut self.recovery
+            {
+                recovery.checkpoint(&self.tabs);
+            }
+            self.preferences.show(ui, &mut self.tabs.images);
+            return;
+        }
         self.window.observe(ui);
         if self.tabs.pages.iter().all(Tab::is_start) {
             self.images = ImageCache::default();
@@ -581,7 +592,11 @@ impl App for Fenlune {
         }
     }
 
-    fn close_requested(&mut self, _: Window) -> bool {
+    fn close_requested(&mut self, window: Window) -> bool {
+        if window == settings::window_id() {
+            self.preferences.closed();
+            return true;
+        }
         // Windows 可能先发关闭请求再重绘。留到编辑器消费完本轮输入后判断是否需要保存。
         if !self.blocked() && self.pending.is_none() {
             self.pending = Some(DocumentAction::Quit);

@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1024" height="1024" viewBox="0 0 100 100">
+  <title>Fenlune</title>
+  <defs>
+    <path id="fi-f" d="M 2.5 22 C 1 9.5 10 4 21 4 C 34 4 45 11.5 58 3 C 53 12 43 14.5 29.5 11.5 C 26.5 15 25.5 19 24 25 C 28 25 31.5 23 35 19.5 C 33.5 25 29 28 23 28 C 20 41 15 52.5 2 52.5 C 9 48 12 38 14 28 C 10 28.5 6.5 30 4 33 C 5 27 10 25.5 15 25 C 17 19 21 14 26 11 C 14 9 5 14 2.5 22 Z"/>
+    <path id="fi-star" d="M 111.5 5.5 Q 111.5 9.8 115.5 11 Q 111.3 11.9 109.5 16.5 Q 109.5 12.2 105.5 11 Q 109.7 10.1 111.5 5.5 Z"/>
+    <path id="fi-tile" d="M50 1 H66 C77.5 1 83 1.8 88.3 5.3 Q92.3 7.9 94.7 11.7 C98.2 17 99 22.5 99 34 V66 C99 77.5 98.2 83 94.7 88.3 Q92.3 92.1 88.3 94.7 C83 98.2 77.5 99 66 99 H34 C22.5 99 17 98.2 11.7 94.7 Q7.9 92.3 5.3 88.3 C1.8 83 1 77.5 1 66 V34 C1 22.5 1.8 17 5.3 11.7 Q7.9 7.7 11.7 5.3 C17 1.8 22.5 1 34 1 Z"/>
+    <clipPath id="fi-clip"><use xlink:href="#fi-tile"/></clipPath>
+    <linearGradient id="fi-blue" x1=".14" y1="0" x2=".77" y2="1">
+      <stop stop-color="#41495b"/>
+      <stop offset=".37" stop-color="#202538"/>
+      <stop offset=".71" stop-color="#0d1120"/>
+      <stop offset="1" stop-color="#090f1d"/>
+    </linearGradient>
+    <linearGradient id="fi-rim" x1=".38" y1="0" x2=".65" y2="1">
+      <stop stop-color="#fff" stop-opacity=".56"/>
+      <stop offset=".12" stop-color="#e2efff" stop-opacity=".17"/>
+      <stop offset=".4" stop-color="#11131a" stop-opacity=".12"/>
+      <stop offset=".83" stop-color="#1e273d" stop-opacity=".45"/>
+      <stop offset="1" stop-color="#fff" stop-opacity=".15"/>
+    </linearGradient>
+    <linearGradient id="fi-pearl" x1=".28" y1="0" x2=".65" y2="1">
+      <stop stop-color="#fff"/>
+      <stop offset=".45" stop-color="#fafbff"/>
+      <stop offset="1" stop-color="#e0e7f8"/>
+    </linearGradient>
+    <radialGradient id="fi-reflection" gradientUnits="userSpaceOnUse" cx="77" cy="75" r="67">
+      <stop stop-color="#6a8ff8" stop-opacity=".48"/>
+      <stop offset=".5" stop-color="#5770b6" stop-opacity=".17"/>
+      <stop offset="1" stop-color="#404d7e" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="fi-crescent" x1=".2" y1=".84" x2=".91" y2=".1">
+      <stop stop-color="#6a7fb3" stop-opacity=".08"/>
+      <stop offset=".22" stop-color="#516292" stop-opacity=".58"/>
+      <stop offset=".41" stop-color="#9cadde" stop-opacity=".8"/>
+      <stop offset=".56" stop-color="#bacdf3" stop-opacity=".82"/>
+      <stop offset=".75" stop-color="#7f8db9" stop-opacity=".5"/>
+      <stop offset="1" stop-color="#343958" stop-opacity=".05"/>
+    </linearGradient>
+    <radialGradient id="fi-flare" gradientUnits="userSpaceOnUse" cx="79" cy="76" r="40">
+      <stop stop-color="#f1f8ff"/>
+      <stop offset=".2" stop-color="#f1f7ff" stop-opacity=".87"/>
+      <stop offset=".6" stop-color="#c1d6f4" stop-opacity=".3"/>
+      <stop offset="1" stop-color="#b0caff" stop-opacity="0"/>
+    </radialGradient>
+    <g id="fi-monogram" stroke-linejoin="round">
+      <use xlink:href="#fi-f" transform="translate(15.8 16.35) scale(1.224)" stroke-width="0"/>
+      <use id="fi-star-position" xlink:href="#fi-star" transform="translate(65.8 63.2) scale(1.8) translate(-110.5 -11)" stroke-width="0"/>
+    </g>
+    <g id="fi-icon">
+      <use xlink:href="#fi-tile" fill="url(#fi-blue)" stroke="#090a11" stroke-width=".65"/>
+      <g clip-path="url(#fi-clip)">
+        <path d="M0 0H100V100H0Z" fill="url(#fi-reflection)"/>
+        <g id="fi-arc">
+          <path d="M1 98 C68 98 98 67 98 1 L106 104 L2 107 Z" fill="url(#fi-crescent)"/>
+          <path d="M1 98 C68 98 98 67 98 1 C98.2 68.4 69.5 98.5 1 98Z" fill="url(#fi-flare)"/>
+        </g>
+      </g>
+      <use xlink:href="#fi-tile" fill="none" stroke="url(#fi-rim)" stroke-width=".65" transform="translate(.6 .6) scale(.988)"/>
+      <use xlink:href="#fi-monogram" fill="#03081a" opacity=".32" y=".65"/>
+      <use xlink:href="#fi-monogram" fill="url(#fi-pearl)" stroke="#f8faff"/>
+    </g>
+  </defs>
+  <use xlink:href="#fi-icon"/>
+</svg>

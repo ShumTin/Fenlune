@@ -1,10 +1,11 @@
 use std::ops::Range;
+use std::time::Duration;
 
 use cpui::{Font, Key, Place, Rect, Response, Sizing, TextSelection, Theme, Ui};
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::reader::{Block, Bullet, Reader, TextHighlight, highlighted_text, hit};
-use crate::style::{CODE_SCALE, Palette, code_line_height, tooltip};
+use crate::reader::{Block, Bullet, LinkTarget, Reader, TextHighlight, highlighted_text, hit};
+use crate::style::{CODE_SCALE, Palette, code_line_height, link_tooltip, text_metrics};
 
 use super::inline::{self, Projection};
 use super::menu::Request;
@@ -13,6 +14,8 @@ use super::title::FileTitle;
 use super::{Gallery, MAX_TEXT_WIDTH, PAGE_PADDING_X, pictures};
 
 mod bullet;
+#[cfg(windows)]
+mod hover;
 mod menu;
 mod wrap;
 
@@ -432,6 +435,41 @@ fn image_caret(ui: &mut Ui<'_>, rect: Rect, span: &Range<usize>, at: usize) -> O
     Some(Rect::new(rect.x + left, rect.y + top, 1., line))
 }
 
+fn watch_link_motion(ui: &mut Ui<'_>) {
+    #[cfg(windows)]
+    if hover::watch(ui) {
+        return;
+    }
+    // 没有原生窗口消息时，仅在含链接的段落内定时检查鼠标位置。
+    ui.request_repaint_after(Duration::from_millis(32));
+}
+
+fn show_link_hint(ui: &mut Ui<'_>, link: LinkTarget<'_>, anchor: Rect) {
+    let now = ui.elapsed();
+    let since = ui.local("link-hover", || now);
+    let dismiss = ui.input().down
+        || ui.input().released
+        || ui.input().secondary
+        || ui.key_pressed(Key::Escape);
+    let hidden = ui.local_mut(
+        ("closed-link", link.start),
+        || false,
+        |closed| {
+            *closed |= dismiss;
+            *closed
+        },
+    );
+    if hidden {
+        return;
+    }
+    let wait = Duration::from_millis(100).saturating_sub(now - since);
+    if wait.is_zero() {
+        link_tooltip(ui, anchor, link.address);
+    } else {
+        ui.request_repaint_after(wait);
+    }
+}
+
 fn position_input(ui: &mut Ui<'_>, full: &Response, caret: Rect, style: Theme) {
     let rect = full.rect();
     ui.set_ime_caret(
@@ -458,11 +496,7 @@ fn preedit(ui: &mut Ui<'_>, caret: Rect, style: Theme) {
 }
 
 pub(super) fn line_metrics(ui: &Ui<'_>) -> (f32, f32) {
-    let size = ui.theme().font_size;
-    let metrics = ui.font_system().metrics(Font::ui(size));
-    let line = (metrics.ascent + metrics.descent).ceil();
-    let advance = (size * 1.5).max(line).round();
-    (line, advance)
+    text_metrics(ui, ui.theme().font_size)
 }
 
 pub(super) struct Paragraph<'a> {
@@ -729,12 +763,15 @@ impl<'a> Paragraph<'a> {
                     && let Some(block) = block.filter(|b| b.has_links())
                     && !gallery.captured
                     && ui.input().preedit.is_empty()
-                    && let Some(at) = ui.with_theme(style, |ui| {
+                    && let Some((link, anchor)) = ui.with_theme(style, |ui| {
+                        if surface.hovered() && !ui.input().down {
+                            watch_link_motion(ui);
+                        }
                         let advance = layout.advance(ui);
                         if field.is_some() {
-                            projection.character_at(ui, surface.rect(), point, advance)
+                            projection.link_at(ui, surface.rect(), point, advance)
                         } else {
-                            hit::character_at(
+                            let hit = hit::character_at(
                                 ui,
                                 self.source,
                                 row.range.clone(),
@@ -742,15 +779,16 @@ impl<'a> Paragraph<'a> {
                                 surface.rect(),
                                 point,
                                 advance,
-                            )
+                            )?;
+                            let link = block.link_at(hit.offset)?;
+                            Some((link, hit.link_anchor(link.start)))
                         }
                     })
-                    && let Some(address) = block.link_at(at)
                 {
-                    tooltip(ui, &surface, format_args!("Ctrl + 单击打开链接\n{address}"));
+                    show_link_hint(ui, link, anchor);
                     link_hovered = ui.input().command;
                     if link_hovered && (surface.clicked() || layout.clicked()) {
-                        follow = Some(Request::OpenLink(address.to_owned()));
+                        follow = Some(Request::OpenLink(link.address.to_owned()));
                     }
                 }
                 for surface in field
