@@ -4,12 +4,14 @@ use std::time::Duration;
 use cpui::{Font, Key, Place, Rect, Response, Sizing, TextSelection, Theme, Ui};
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::reader::table::Cell;
 use crate::reader::{Block, Bullet, LinkTarget, Reader, TextHighlight, highlighted_text, hit};
 use crate::style::{CODE_SCALE, Palette, code_line_height, link_tooltip, text_metrics};
 
 use super::inline::{self, Projection};
 use super::menu::Request;
 use super::search::Search;
+use super::table::Viewports;
 use super::title::FileTitle;
 use super::{Gallery, MAX_TEXT_WIDTH, PAGE_PADDING_X, pictures};
 
@@ -17,6 +19,7 @@ mod bullet;
 #[cfg(windows)]
 mod hover;
 mod menu;
+mod table;
 mod wrap;
 
 const IMAGE_PADDING: f32 = 4.;
@@ -35,6 +38,7 @@ pub(super) struct ActiveParagraph {
     len: usize,
     revealed: (usize, usize),
     bullet: Option<Bullet>,
+    cell: Option<usize>,
     mixed_caret: Option<Rect>,
 }
 
@@ -44,6 +48,10 @@ impl ActiveParagraph {
         let input = ui.input();
         if !self.input.focused() || !input.preedit.is_empty() || input.keys.is_empty() {
             return false;
+        }
+        if self.cell.is_some() {
+            // 单元格边界由表格命令处理，连发退格也不能越过竖线。
+            return input.keys.contains(&Key::SelectAll);
         }
         // 连发按键共享同一个初始选区。交给全文按顺序处理，防止越过段界后漏掉按键。
         let batch = input.keys.len() > 1;
@@ -326,7 +334,14 @@ impl RowLayout<'_> {
         }
         let Some(d) = drag else { return false };
         if !d.moved(point)
-            || d.native && self.field.is_some() && !self.dot.is_some_and(|dot| dot.before(point))
+            || d.native
+                && self.field.is_some_and(|field| {
+                    if self.preview.and_then(Block::table_row).is_some() {
+                        field.rect().contains(point.0, point.1)
+                    } else {
+                        !self.dot.is_some_and(|dot| dot.before(point))
+                    }
+                })
         {
             return false;
         }
@@ -348,6 +363,13 @@ impl RowLayout<'_> {
         }
         if let Some(dot) = self.dot.filter(|d| d.before(point)) {
             return dot.prefix.marker;
+        }
+        if let Some(table) = self.preview.and_then(Block::table_row)
+            && let Some(grid) = self.bounds
+        {
+            return ui.with_theme(self.style, |ui| {
+                self.cell_offset(ui, source, table, grid.rect(), point, projection)
+            });
         }
         let bounds = self.text_rect();
         ui.with_theme(self.style, |ui| {
@@ -380,6 +402,11 @@ impl RowLayout<'_> {
         start: usize,
     ) -> Rect {
         let mut caret = ui.with_theme(self.style, |ui| {
+            if let Some(table) = self.preview.and_then(Block::table_row)
+                && let Some(grid) = self.bounds
+            {
+                return table::caret(ui, source, table, grid.rect(), start);
+            }
             hit::caret_at(
                 ui,
                 source,
@@ -504,6 +531,8 @@ pub(super) struct Paragraph<'a> {
     reader: &'a Reader,
     rows: &'a [Row],
     pub index: usize,
+    cell: Option<&'a Cell>,
+    column: Option<usize>,
     selection: TextSelection,
     search: &'a Search,
 }
@@ -520,13 +549,17 @@ impl<'a> Paragraph<'a> {
             collect_rows(rows, source, reader);
         }
         let index = row_at(rows, selection.caret);
-        rows.get(index)?;
+        let table = rows.get(index)?.block(reader).and_then(Block::table_row);
+        let column = table.and_then(|row| row.column_at(&selection.range()));
+        let cell = table.zip(column).map(|(t, i)| &t.cells[i]);
         source.get(selection.range())?;
         Some(Self {
             source,
             reader,
             rows,
             index,
+            column,
+            cell,
             selection,
             search,
         })
@@ -559,8 +592,21 @@ impl<'a> Paragraph<'a> {
             .filter(|p| p.start == row.range.start && ui.input().down)
             .map_or((selected.start, selected.end), |p| p.revealed);
         let block = row.block(self.reader);
-        let inline = block.map_or(&[][..], |b| b.inline.as_slice());
-        let range = block.map_or_else(|| row.range.clone(), Block::content_range);
+        let table = block.and_then(Block::table_row);
+        let column = self.column;
+        let cell = self.cell;
+        let raw_table = table.is_some()
+            && cell.is_none()
+            && (self.search.current().as_ref() == Some(&selected)
+                || selected.is_empty()
+                    && selected.start > row.range.start
+                    && selected.end < row.range.end);
+        let prose = block.filter(|_| table.is_none());
+        let inline = prose.map_or(&[][..], |b| b.inline.as_slice());
+        let range = match cell {
+            Some(cell) => cell.editing_range(&selected),
+            None => block.map_or_else(|| row.range.clone(), Block::content_range),
+        };
         // 被折叠的列表前缀也属于文稿。局部框无法表达的选区交给全文处理。
         let before_marker = selected.is_empty()
             && block
@@ -570,6 +616,7 @@ impl<'a> Paragraph<'a> {
         let selected_picture = block.is_some_and(|b| b.pictures.iter().any(|p| p.span == selected));
         // 整图选区已有外框。按下鼠标准备拖选时也要保持图片折叠，避免松开前多出一行说明。
         let across = before_marker
+            || table.is_some() && cell.is_none() && !raw_table
             || !selected_picture
                 && !selected.is_empty()
                 && (selected.start < range.start
@@ -586,7 +633,7 @@ impl<'a> Paragraph<'a> {
         } else {
             revealed.0..revealed.1
         };
-        let projection = Projection::new(self.source, range, block, shown);
+        let projection = Projection::new(self.source, range, prose, shown);
         let colors = Palette::get(ui);
         let mut theme = ui.theme();
         if self.search.current().as_ref() == Some(&selected) {
@@ -596,6 +643,7 @@ impl<'a> Paragraph<'a> {
         // 与 CPUI 无边框多行输入框使用相同的首行高度和行距。
         let (line, advance) = line_metrics(ui);
         let pad = (advance - line) / 2.;
+        let mut tables = Viewports::default();
         let list = ui
             .list(self.rows.len())
             .estimated_row_height(advance)
@@ -612,16 +660,56 @@ impl<'a> Paragraph<'a> {
                 let highlight =
                     (across && selected.start <= row.range.end && selected.end > row.range.start)
                         .then_some(&selected);
-                let preview = block.filter(|b| b.editable() || highlight.is_none());
+                let grid = block
+                    .and_then(Block::table_row)
+                    .filter(|_| index != self.index || !raw_table);
+                let preview = block.filter(|b| {
+                    if b.table_row().is_some() {
+                        grid.is_some()
+                    } else {
+                        b.editable() || highlight.is_none()
+                    }
+                });
                 let last = previous
                     .filter(|p| {
-                        p.start == row.range.start && p.bullet.is_some() == bullet.is_some()
+                        p.start == row.range.start
+                            && p.bullet.is_some() == bullet.is_some()
+                            && p.cell == column
                     })
                     .map(|p| p.input);
-                let content = |ui: &mut Ui<'_>| {
+                let mut table_caret = None;
+                let mut content = |ui: &mut Ui<'_>| {
                     let (line, advance) = line_metrics(ui);
                     let code_pad = ui.theme().font_size / CODE_SCALE;
                     let mut body = ui.stack().w_fill().max_w(MAX_TEXT_WIDTH);
+                    if let Some(grid) = grid {
+                        let editing = column.filter(|_| index == self.index && !document_selection);
+                        return body.children(|ui| {
+                            let edge = index == self.index
+                                && document_selection
+                                && selected.is_empty()
+                                && full.focused();
+                            let focus = if edge {
+                                Some(if selected.start == row.range.start {
+                                    0
+                                } else {
+                                    grid.cells.len() - 1
+                                })
+                            } else {
+                                editing
+                            };
+                            let result = tables.show(ui, index, grid, focus, |ui| {
+                                self.table_row(ui, grid, highlight, editing, |ui| {
+                                    self.input(ui, full, last, &projection)
+                                })
+                            });
+                            // 在表格后绘制光标，按下鼠标失焦时不改变表格的控件标识。
+                            if edge {
+                                table_caret = table::edge_caret(ui, &row.range, selected.start);
+                            }
+                            result
+                        });
+                    }
                     if preview.is_none() && block.is_some_and(Block::is_code) {
                         body = body.px(code_pad).bg_muted().rounded(6);
                     }
@@ -650,7 +738,7 @@ impl<'a> Paragraph<'a> {
                     }
                 };
                 let mut dot = None;
-                let mut show = |ui: &mut Ui<'_>| {
+                let show = |ui: &mut Ui<'_>| {
                     // 列表标记和缩进只创建一次，文本测量、预览与输入框共享剩余宽度。
                     if let (Some(b), Some(prefix)) = (block, bullet) {
                         let marker = |ui: &mut Ui<'_>, label: &str| {
@@ -704,7 +792,7 @@ impl<'a> Paragraph<'a> {
                             picture_edge = block.pictures.first().map(|p| p.span.start);
                             (None, None)
                         } else {
-                            ui.with_theme(style, &mut show)
+                            ui.with_theme(style, show)
                         };
                         for picture in &block.pictures {
                             ui.column()
@@ -733,6 +821,7 @@ impl<'a> Paragraph<'a> {
                     active = Some(ActiveParagraph {
                         start: row.range.start,
                         bullet,
+                        cell: column,
                         mixed_caret: caret,
                         input,
                         positioning: last.is_none_or(|last| last.rect().h != input.rect().h)
@@ -759,7 +848,7 @@ impl<'a> Paragraph<'a> {
                     preview,
                 };
                 if let Some(point) = pointer
-                    && let Some(surface) = field.or(bounds).filter(|r| r.hovered() || r.clicked())
+                    && let Some(surface) = bounds.or(field).filter(|r| r.hovered() || r.clicked())
                     && let Some(block) = block.filter(|b| b.has_links())
                     && !gallery.captured
                     && ui.input().preedit.is_empty()
@@ -768,6 +857,16 @@ impl<'a> Paragraph<'a> {
                             watch_link_motion(ui);
                         }
                         let advance = layout.advance(ui);
+                        if let Some(table) = grid {
+                            return layout.cell_link(
+                                ui,
+                                self.source,
+                                table,
+                                surface.rect(),
+                                point,
+                                &projection,
+                            );
+                        }
                         if field.is_some() {
                             projection.link_at(ui, surface.rect(), point, advance)
                         } else {
@@ -787,13 +886,13 @@ impl<'a> Paragraph<'a> {
                 {
                     show_link_hint(ui, link, anchor);
                     link_hovered = ui.input().command;
-                    if link_hovered && (surface.clicked() || layout.clicked()) {
+                    if link_hovered && (field.is_some_and(|r| r.clicked()) || layout.clicked()) {
                         follow = Some(Request::OpenLink(link.address.to_owned()));
                     }
                 }
                 for surface in field
-                    .or(bounds)
                     .into_iter()
+                    .chain(bounds)
                     .chain(dot.map(|d| d.area))
                     .chain([area])
                 {
@@ -801,7 +900,7 @@ impl<'a> Paragraph<'a> {
                         Some(layout.offset_at(ui, self.source, row, ui.pointer()?, &projection))
                     });
                 }
-                if let Some(caret) = picture_caret {
+                if let Some(caret) = picture_caret.or(table_caret) {
                     position_input(ui, full, caret, style);
                     ime_line = Some((index, area.rect().y, caret));
                 } else if document_selection
@@ -817,6 +916,7 @@ impl<'a> Paragraph<'a> {
                     target = Some(layout);
                 }
             });
+        tables.align(ui);
         if full.focused() && active.is_none() && !ui.input().preedit.is_empty() {
             if let Some((index, top, caret)) = ime_line {
                 reveal_line(ui, &list, index, top, caret);
@@ -920,7 +1020,7 @@ impl<'a> Paragraph<'a> {
             }
             if layout.index == d.row
                 && !shift
-                && let Some(b) = layout.preview
+                && let Some(b) = layout.preview.filter(|b| b.table_row().is_none())
                 && d.anchor.min(offset) >= b.content_range().start
             {
                 let preview = Projection::new(self.source, b.content_range(), Some(b), 0..0);
@@ -985,7 +1085,9 @@ impl<'a> Paragraph<'a> {
         if let Some(cursor) = ui.text_selection(&local) {
             if local.changed() {
                 let mut edit = projection.edit(self.selection, &value, cursor.caret);
-                if !local.pasted() && !ui.input().text.is_empty() {
+                if self.cell.is_some() {
+                    edit = super::table::cell_edit(self.source, self.reader, edit);
+                } else if !local.pasted() && !ui.input().text.is_empty() {
                     edit.complete_fence(self.source, self.reader);
                 }
                 ui.replace_text(full, edit.target, &edit.text);
@@ -1046,9 +1148,13 @@ impl<'a> Paragraph<'a> {
             .filter(|_| ui.input().preedit.is_empty())
             .and_then(|block| block.highlighted_source(self.source));
         let row = &self.rows[self.index];
+        let area = self.cell.map_or_else(
+            || row.range.clone(),
+            |cell| cell.editing_range(&self.selection.range()),
+        );
         let mut highlights: Vec<_> = self
             .search
-            .highlights(row.range.clone(), Palette::get(ui))
+            .highlights(area, Palette::get(ui))
             .filter_map(|hit| projection.highlight(hit))
             .collect();
         if !projection.code.is_empty()
@@ -1123,6 +1229,10 @@ impl<'a> Paragraph<'a> {
         projection: &Projection<'_>,
     ) -> Option<Range<usize>> {
         let block = self.rows[self.index].block(self.reader)?;
+        if let Some(cell) = self.cell {
+            return (local == (0..projection.text.len()))
+                .then(|| cell.editing_range(&self.selection.range()));
+        }
         // 三击选中当前段的完整正文，包含两端隐藏的标记，保留列表圆点。
         if local == (0..projection.text.len()) {
             return Some(block.content_range());
@@ -1157,10 +1267,18 @@ impl<'a> Paragraph<'a> {
             .aria_label("当前段落")
             .unframed()
             .multiline(1);
-        if self.rows[self.index]
-            .block(self.reader)
-            .is_some_and(|block| !block.editable())
+        let block = self.rows[self.index].block(self.reader);
+        if let Some(row) = block.and_then(Block::table_row)
+            && let Some(column) = self.column
         {
+            field = field
+                .aria_label("当前单元格")
+                .aria_description(format_args!(
+                    "第 {} 行，第 {} 列",
+                    row.index + 1,
+                    column + 1
+                ));
+        } else if block.is_some_and(|block| !block.editable()) {
             field = field.mono();
         }
         for hit in highlights {

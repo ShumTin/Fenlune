@@ -219,6 +219,18 @@ impl Block {
                     move_range(&mut span.source);
                 }
             }
+            Body::TableRow(row) => {
+                for cell in &mut row.cells {
+                    move_range(&mut cell.span);
+                    move_range(&mut cell.content);
+                    for run in &mut cell.runs {
+                        move_range(&mut run.span);
+                    }
+                }
+                for span in &mut row.separator {
+                    move_range(span);
+                }
+            }
             Body::Literal(_) | Body::Rule => {}
         }
     }

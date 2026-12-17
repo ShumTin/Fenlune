@@ -67,7 +67,13 @@ impl Group {
                         (name, key)
                     }
                 })
-                .chain([("插入链接", Shortcut::command('k'))])
+                // 搜索按分组与组合键定位，换格和缩进需要分开。
+                .chain([
+                    ("下一单元格（即时模式）", Shortcut::new(Key::Tab)),
+                    ("上一单元格（即时模式）", Shortcut::new(Key::Tab).shift()),
+                    ("移到表格下方（即时模式）", Shortcut::new(Key::Enter)),
+                    ("插入链接", Shortcut::command('k')),
+                ])
                 .collect(),
         }
     }

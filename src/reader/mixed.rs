@@ -1,5 +1,5 @@
 use cpui::accesskit::Role;
-use cpui::{CursorIcon, Font, Metrics, Painter, Rect, Sizing, Ui};
+use cpui::{Align, CursorIcon, Font, Metrics, Painter, Rect, Sizing, Ui};
 
 use super::{Fragment, Weight, hit};
 use crate::style::code_size;
@@ -32,10 +32,10 @@ fn baseline(m: &Metrics) -> f32 {
 impl<'a> Layout<'a> {
     pub fn live(ui: &mut Ui<'_>, parts: &[Fragment<'a>]) -> Self {
         let advance = (ui.theme().font_size * 1.5).round();
-        Self::new(ui, parts, advance)
+        Self::new(ui, parts, advance, Align::Start)
     }
 
-    pub(super) fn new(ui: &mut Ui<'_>, parts: &[Fragment<'a>], advance: f32) -> Self {
+    pub(super) fn new(ui: &mut Ui<'_>, parts: &[Fragment<'a>], advance: f32, align: Align) -> Self {
         let mut text = String::new();
         let mut code = Vec::new();
         for part in parts {
@@ -63,8 +63,11 @@ impl<'a> Layout<'a> {
         let (mut i, mut start) = (0, 0);
         for (row, pieces) in rows.into_iter().enumerate() {
             let y = row as f32 * advance;
+            let ink = pieces.last().map_or(0., hit::Piece::end);
+            let inset = hit::line_inset(align, width, ink);
             for piece in pieces {
                 if let Some(bg) = piece.background {
+                    let bg = bg.start + inset..bg.end + inset;
                     // 制表位会切开测宽片段，但底色在同一行内连续。
                     if let Some(last) = backgrounds.last_mut()
                         && last.y == y + bg_top
@@ -98,7 +101,7 @@ impl<'a> Layout<'a> {
                     spans.push(Span {
                         part,
                         font: piece.font,
-                        rect: Rect::new(x, y, right - x, line),
+                        rect: Rect::new(x + inset, y, right - x, line),
                         top: y + if part.code { offset } else { 0. },
                     });
                     x = right;

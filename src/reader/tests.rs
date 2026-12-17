@@ -429,6 +429,87 @@ impl App for Reader {
 }
 
 #[test]
+fn tables_require_real_cells_and_preserve_ambiguous_rows_in_full() {
+    for last in ["| 只有一列 |", "一列", "|甲|乙|不能丢|", "| 甲 |||", "甲|"] {
+        for end in ["", "\n", "\n\n## 末段"] {
+            let raw = format!("|甲|乙|\n|---|---|\n{last}");
+            let source = format!("{raw}{end}");
+            let parsed = Reader::parse(&source);
+            assert!(
+                matches!(&parsed.blocks[0].body, Body::Literal(text) if text == &raw),
+                "{source:?} {parsed:?}"
+            );
+            assert_eq!(parsed.blocks[0].range, 0..raw.len());
+            if end.contains("末段") {
+                assert!(parsed.blocks[1].is_heading());
+            }
+        }
+    }
+    for last in ["|甲||", "||乙|", "|||", "| | |", "甲 | 乙"] {
+        let source = format!("甲|乙\n---|---\n{last}");
+        let parsed = Reader::parse(&source);
+        assert_eq!(parsed.blocks.len(), 2, "{source:?}");
+        assert_eq!(parsed.blocks[1].table_row().unwrap().cells.len(), 2);
+    }
+}
+
+#[test]
+fn table_cell_runs_keep_escapes_inline_styles_and_header_only_tables() {
+    let source = "| 名称 | 别名 |\n|:---|---:|\n| **甲** | A\\|B |\n| ==乙== | `C\\|D` |\n\n| 末列 |\n| --- |";
+    let parsed = Reader::parse(source);
+    assert_eq!(parsed.blocks.len(), 4);
+    let cells = |i: usize| &parsed.blocks[i].table_row().unwrap().cells;
+    assert!(cells(0)[1].runs[0].bold);
+    assert!(cells(1)[0].runs[0].bold);
+    assert!(cells(2)[0].runs[0].marked);
+    assert_eq!(&source[cells(1)[1].content.clone()], "A\\|B");
+    assert_eq!(cells(2)[1].runs[0].text, "C|D");
+    assert_eq!(parsed.blocks[3].table_row().unwrap().index, 0);
+    let fenced = format!("~~~md\n{source}\n~~~");
+    let parsed = Reader::parse(&fenced);
+    assert_eq!(parsed.blocks.len(), 1);
+    assert!(parsed.blocks[0].is_code());
+}
+
+#[test]
+fn reading_tables_distinguish_escaped_pipes_empty_cells_and_the_next_paragraph() {
+    let source =
+        "名称 | 别名 | 数量\n:--- | :---: | ---:\n**月光** | A\\|B | 12\n晚风 || 7\n\n后文";
+    let h = Harness::new(Reader::parse(source));
+    let rect = |label| h.get(Role::Label, label).rect();
+    assert!(rect("名称").x < rect("别名").x);
+    assert!(rect("别名").x < rect("数量").x);
+    assert_eq!(rect("月光").x, rect("名称").x);
+    assert_eq!(rect("A|B").x, rect("别名").x);
+    assert_eq!(rect("7").x, rect("12").x);
+    assert_eq!(rect("7").y, rect("晚风").y);
+    for [first, second] in [["名称", "月光"], ["月光", "7"], ["7", "后文"]] {
+        assert!(
+            rect(second).y > rect(first).bottom(),
+            "{:?}",
+            [first, second].map(rect)
+        );
+    }
+}
+
+#[test]
+fn reading_table_wraps_inside_the_column_without_overlapping_the_next_row() {
+    let name = "蜿蜒曲折的河岸与遥远的灯塔".repeat(4);
+    let source = format!("| 地点 | 编号 |\n| --- | --- |\n| {name} | 42 |\n| 第二行 | 3 |");
+    let mut h = Harness::new(Reader::parse(&source));
+    h.resize(290, 600);
+    let rect = |label| h.get(Role::Label, label).rect();
+    assert!(rect(&name).h > rect("42").h * 2.);
+    assert!(
+        rect("第二行").y > rect(&name).bottom(),
+        "{:?}",
+        [rect(&name), rect("第二行")]
+    );
+    assert_eq!(rect("编号").x, rect("42").x);
+    assert!(rect("42").right() < 290.);
+}
+
+#[test]
 fn reading_only_activates_markdown_links_and_keeps_html_literal() {
     let table = "| 甲 |\n|---|\n| **乙** |";
     let html = "<script>alert(1)</script>";
@@ -436,7 +517,8 @@ fn reading_only_activates_markdown_links_and_keeps_html_literal() {
         format!("{table}\n\n{html}\n\n$x^2$\n\n[文档](https://example.org) ![月光](a.png)");
     let h = Harness::new(Reader::parse(&source));
     for text in [
-        table,
+        "甲",
+        "乙",
         html,
         "$x^2$",
         "文档（https://example.org）",

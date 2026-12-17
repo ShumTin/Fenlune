@@ -641,10 +641,10 @@ impl Fenlune {
     pub(crate) fn prompt(&mut self, ui: &mut Ui<'_>) {
         if let Flow::Link(link) = &mut self.flow {
             if let Some(choice) = link.prompt(ui) {
-                let editor = &mut self.tabs.current_mut().editor;
+                let tab = self.tabs.current_mut();
                 match choice {
-                    LinkDecision::Insert => editor.insert_link(ui, link),
-                    LinkDecision::Cancel => editor.activate(),
+                    LinkDecision::Insert => tab.editor.insert_link(ui, &tab.document.source, link),
+                    LinkDecision::Cancel => tab.editor.activate(),
                 }
                 self.flow = Flow::Idle;
                 ui.request_repaint();

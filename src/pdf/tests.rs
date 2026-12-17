@@ -115,6 +115,59 @@ fn task_status_and_text_decorations_reach_the_pdf() {
 }
 
 #[test]
+fn tables_export_searchable_cells_and_repeat_the_header_across_pages() {
+    let source = format!(
+        "| 名称 | 分数 |\n|:---|---:|\n{}| **末尾** | 99 |\n\n后记",
+        "| A\\|B | ==42== |\n".repeat(60)
+    );
+    let bytes = render(&source, None).unwrap();
+    let pdf = String::from_utf8_lossy(&bytes);
+    let pages = pdf.matches("/Type /Page\n").count();
+    assert!(pages >= 3);
+    assert_eq!(pdf.matches("0.95 g\n").count(), pages);
+    assert_eq!(pdf.matches("1 0.93 0.62 rg").count(), 60);
+    for glyph in ["<540D>", "<672B>", "<007C>", "<540E>"] {
+        assert!(pdf.contains(glyph), "缺少 {glyph}");
+    }
+    for glyph in ["<005C>", "<002A>", "<003D>", "<002D>"] {
+        assert!(!pdf.contains(glyph), "导出了 Markdown 标记 {glyph}");
+    }
+}
+
+#[test]
+fn overheight_table_cells_continue_on_another_page_without_repeating_short_cells() {
+    let source = format!(
+        "内容 | 备注\n---|---\n{} | ==短==\n结束 | 完",
+        "湖面".repeat(950)
+    );
+    let bytes = render(&source, None).unwrap();
+    let pdf = String::from_utf8_lossy(&bytes);
+    let pages = pdf.matches("/Type /Page\n").count();
+    assert!(pages >= 3);
+    assert_eq!(pdf.matches("0.95 g\n").count(), pages);
+    assert_eq!(pdf.matches("1 0.93 0.62 rg").count(), 1);
+    assert!(pdf.contains("<5B8C>"));
+}
+
+#[test]
+fn wide_tables_keep_all_columns_and_handle_line_break_entities_in_cells() {
+    let names = (1..=14).map(|i| format!("第{i}列")).collect::<Vec<_>>();
+    let source = format!(
+        "|{}|\n|{}\n|甲&#10;乙|{} ==末== |\n\n后文",
+        names.join("|"),
+        "---|".repeat(names.len()),
+        " |".repeat(names.len() - 2)
+    );
+    let bytes = render(&source, None).unwrap();
+    let pdf = String::from_utf8_lossy(&bytes);
+    assert_eq!(pdf.matches("0.95 g\n").count(), 2);
+    assert_eq!(pdf.matches("1 0.93 0.62 rg").count(), 1);
+    for glyph in ["<7532>", "<4E59>", "<672B>", "<540E>"] {
+        assert!(pdf.contains(glyph), "缺少 {glyph}");
+    }
+}
+
+#[test]
 fn exports_blank_page_and_wraps_long_text_across_pages() {
     let blank = render("", None).unwrap();
     let blank = String::from_utf8_lossy(&blank);

@@ -11,6 +11,8 @@ use super::Editor;
 use super::format::Edit;
 use super::live::line_metrics;
 use super::menu::splice;
+use super::source_bounds;
+use super::table::cell_edit;
 
 const DIALOG: &str = "insert-link";
 
@@ -151,16 +153,12 @@ impl Editor {
             return;
         }
         let Some(point) = ui.pointer() else { return };
-        let mut bounds = input.rect();
-        let scroll = ui.scroll_offset(input);
-        bounds.y -= scroll;
-        bounds.h += scroll;
         let Some(hit) = hit::character_at(
             ui,
             source,
             0..source.len(),
             hit::Content::Raw(Font::ui(ui.theme().font_size)),
-            bounds,
+            source_bounds(ui, input),
             point,
             line_metrics(ui).1,
         ) else {
@@ -194,8 +192,10 @@ impl Editor {
         self.activate();
     }
 
-    pub(crate) fn insert_link(&mut self, ui: &mut Ui<'_>, link: &Link) {
-        self.apply_edit(ui, link.edit());
+    pub(crate) fn insert_link(&mut self, ui: &mut Ui<'_>, source: &str, link: &Link) {
+        let reader = self.reader.get_or_insert_with(|| Reader::parse(source));
+        let edit = cell_edit(source, reader, link.edit());
+        self.apply_edit(ui, edit);
         self.activate();
     }
 }

@@ -490,6 +490,28 @@ fn block_insertions_keep_the_next_paragraph_and_protect_literal_fences() {
 }
 
 #[test]
+fn inserted_table_accepts_text_across_cells_without_rewriting_other_columns() {
+    let mut h = draft("");
+    h.shortcut(Shortcut::command('t'));
+    h.settle();
+    let blank = text(&h).to_owned();
+    h.type_text("标题");
+    h.key(Key::Tab);
+    h.type_text("乙");
+    h.shortcut(Shortcut::new(Key::Tab).shift());
+    h.type_text("甲");
+    assert_eq!(
+        text(&h),
+        blank.replacen("|     |     |", "| 标题甲    | 乙    |", 1)
+    );
+    h.key(Key::Undo);
+    assert_eq!(
+        text(&h),
+        blank.replacen("|     |     |", "| 标题    | 乙    |", 1)
+    );
+}
+
+#[test]
 fn block_menu_wraps_selections_and_inserts_editable_blocks() {
     for (label, shortcut, expected) in [
         (

@@ -39,7 +39,7 @@ impl Mark {
         let start = source[..caret].rfind('\n').map_or(0, |i| i + 1);
         let text = source[start..].split('\n').next()?;
         let line = Line::new(text, start, reader);
-        (!line.is_code()).then(|| paragraph(&line).0)
+        line.supports_paragraph().then(|| paragraph(&line).0)
     }
 
     pub(super) fn apply(self, source: &str, range: Range<usize>, reader: &Reader) -> Option<Edit> {
@@ -57,10 +57,12 @@ impl Mark {
 
 fn inline(source: &str, range: Range<usize>, marker: &str, reader: &Reader) -> Option<Edit> {
     let blocks = &reader.blocks[reader.block_at(range.start)..=reader.block_at(range.end)];
-    if blocks
-        .iter()
-        .any(|b| b.is_code() && range.start <= b.range.end)
-    {
+    if blocks.iter().any(|b| {
+        range.start <= b.range.end
+            && (b.is_code()
+                || b.table_row()
+                    .is_some_and(|row| row.column_at(&range).is_none()))
+    }) {
         return None;
     }
     let parts = || blocks.iter().flat_map(|b| &b.inline);
@@ -200,7 +202,7 @@ fn lines(source: &str, range: Range<usize>, reader: &Reader, mark: Mark) -> Opti
     let mut next = 1;
     for raw in source[start..end].split('\n') {
         let line = Line::new(raw, pos, reader);
-        if line.is_code() || !range.is_empty() && raw.trim().is_empty() {
+        if !line.supports_paragraph() || !range.is_empty() && raw.trim().is_empty() {
             next = 1;
         } else {
             let (old, span) = paragraph(&line);

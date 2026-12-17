@@ -21,6 +21,7 @@ pub(crate) mod mixed;
 #[path = "pdf.rs"]
 pub(crate) mod pdf;
 mod picture;
+pub(crate) mod table;
 mod update;
 
 #[cfg(test)]
@@ -215,6 +216,7 @@ enum Body {
         syntax: OnceLock<Vec<code::Highlight>>,
     },
     Literal(String),
+    TableRow(Box<table::TableRow>),
     Rule,
 }
 
@@ -524,9 +526,28 @@ impl Reader {
                 Event::End(TagEnd::Item) if marker.is_some() => Body::Prose(None, Vec::new()),
                 Event::End(_) => continue,
                 Event::Start(Tag::CodeBlock(kind)) => code_block(kind, &mut events),
-                Event::Start(tag @ (Tag::Table(_) | Tag::HtmlBlock)) => {
-                    let end = tag.to_end();
-                    events.find(|(event, _)| *event == Event::End(end));
+                Event::Start(Tag::Table(columns)) => {
+                    let rows = if lists.is_empty() && quotes == 0 {
+                        table::parse(source, columns, &mut events)
+                    } else {
+                        None
+                    };
+                    events.find(|(event, _)| *event == Event::End(TagEnd::Table));
+                    let lines = source_lines(source, range.clone())?;
+                    if let Some(rows) = rows
+                        && previous_end <= lines.start
+                        && rows.first()?.range.start == lines.start
+                        && rows.last()?.range.end == lines.end
+                    {
+                        previous_end = lines.end;
+                        blocks.extend(rows);
+                        continue;
+                    }
+                    // 缺列、多列和嵌套表格无法保证逐格回写，整块保留原文。
+                    Body::Literal(source.get(lines)?.into())
+                }
+                Event::Start(Tag::HtmlBlock) => {
+                    events.find(|(event, _)| *event == Event::End(TagEnd::HtmlBlock));
                     Body::Literal(
                         source
                             .get(range.clone())?
@@ -922,8 +943,10 @@ impl Block {
     }
 
     pub(crate) fn link_at(&self, offset: usize) -> Option<LinkTarget<'_>> {
-        let Body::Prose(_, runs) = &self.body else {
-            return None;
+        let runs = match &self.body {
+            Body::Prose(_, runs) => runs,
+            Body::TableRow(row) => &row.cells.iter().find(|c| c.span.contains(&offset))?.runs,
+            _ => return None,
         };
         let target = runs
             .iter()
@@ -941,7 +964,14 @@ impl Block {
     }
 
     pub(crate) fn has_links(&self) -> bool {
-        matches!(&self.body, Body::Prose(_, runs) if runs.iter().any(|run| run.target.is_some()))
+        match &self.body {
+            Body::Prose(_, runs) => runs.iter().any(|run| run.target.is_some()),
+            Body::TableRow(row) => row
+                .cells
+                .iter()
+                .any(|c| c.runs.iter().any(|r| r.target.is_some())),
+            _ => false,
+        }
     }
 
     pub(crate) fn show(
@@ -949,6 +979,9 @@ impl Block {
         ui: &mut Ui<'_>,
         mut image: impl FnMut(&mut Ui<'_>, &Picture),
     ) -> Option<String> {
+        if let Some(row) = self.table_row() {
+            return row.reading(ui);
+        }
         let mut clicked = None;
         let mut draw = |ui: &mut Ui<'_>| {
             self.layout(ui, &[], |ui, heading, runs| {
@@ -1186,6 +1219,7 @@ impl Block {
                     Some(code::show(ui, name, text, colors, highlights))
                 }
                 Body::Literal(text) => Some(mono_text(ui, text, size, highlights)),
+                Body::TableRow(_) => None,
                 Body::Rule => {
                     ui.separator();
                     None
@@ -1229,10 +1263,21 @@ fn prose_line_height(size: f32) -> f32 {
 fn show_prose(ui: &mut Ui<'_>, heading: Option<HeadingLevel>, runs: &[Run]) -> Option<String> {
     let theme = ui.theme();
     let base = theme.font_size / theme.text_scale;
-    let (size, height) = match heading {
+    let metrics = match heading {
         Some(level) => heading_metrics(base, level),
         None => (base, prose_line_height(base)),
     };
+    reading_text(ui, heading, runs, metrics, Align::Start)
+}
+
+fn reading_text(
+    ui: &mut Ui<'_>,
+    heading: Option<HeadingLevel>,
+    runs: &[Run],
+    (size, height): (f32, f32),
+    align: Align,
+) -> Option<String> {
+    let theme = ui.theme();
     if runs.iter().any(|r| r.style == Style::Code) {
         return ui.with_theme(theme.with_font_size(size), |ui| {
             let parts: Vec<_> = runs
@@ -1243,7 +1288,7 @@ fn show_prose(ui: &mut Ui<'_>, heading: Option<HeadingLevel>, runs: &[Run]) -> O
                 })
                 .collect();
             ui.column().w_fill().children(|ui| {
-                mixed::Layout::new(ui, &parts, height * theme.text_scale).reading(ui)
+                mixed::Layout::new(ui, &parts, height * theme.text_scale, align).reading(ui)
             })
         });
     }
@@ -1273,6 +1318,7 @@ fn show_prose(ui: &mut Ui<'_>, heading: Option<HeadingLevel>, runs: &[Run]) -> O
     })
     .text_size(size)
     .line_height(height)
+    .text_align(align)
     .w_fill()
     .clicked_key()
     .map(str::to_owned)

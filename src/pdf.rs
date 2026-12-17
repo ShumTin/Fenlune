@@ -16,6 +16,8 @@ use super::{Block, Body, Reader, Run};
 mod fonts;
 #[path = "pdf/pictures.rs"]
 mod pictures;
+#[path = "pdf/table.rs"]
+mod table;
 #[cfg(test)]
 #[path = "pdf/tests.rs"]
 mod tests;
@@ -102,6 +104,11 @@ fn letters(block: &Block) -> Vec<Letter> {
             append(&mut text, code.strip_suffix('\n').unwrap_or(code), plain);
         }
         Body::Literal(literal) => append(&mut text, literal, plain),
+        Body::TableRow(row) => {
+            for cell in &row.cells {
+                prose(&mut text, block, &cell.runs);
+            }
+        }
         Body::Rule => {}
     }
     text
@@ -169,8 +176,14 @@ fn render(source: &str, note: Option<&Path>) -> Result<Vec<u8>, String> {
         content: Content::new(),
         y: HEIGHT - MARGIN,
     };
-    for block in &reader.blocks {
-        layout.block(block, segments(block, &pictures, note));
+    for (index, block) in reader.blocks.iter().enumerate() {
+        if let Some(row) = block.table_row() {
+            if row.index == 0 {
+                layout.table(&reader.blocks[index..]);
+            }
+        } else {
+            layout.block(block, segments(block, &pictures, note));
+        }
     }
     Ok(layout.finish(&pictures))
 }
@@ -237,6 +250,7 @@ impl Layout<'_> {
             }
             Body::Prose(None, _) => 11.5,
             Body::Code { .. } | Body::Literal(_) => 10.,
+            Body::TableRow(_) => return,
             Body::Rule => {
                 self.reserve(14.);
                 self.content

@@ -67,6 +67,11 @@ impl<'a> Line<'a> {
         self.block.is_some_and(Block::is_code)
     }
 
+    pub fn supports_paragraph(&self) -> bool {
+        self.block
+            .is_none_or(|block| !block.is_code() && block.table_row().is_none())
+    }
+
     pub fn margin(&self) -> usize {
         let text = self.text.trim_start_matches([' ', '\t', '>']);
         self.text.len() - text.len()

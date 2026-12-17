@@ -5,6 +5,7 @@ use crate::style::{Icon, Palette, menu_row};
 use crate::workflow::Command;
 
 use super::format::{HEADINGS, Mark};
+use super::insert::Insert;
 use super::menu::HEADING_ICONS;
 use super::{EditCommand, Editor, HistoryAction, View};
 
@@ -139,10 +140,18 @@ impl Editor {
         {
             self.execute(ui, source, EditCommand::Link);
         }
-        Icon::IMAGE
+        let image = Icon::IMAGE
             .small_button(ui, "插入图片")
             .clicked()
-            .then_some(Command::InsertImage)
+            .then_some(Command::InsertImage);
+        if Icon::TABLE
+            .small_button(ui, "插入表格  Ctrl+T")
+            .aria_label("插入表格")
+            .clicked()
+        {
+            self.execute(ui, source, EditCommand::Insert(Insert::Table));
+        }
+        image
     }
 
     fn view_button(&mut self, ui: &mut Ui<'_>) {

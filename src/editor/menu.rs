@@ -1,14 +1,16 @@
 use std::ops::Range;
 
-use cpui::{Key, Response, Shortcut, Ui};
+use cpui::{Font, Key, Response, Shortcut, Ui};
 
-use crate::reader::Reader;
+use crate::reader::{Reader, hit};
 use crate::style::{Icon, menu_row, tooltip};
 
 use super::format::{Edit, HEADINGS, Mark};
 use super::insert::Insert;
 use super::link::Link;
-use super::{Editor, ImageAction, View, paste};
+use super::live::line_metrics;
+use super::table::{Position, insert_row_shortcut};
+use super::{Editor, ImageAction, View, paste, source_bounds};
 
 #[derive(Clone, Copy)]
 pub(crate) enum EditCommand {
@@ -114,6 +116,7 @@ pub(crate) fn format_shortcuts() -> impl Iterator<Item = (&'static str, Shortcut
         .into_iter()
         .chain(insertions())
         .map(|item| (item.label, item.shortcut))
+        .chain([("下方插入行（表格）", insert_row_shortcut())])
 }
 
 pub(super) const HEADING_ICONS: [Icon; 6] = [
@@ -181,12 +184,12 @@ fn commands(ui: &mut Ui<'_>, items: &[Item]) -> Option<EditCommand> {
     choice
 }
 
-fn submenu(
+fn submenu<T>(
     ui: &mut Ui<'_>,
     label: &str,
     icon: Icon,
-    content: impl FnOnce(&mut Ui<'_>) -> Option<EditCommand>,
-) -> Option<EditCommand> {
+    content: impl FnOnce(&mut Ui<'_>) -> Option<T>,
+) -> Option<T> {
     let theme = ui.theme();
     let image = icon.bitmap(ui, theme.foreground);
     menu_row(ui, Some(Icon::CHEVRON_RIGHT), |ui| {
@@ -201,6 +204,7 @@ pub(super) struct Context<'a> {
     pub source: &'a str,
     pub reader: &'a Reader,
     pub selection: Range<usize>,
+    pub at: usize,
 }
 
 enum ClipboardEdit {
@@ -332,12 +336,21 @@ impl Context<'_> {
                 return image;
             }
             ui.menu_separator();
-            let paragraph = submenu(ui, "段落", Icon::PILCROW, |ui| paragraphs(ui, &self));
-            let insert = submenu(ui, "插入", Icon::SQUARE_PLUS, |ui| {
-                commands(ui, &insertions())
-            });
+            let block = if let Some(position) = Position::at(self.reader, &(self.at..self.at)) {
+                if let Some(edit) = position.menu(ui, self.source) {
+                    return Some(Request::Replace(edit));
+                }
+                ui.menu_separator();
+                None
+            } else {
+                let paragraph = submenu(ui, "段落", Icon::PILCROW, |ui| paragraphs(ui, &self));
+                let insert = submenu(ui, "插入", Icon::SQUARE_PLUS, |ui| {
+                    commands(ui, &insertions())
+                });
+                paragraph.or(insert)
+            };
             let format = submenu(ui, "格式", Icon::TYPE, |ui| commands(ui, &formats()));
-            if let Some(command) = paragraph.or(insert).or(format) {
+            if let Some(command) = block.or(format) {
                 return Some(Request::Command(command, self.selection));
             }
             edit.map(|edit| match edit {
@@ -346,6 +359,30 @@ impl Context<'_> {
             })
         })
     }
+}
+
+// 在选区内右击时源码框保留选区，单独记住打开菜单时命中的单元格位置。
+fn source_hit(ui: &mut Ui<'_>, field: &Response, source: &str, selection: &Range<usize>) -> usize {
+    if selection.start == selection.end {
+        return selection.end;
+    }
+    let key = (field.id(), "source-menu-hit");
+    if field.secondary_clicked()
+        && let Some(point) = ui.pointer()
+    {
+        let at = hit::offset_at(
+            ui,
+            source,
+            0..source.len(),
+            hit::Content::Raw(Font::ui(ui.theme().font_size)),
+            source_bounds(ui, field),
+            point,
+            line_metrics(ui).1,
+        );
+        ui.local_mut(key, || at, |slot| *slot = at);
+        return at;
+    }
+    ui.local(key, || selection.end)
 }
 
 pub(super) fn splice(target: Range<usize>, text: &str) -> Edit {
@@ -414,7 +451,12 @@ impl Editor {
                 let reader = self.reader.get_or_insert_with(|| Reader::parse(source));
                 match command {
                     EditCommand::Format(mark) => mark.apply(source, selection, reader),
-                    EditCommand::Insert(insert) => Some(insert.apply(source, selection)),
+                    EditCommand::Insert(insert) => {
+                        // 表头和分隔行必须相邻，块级内容统一插到整张表下方。
+                        let target = Position::at(reader, &selection)
+                            .map_or(selection, |p| p.end()..p.end());
+                        Some(insert.apply(source, target))
+                    }
                     EditCommand::Link => {
                         self.link = Some(Link::new(source, selection, reader));
                         return;
@@ -437,10 +479,12 @@ impl Editor {
             self.reader = Some(Reader::parse(source));
         }
         let Some(reader) = &self.reader else { return };
+        let selection = self.selection(ui);
         let context = Context {
             source,
             reader,
-            selection: self.selection(ui),
+            at: source_hit(ui, field, source, &selection),
+            selection,
         };
         if let Some(Some(request)) = context.show(ui, field, splice) {
             self.perform(ui, source, request);

@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use cpui::accesskit::Role;
-use cpui::{CursorIcon, Element, Key, Response, Shortcut, TextInput, Ui};
+use cpui::{CursorIcon, Element, Key, Rect, Response, Shortcut, TextInput, Ui};
 
 use crate::reader::{Reader, hit};
 use crate::style::Palette;
@@ -26,6 +26,7 @@ mod pairs;
 mod paste;
 mod pictures;
 mod search;
+mod table;
 pub(crate) mod title;
 mod toolbar;
 
@@ -202,13 +203,26 @@ impl Editor {
             return;
         };
         if self.search.focused
-            || input.command
-            || !input.text.is_empty()
-            || !input.preedit.is_empty()
             || !self
                 .editing_field()
                 .is_some_and(|field| ui.key_pressed_on(&field, key))
         {
+            return;
+        }
+        let typing = !input.text.is_empty() || !input.preedit.is_empty();
+        if key == Key::Enter && input.shortcuts.contains(&table::insert_row_shortcut()) {
+            if typing {
+                // 组词或上屏时不让底层输入框把组合键当作换行。
+                ui.take_key(key);
+            } else {
+                self.insert_row_below(ui, source);
+            }
+            return;
+        }
+        if input.command || typing {
+            return;
+        }
+        if self.view == View::Live && self.table_key(ui, source, key) {
             return;
         }
         match key {
@@ -638,6 +652,14 @@ fn hidden_input(field: Element<'_, '_, TextInput<'_>>) -> Response {
         .response()
 }
 
+fn source_bounds(ui: &Ui<'_>, input: &Response) -> Rect {
+    let mut bounds = input.rect();
+    let scroll = ui.scroll_offset(input);
+    bounds.y -= scroll;
+    bounds.h += scroll;
+    bounds
+}
+
 fn source_area<T>(ui: &mut Ui<'_>, build: impl FnOnce(&mut Ui<'_>) -> T) -> T {
     ui.column()
         .fill()
@@ -652,10 +674,12 @@ fn source_area<T>(ui: &mut Ui<'_>, build: impl FnOnce(&mut Ui<'_>) -> T) -> T {
 fn page(ui: &mut Ui<'_>, reader: &Reader, mut show: impl FnMut(&mut Ui<'_>, usize)) -> Response {
     // 连续列表项共用正文行距，原文的空行仍保留段间距。
     let padding_after = |row: usize| match reader.blocks.get(row..row + 2) {
-        Some([a, b]) if b.follows_list_item(a) => 0.,
+        Some([a, b]) if b.follows_list_item(a) || b.table_row().is_some_and(|r| r.index > 0) => 0.,
         _ => BLOCK_PADDING,
     };
-    ui.list(reader.blocks.len())
+    let mut tables = table::Viewports::default();
+    let list = ui
+        .list(reader.blocks.len())
         .estimated_row_height(52)
         .h_fill()
         .show(|ui, row| {
@@ -670,10 +694,15 @@ fn page(ui: &mut Ui<'_>, reader: &Reader, mut show: impl FnMut(&mut Ui<'_>, usiz
                 })
                 .pb(padding_after(row))
                 .children(|ui| {
-                    ui.column()
-                        .w_fill()
-                        .max_w(MAX_TEXT_WIDTH)
-                        .children(|ui| show(ui, row));
+                    ui.column().w_fill().max_w(MAX_TEXT_WIDTH).children(|ui| {
+                        if let Some(grid) = reader.blocks[row].table_row() {
+                            tables.show(ui, row, grid, None, |ui| show(ui, row));
+                        } else {
+                            show(ui, row);
+                        }
+                    });
                 });
-        })
+        });
+    tables.align(ui);
+    list
 }

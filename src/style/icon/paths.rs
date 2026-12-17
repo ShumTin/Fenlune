@@ -123,6 +123,38 @@ impl Icon {
         "M14 12a4 4 0 0 1 0 8H6",
         "M4 12L20 12",
     ]);
+    pub(crate) const ARROW_UP: Self = Self(&["m5 12 7-7 7 7", "M12 19V5"]);
+    pub(crate) const ARROW_DOWN: Self = Self(&["M12 5v14", "m19 12-7 7-7-7"]);
+    pub(crate) const INDENT_DECREASE: Self =
+        Self(&["M21 5H11", "M21 12H11", "M21 19H11", "m7 8-4 4 4 4"]);
+    pub(crate) const INDENT_INCREASE: Self =
+        Self(&["M21 5H11", "M21 12H11", "M21 19H11", "m3 8 4 4-4 4"]);
+    pub(crate) const TABLE_ROWS_SPLIT: Self = Self(&[
+        "M14 10h2",
+        "M15 22v-8",
+        "M15 2v4",
+        "M2 10h2",
+        "M20 10h2",
+        "M3 19h18",
+        "M3 22v-6a2 2 135 0 1 2-2h14a2 2 45 0 1 2 2v6",
+        "M3 2v2a2 2 45 0 0 2 2h14a2 2 135 0 0 2-2V2",
+        "M8 10h2",
+        "M9 22v-8",
+        "M9 2v4",
+    ]);
+    pub(crate) const TABLE_COLUMNS_SPLIT: Self = Self(&[
+        "M14 14v2",
+        "M14 20v2",
+        "M14 2v2",
+        "M14 8v2",
+        "M2 15h8",
+        "M2 3h6a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H2",
+        "M2 9h8",
+        "M22 15h-4",
+        "M22 3h-2a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h2",
+        "M22 9h-4",
+        "M5 3v18",
+    ]);
     pub(crate) const TABLE: Self = Self(&[
         "M12 3v18",
         "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2Z",
@@ -325,6 +357,12 @@ impl Icon {
         Self::SQUARE_CHECK,
         Self::SQUARE_DASHED,
         Self::STRIKETHROUGH,
+        Self::ARROW_UP,
+        Self::ARROW_DOWN,
+        Self::INDENT_DECREASE,
+        Self::INDENT_INCREASE,
+        Self::TABLE_ROWS_SPLIT,
+        Self::TABLE_COLUMNS_SPLIT,
         Self::TABLE,
         Self::TYPE,
         Self::BOLD,

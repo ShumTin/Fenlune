@@ -1,6 +1,7 @@
 use cpui::{Id, Key, Response, Ui};
 
 use crate::editor::menu::{Context, Request, splice};
+use crate::editor::table::cell_edit;
 
 use super::{Paragraph, Projection};
 
@@ -46,15 +47,18 @@ impl EditMenu {
             source: page.source,
             reader: page.reader,
             selection,
+            // 跨格选区仍可复制，行列操作只作用于右击的单元格。
+            at,
         };
         let row = &page.rows[page.index].range;
         let choice = self.target.and_then(|target| {
             context.show(ui, &target, |range, text| {
-                if range.start >= row.start && range.end <= row.end {
+                let edit = if range.start >= row.start && range.end <= row.end {
                     projection.splice(range, text)
                 } else {
                     splice(range, text)
-                }
+                };
+                cell_edit(page.source, page.reader, edit)
             })
         });
         let pending = if matches!(choice, Some(None)) {

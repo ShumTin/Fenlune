@@ -145,7 +145,7 @@ fn picking_an_image_rejects_missing_files_unknown_types_and_stale_targets() {
 }
 
 #[test]
-fn toolbar_image_in_draft_uses_file_stem_and_narrow_toolbar_keeps_all_three_buttons() {
+fn toolbar_image_in_draft_uses_file_stem_and_narrow_toolbar_keeps_insertions_visible() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("风景.jpg");
     fs::write(&path, b"image").unwrap();
@@ -156,7 +156,14 @@ fn toolbar_image_in_draft_uses_file_stem_and_narrow_toolbar_keeps_all_three_butt
     h.type_text("甲乙");
     h.key(Key::Left);
     let mut right = h.get(Role::Button, "更多格式").rect().right();
-    for name in ["高亮", "插入链接", "插入图片", "阅读视图"] {
+    for name in [
+        "高亮",
+        "插入链接",
+        "插入图片",
+        "插入表格",
+        "阅读视图",
+        "更多操作",
+    ] {
         let button = h.get(Role::Button, name).rect();
         assert!(button.x > right && button.right() <= 440. && button.bottom() <= 300.);
         right = button.right();
@@ -172,8 +179,40 @@ fn toolbar_image_in_draft_uses_file_stem_and_narrow_toolbar_keeps_all_three_butt
     h.resize(960, 680);
     h.click(Role::Button, "阅读视图");
     h.settle();
-    for name in ["高亮", "插入链接", "插入图片"] {
+    for name in ["高亮", "插入链接", "插入图片", "插入表格"] {
         assert!(h.get(Role::Button, name).node.is_disabled());
+    }
+}
+
+#[test]
+fn toolbar_table_preserves_selected_text_and_places_the_caret_in_the_first_cell() {
+    for view in [View::Live, View::Source, View::Split] {
+        let mut app = Fenlune::with_draft();
+        app.tabs.current_mut().editor.view = view;
+        let mut h = Harness::new(app);
+        h.type_text("保留正文");
+        h.key(Key::SelectAll);
+        h.click(Role::Button, "插入表格");
+        h.settle();
+        let tab = h.app.tabs.current();
+        assert_eq!(tab.editor.view, view);
+        let inserted = tab.document.source.clone();
+        assert!(inserted.starts_with("保留正文\n\n|"), "{view:?}");
+        let reader = Reader::parse(&inserted);
+        let rows: Vec<_> = reader.blocks.iter().filter_map(|b| b.table_row()).collect();
+        assert_eq!(rows.len(), 3);
+        assert!(rows.iter().all(|row| row.cells.len() == 3));
+        let mut expected = inserted.clone();
+        expected.insert_str(rows[0].cells[0].content.start, "名称");
+        h.type_text("名称");
+        assert_eq!(h.app.tabs.current().document.source, expected, "{view:?}");
+        h.key(Key::Undo);
+        assert_eq!(h.app.tabs.current().document.source, inserted);
+        h.key(Key::Undo);
+        assert_eq!(h.app.tabs.current().document.source, "保留正文");
+        assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("保留正文"));
+        h.key(Key::Redo);
+        assert_eq!(h.app.tabs.current().document.source, inserted);
     }
 }
 

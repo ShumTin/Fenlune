@@ -362,25 +362,25 @@ mod tests {
     }
 
     #[test]
-    fn find_marks_literal_tables_and_indented_code_in_place() {
+    fn find_marks_table_cells_and_indented_code_in_place() {
         let setup = Setup::new()
             .size(960, 680)
             .theme(style::light())
             .fonts(style::fonts());
         let mut h = Harness::with(setup, Fenlune::with_draft());
         let code = r#"let x = "月光";"#;
-        let table = "| 名称 |\n| --- |\n| 月光 |";
+        let table = "| 名称 |\n| --- |\n| 月光石 |";
         let raw = format!("月光\n\n> ```rust\n> {code}\n> ```\n\n{table}\n\n尾段");
         h.type_text(&raw);
         h.settle();
         let code_area = h.get(Role::Label, code).rect();
-        let table_area = h.get(Role::Label, table).rect();
+        let table_area = h.get(Role::Label, "月光石").rect();
         h.shortcut(Shortcut::command('f'));
         h.settle();
         h.type_text("月光");
         h.settle();
         h.get(Role::Label, "1/3");
-        for (text, before) in [(code, code_area), (table, table_area)] {
+        for (text, before) in [(code, code_area), ("月光石", table_area)] {
             let area = h.get(Role::Label, text).rect();
             assert_eq!((area.x, area.w, area.h), (before.x, before.w, before.h));
             let [current, other, _] = backgrounds(&mut h, area);
@@ -389,6 +389,10 @@ mod tests {
         h.key(Key::Enter);
         h.settle();
         let active = h.get(Role::MultilineTextInput, "当前段落").rect();
+        assert!(backgrounds(&mut h, active)[0] > 100);
+        h.key(Key::Enter);
+        h.settle();
+        let active = h.get(Role::MultilineTextInput, "当前单元格").rect();
         assert!(backgrounds(&mut h, active)[0] > 100);
         assert_eq!(h.app.tabs.current().document.source, raw);
     }

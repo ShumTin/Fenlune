@@ -87,7 +87,7 @@ fn near_marker(source: &str, at: usize) -> bool {
         || source[at..].starts_with(['*', '_', '`', '~', '='])
 }
 
-fn escaped(left: &str) -> bool {
+pub(super) fn escaped(left: &str) -> bool {
     left.bytes().rev().take_while(|&b| b == b'\\').count() % 2 == 1
 }
 

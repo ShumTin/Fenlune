@@ -1,18 +1,19 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
-use cpui::{Font, FontSystem, Rect, TextDirection, Ui};
+use cpui::{Align, Font, FontSystem, Rect, TextDirection, Ui};
 use icu_segmenter::{LineSegmenter, options::LineBreakOptions};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::style::code_size;
 
-use super::{Block, Body, Style};
+use super::{Block, Body, Style, table::Cell};
 
 // 代码预览隐藏围栏，活动段和跨段选择则保留原文，但三者使用同一等宽字体。
 #[derive(Clone, Copy)]
 pub(crate) enum Content<'a> {
     Preview(&'a Block),
+    Cell(&'a Cell, Align),
     Raw(Font),
     Inline(&'a [Range<usize>]),
 }
@@ -71,15 +72,19 @@ impl<'a> Paragraph<'a> {
                 code = Cow::Borrowed(ranges);
                 (None, Font::ui(size))
             }
+            Content::Cell(..) => (None, Font::ui(size)),
             Content::Preview(block) if block.editable() => (Some(block), Font::ui(size)),
             Content::Preview(block) => (Some(block), Font::mono(size)),
         };
         let mut spans = Vec::new();
-        let text = match preview.map(|b| &b.body) {
+        let text = match (content, preview.map(|b| &b.body)) {
             // 代码预览不含围栏和语言名，按解析器给出的正文范围映射到文件。
-            Some(Body::Code {
-                text, spans: code, ..
-            }) => {
+            (
+                _,
+                Some(Body::Code {
+                    text, spans: code, ..
+                }),
+            ) => {
                 spans.extend(code.iter().map(|part| {
                     Span {
                         visible: part.visible.clone(),
@@ -90,7 +95,7 @@ impl<'a> Paragraph<'a> {
                 }));
                 Cow::Borrowed(text.strip_suffix('\n').unwrap_or(text))
             }
-            Some(Body::Prose(_, runs)) => {
+            (_, Some(Body::Prose(_, runs))) | (Content::Cell(Cell { runs, .. }, _), _) => {
                 let mut text = String::new();
                 for run in runs.iter().filter(|r| r.visible()) {
                     let start = text.len();
@@ -122,6 +127,13 @@ impl<'a> Paragraph<'a> {
             text,
             spans,
             code,
+        }
+    }
+
+    fn inset(&self, content: Content<'_>, width: f32, line: &Range<usize>) -> f32 {
+        match content {
+            Content::Cell(_, align) => line_inset(align, width, self.width(line.clone())),
+            _ => 0.,
         }
     }
 
@@ -187,9 +199,7 @@ impl<'a> Paragraph<'a> {
         if self.code.is_empty() {
             return self.fonts.measure(self.font, &self.text[bytes]);
         }
-        self.pieces(bytes)
-            .last()
-            .map_or(0., |part| part.background.map_or(part.right, |bg| bg.end))
+        self.pieces(bytes).last().map_or(0., |part| part.end())
     }
 
     fn index_at(&self, line: Range<usize>, x: f32) -> usize {
@@ -347,6 +357,21 @@ pub(super) struct Piece {
     pub(super) background: Option<Range<f32>>,
 }
 
+impl Piece {
+    pub(super) fn end(&self) -> f32 {
+        self.background.as_ref().map_or(self.right, |bg| bg.end)
+    }
+}
+
+pub(super) fn line_inset(align: Align, width: f32, text: f32) -> f32 {
+    let extra = (width - text).max(0.);
+    match align {
+        Align::Center => extra / 2.,
+        Align::End => extra,
+        _ => 0.,
+    }
+}
+
 impl Block {
     // 预览行的留白命中有时返回最外层源码边界。沿着嵌套标记向内走到文字边缘。
     pub(crate) fn text_edge(&self, mut pos: usize) -> usize {
@@ -396,11 +421,12 @@ pub(crate) fn character_at<'a>(
     let paragraph = Paragraph::new(ui, source, range, content);
     let row = ((y - bounds.y) / advance) as usize;
     let (actual, line) = paragraph.line(bounds.w, |i, _| i == row);
-    let dx = x - bounds.x;
+    let left = bounds.x + paragraph.inset(content, bounds.w, &line);
+    let dx = x - left;
     let metrics = ui.font_system().metrics(paragraph.font);
     let top = bounds.y + row as f32 * advance;
     let height = (metrics.ascent + metrics.descent).ceil();
-    if row != actual || y - top > height || dx >= paragraph.width(line.clone()) {
+    if row != actual || y - top > height || dx < 0. || dx >= paragraph.width(line.clone()) {
         return None;
     }
     let mut at = paragraph.index_at(line.clone(), dx);
@@ -421,7 +447,7 @@ pub(crate) fn character_at<'a>(
             .map_or(span.source.start, |origin| origin + at - span.visible.start),
         paragraph,
         line,
-        row: Rect::new(bounds.x, top, bounds.w, height),
+        row: Rect::new(left, top, bounds.w, height),
     })
 }
 
@@ -441,7 +467,7 @@ pub(crate) fn offset_at(
     let paragraph = Paragraph::new(ui, source, range.clone(), content);
     let row = ((y - bounds.y) / advance) as usize;
     let (_, line) = paragraph.line(bounds.w, |i, _| i == row);
-    let dx = x - bounds.x;
+    let dx = x - bounds.x - paragraph.inset(content, bounds.w, &line);
     if line.end == paragraph.text.len()
         && dx > paragraph.width(line.clone())
         && !matches!(content, Content::Preview(block) if block.is_code())
@@ -491,8 +517,8 @@ pub(crate) fn caret_at(
 ) -> Rect {
     let paragraph = Paragraph::new(ui, source, range, content);
     let pos = paragraph.visible_at(offset);
-    let (mut caret, _) = paragraph.cursor(pos, bounds.w, advance);
-    caret.x += bounds.x;
+    let (mut caret, line) = paragraph.cursor(pos, bounds.w, advance);
+    caret.x += bounds.x + paragraph.inset(content, bounds.w, &line);
     caret.y += bounds.y;
     caret
 }

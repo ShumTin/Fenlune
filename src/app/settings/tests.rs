@@ -105,6 +105,52 @@ fn start_page_menu_uses_the_same_window_and_does_not_open_a_tab() {
 }
 
 #[test]
+fn table_navigation_search_reveals_the_requested_action_instead_of_indentation() {
+    let dir = tempdir().unwrap();
+    let mut h = panel(dir.path());
+    for (query, action, key) in [
+        ("单元格", "下一单元格（即时模式）", Shortcut::new(Key::Tab)),
+        (
+            "Shift+Tab",
+            "上一单元格（即时模式）",
+            Shortcut::new(Key::Tab).shift(),
+        ),
+        (
+            "表格下方",
+            "移到表格下方（即时模式）",
+            Shortcut::new(Key::Enter),
+        ),
+        (
+            "Ctrl+Enter",
+            "下方插入行（表格）",
+            Shortcut::command(Key::Enter),
+        ),
+    ] {
+        h.shortcut(Shortcut::command('f'));
+        h.type_text(query);
+        h.settle();
+        if query == "Shift+Tab" {
+            h.get(Role::Button, "减少缩进");
+        }
+        h.click(Role::Button, action);
+        h.settle();
+        let panel = &h.app.preferences.panel;
+        assert!(panel.highlighted(Target::Binding(panel.group, key)));
+        assert_eq!(
+            panel
+                .group
+                .bindings()
+                .iter()
+                .filter(|(_, k)| *k == key)
+                .count(),
+            1
+        );
+        let row = h.get(Role::Label, action).rect();
+        assert!(row.y >= 0. && row.bottom() <= SIZE.1);
+    }
+}
+
+#[test]
 fn search_navigates_by_name_and_shortcut_and_escape_first_clears_the_query() {
     let dir = tempdir().unwrap();
     let mut h = panel(dir.path());
