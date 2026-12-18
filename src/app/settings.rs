@@ -1,3 +1,4 @@
+use std::fmt::Display;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -14,6 +15,7 @@ use crate::workflow;
 use self::general::General;
 use self::keys::{Capture, KeyClick};
 use self::store::{Look, MAX_FONT, MIN_FONT};
+use super::Edition;
 use super::shortcuts::{self, Binding, Group};
 use super::window::initial_bounds;
 
@@ -31,6 +33,12 @@ const OPTION_SIZE: f32 = 14.;
 const HINT_SIZE: f32 = 13.;
 const PICKER: &str = "settings-image-directory";
 const TRASH_PICKER: &str = "settings-trash-directory";
+
+fn write_warning(ui: &mut Ui<'_>, message: &str, path: &Path, error: impl Display) {
+    ui.toast(message)
+        .description(format_args!("{}\n{error}", path.display()))
+        .warning();
+}
 
 pub(super) fn window_id() -> Window {
     Window::named("settings")
@@ -75,6 +83,7 @@ enum Target {
     DeleteMethod,
     ConfirmDelete,
     TrashDirectory,
+    DataDirectory,
     DefaultView,
     BodyWidth,
     LineSpacing,
@@ -96,7 +105,8 @@ impl Target {
             | Self::RemoteImages
             | Self::DeleteMethod
             | Self::ConfirmDelete
-            | Self::TrashDirectory => Page::General,
+            | Self::TrashDirectory
+            | Self::DataDirectory => Page::General,
             Self::DefaultView
             | Self::BodyWidth
             | Self::LineSpacing
@@ -199,9 +209,12 @@ impl Preferences {
         if let Some(root) = &self.root
             && let Err(err) = next.save(root, self.look)
         {
-            ui.toast("外观设置未保存，已保留原值")
-                .description(err)
-                .warning();
+            write_warning(
+                ui,
+                "外观设置未保存，已保留原值",
+                &root.join("settings.ini"),
+                err,
+            );
             return;
         }
         self.set_look(ui, next);
@@ -224,16 +237,19 @@ impl Preferences {
         if let Some(root) = &self.root
             && let Err(err) = store::save_trash(root, &next, current)
         {
-            ui.toast("回收站设置未保存，已保留原值")
-                .description(err)
-                .warning();
+            write_warning(
+                ui,
+                "回收站设置未保存，已保留原值",
+                &root.join("settings.ini"),
+                err,
+            );
         } else {
             *current = next;
             ui.request_repaint();
         }
     }
 
-    pub(super) fn show(&mut self, ui: &mut Ui<'_>, tabs: &mut Tabs) {
+    pub(super) fn show(&mut self, ui: &mut Ui<'_>, tabs: &mut Tabs, edition: Edition) {
         if let Some(result) = self
             .panel
             .opening_folder
@@ -262,9 +278,8 @@ impl Preferences {
             ui.toast(message).warning();
         }
         self.panel.record_shortcut(ui);
-        let reset = self
-            .panel
-            .show(ui, &mut general, &mut editing, self.root.as_deref());
+        let data = self.root.as_deref().map(|root| (root, edition));
+        let reset = self.panel.show(ui, &mut general, &mut editing, data);
         match reset {
             Some(Page::General) => {
                 self.reset_general(ui, tabs, &general);
@@ -282,9 +297,12 @@ impl Preferences {
             if let Some(root) = &self.root
                 && let Err(err) = store::save_editor(root, editing, tabs.editing)
             {
-                ui.toast("编辑器设置未保存，已保留原值")
-                    .description(err)
-                    .warning();
+                write_warning(
+                    ui,
+                    "编辑器设置未保存，已保留原值",
+                    &root.join("settings.ini"),
+                    err,
+                );
             } else {
                 tabs.editing = editing;
                 ui.request_repaint();
@@ -297,9 +315,12 @@ impl Preferences {
             if let Some(root) = &self.root
                 && let Err(err) = store::save_images(root, &general.images, &tabs.images)
             {
-                ui.toast("图片设置未保存，已保留原值")
-                    .description(err)
-                    .warning();
+                write_warning(
+                    ui,
+                    "图片设置未保存，已保留原值",
+                    &root.join("images.ini"),
+                    err,
+                );
                 return;
             }
             tabs.images = general.images;
@@ -352,7 +373,7 @@ impl Panel {
         ui: &mut Ui<'_>,
         general: &mut General,
         editing: &mut EditorSettings,
-        root: Option<&Path>,
+        data: Option<(&Path, Edition)>,
     ) -> Option<Page> {
         #[cfg(windows)]
         if self.caption_scale != ui.scale_factor() && caption::install(ui) {
@@ -390,7 +411,7 @@ impl Panel {
                     ui.column()
                         .w((width - sidebar - 1.).max(0.))
                         .h_fill()
-                        .children(|ui| self.page_content(ui, general, editing, root))
+                        .children(|ui| self.page_content(ui, general, editing, data))
                 })
             })
         })
@@ -401,8 +422,9 @@ impl Panel {
         ui: &mut Ui<'_>,
         general: &mut General,
         editing: &mut EditorSettings,
-        root: Option<&Path>,
+        data: Option<(&Path, Edition)>,
     ) -> Option<Page> {
+        let root = data.map(|(path, _)| path);
         let searching = !self.query.trim().is_empty();
         let (title, modified) = if searching {
             ("搜索结果", false)
@@ -423,7 +445,7 @@ impl Panel {
                     return;
                 }
                 match self.page {
-                    Page::General => self.general(ui, general, root),
+                    Page::General => self.general(ui, general, data),
                     Page::Editor => self.editor(ui, editing, root),
                     Page::Keys => self.shortcuts(ui),
                     Page::About => about(ui),
@@ -570,6 +592,11 @@ impl Panel {
                 "Fenlune 回收站目录",
                 "常规 文件与回收站 更改目录 选择文件夹 删除路径 trash",
                 Target::TrashDirectory,
+            ),
+            (
+                "应用数据目录",
+                "常规 安装版 便携版 本机 数据目录 配置 路径 草稿恢复 localappdata",
+                Target::DataDirectory,
             ),
             (
                 "默认打开视图",

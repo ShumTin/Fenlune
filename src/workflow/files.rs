@@ -35,7 +35,7 @@ struct DeletionResult {
     tab: Option<u64>,
     moved: Option<PathBuf>,
     skip: Option<TrashSettings>,
-    warning: Option<&'static str>,
+    warning: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -59,7 +59,7 @@ enum FileResult {
     Restored {
         from: PathBuf,
         to: PathBuf,
-        warning: Option<&'static str>,
+        warning: Option<String>,
     },
 }
 
@@ -278,7 +278,7 @@ impl Fenlune {
                     self.skip_trash_confirmation(ui);
                 }
                 if let Some(warning) = result.warning {
-                    ui.toast(warning);
+                    ui.toast(warning).warning();
                 } else if let Some(path) = result.moved {
                     ui.toast("已移至 Fenlune 回收站")
                         .description(path.display());
@@ -287,8 +287,11 @@ impl Fenlune {
             Ok(FileResult::Restored { from, to, warning }) => {
                 self.sidebar.renamed(&from, &to);
                 self.sidebar.opened(&to);
-                ui.toast(warning.unwrap_or("已恢复文件"))
-                    .description(to.display());
+                if let Some(warning) = warning {
+                    ui.toast(warning).description(to.display()).warning();
+                } else {
+                    ui.toast("已恢复文件").description(to.display());
+                }
             }
             Err(message) => {
                 self.flow = Flow::Notice(message);
@@ -381,20 +384,20 @@ impl Deletion {
         let moved = self.file.delete(&self.settings)?;
         let path = self.file.path;
         let warning = if let Some(stored) = &moved {
-            self.settings
-                .remember(stored, &path)
-                .err()
-                .map(|_| "已移入回收站，原位置记录失败，恢复时请选择位置。")
+            self.settings.remember(stored, &path).err().map(|_| {
+                self.settings
+                    .index_warning("已移入回收站，原位置记录失败，恢复时请选择位置。")
+            })
         } else if self
             .settings
             .directory
             .as_deref()
             .is_some_and(|dir| path.parent() == Some(dir))
         {
-            self.settings
-                .forget(&path)
-                .err()
-                .map(|_| "文件已移出 Fenlune 回收站，未能清除原位置记录。")
+            self.settings.forget(&path).err().map(|_| {
+                self.settings
+                    .index_warning("文件已移出 Fenlune 回收站，未能清除原位置记录。")
+            })
         } else {
             None
         };

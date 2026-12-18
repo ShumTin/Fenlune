@@ -198,6 +198,10 @@ impl Recovery {
         tabs.activate(first);
     }
 
+    pub(super) fn directory(&self) -> Option<&Path> {
+        self.dir.as_deref()
+    }
+
     pub(super) fn failed(&self, id: u64) -> bool {
         self.dir.is_none()
             || self
@@ -220,7 +224,11 @@ impl Fenlune {
             return;
         }
         if std::mem::take(&mut recovery.cleanup_failed) {
-            self.flow = Flow::Notice("部分恢复副本无法清理，下次启动时可能再次出现。".into());
+            let mut message = "部分恢复副本无法清理，下次启动时可能再次出现。".to_owned();
+            if let Some(dir) = recovery.directory() {
+                message.push_str(&format!("\n{}", dir.display()));
+            }
+            self.flow = Flow::Notice(message);
             return;
         }
         if recovery.pending.is_empty() {

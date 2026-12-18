@@ -81,6 +81,7 @@ pub(crate) enum Flow {
     Conflict(files::Conflict),
     Recover(Vec<String>),
     DiscardDrafts(Vec<String>),
+    WindowSaveFailed(String),
     SidebarMenu(Entry),
     Rename(files::Rename),
     Delete(files::Deletion),
@@ -336,11 +337,19 @@ impl Fenlune {
         match target {
             CloseTarget::Tabs => self.tabs.close_all(),
             CloseTarget::Window => {
-                self.finish_recovery();
-                self.window.save(ui);
-                ui.close_window();
+                if let Err(message) = self.window.save(ui) {
+                    self.flow = Flow::WindowSaveFailed(message);
+                    ui.request_repaint();
+                    return;
+                }
+                self.exit(ui);
             }
         }
+    }
+
+    fn exit(&mut self, ui: &mut Ui<'_>) {
+        self.finish_recovery();
+        ui.close_window();
     }
 
     fn next_dirty(&self, target: CloseTarget) -> Option<Save> {
@@ -609,6 +618,7 @@ impl Fenlune {
                 ),
                 "确认丢弃",
             ),
+            Flow::WindowSaveFailed(message) => ("窗口位置未保存", message.clone(), "继续退出"),
             Flow::Notice(message) => ("提示", message.clone(), "知道了"),
             _ => return None,
         };
@@ -687,6 +697,7 @@ impl Fenlune {
             (Flow::Recover(_), Choice::Cancel) => self.postpone_recovery(),
             (Flow::Recover(names), Choice::Discard) => self.flow = Flow::DiscardDrafts(names),
             (Flow::DiscardDrafts(_), Choice::Accept) => self.discard_drafts(),
+            (Flow::WindowSaveFailed(_), Choice::Accept) => self.exit(ui),
             (Flow::Unsaved(task), Choice::Discard) => match task.after {
                 After::CloseTab => self.tabs.remove(task.id),
                 After::CloseAll(target) => self.finish_close_all(ui, target),

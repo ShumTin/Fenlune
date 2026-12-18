@@ -6,6 +6,7 @@ use cpui_test::{Harness, Role};
 use tempfile::tempdir;
 
 use crate::app::Fenlune;
+use crate::workflow::Flow;
 use crate::{launch, window_options};
 
 use super::{INITIAL_SIZE, fully_visible, initial_bounds};
@@ -139,6 +140,39 @@ fn broken_window_data_is_ignored_and_write_failure_does_not_prevent_exit() {
     h.ctx.set_window_position(Some((120., 80.)));
     close(&mut h);
     assert!(other.path().join("Fenlune/window.txt").is_dir());
+}
+
+#[test]
+fn window_storage_lost_during_editing_reports_the_path_and_allows_cancel_or_exit() {
+    let temp = tempdir().unwrap();
+    let mut h = start(temp.path());
+    h.ctx.set_window_position(Some((100., 80.)));
+    h.resize(900, 620);
+    let file = temp.path().join("Fenlune").join("window.txt");
+    fs::create_dir(&file).unwrap();
+    h.shortcut(Shortcut::command('n'));
+    h.type_text("未保存的正文");
+    for action in ["取消", "继续退出"] {
+        assert!(!h.app.close_requested(Window::MAIN));
+        h.settle();
+        h.click(Role::Button, "不保存");
+        h.settle();
+        assert!(!h.output().close_window);
+        let Flow::WindowSaveFailed(message) = &h.app.flow else {
+            panic!("没有提示窗口位置写入失败");
+        };
+        assert!(message.contains(file.to_str().unwrap()), "{message}");
+        let output = h.click(Role::Button, action);
+        assert_eq!(output.close_window, action == "继续退出");
+        if action == "取消" {
+            h.settle();
+            assert_eq!(h.app.tabs.current().document.source, "未保存的正文");
+            assert!(h.app.tabs.current().document.dirty());
+            assert!(h.app.recovery.is_some());
+        }
+    }
+    assert!(file.is_dir());
+    assert!(h.app.recovery.is_none());
 }
 
 #[test]

@@ -60,7 +60,7 @@ pub(super) struct FolderSession {
     file: Option<PathBuf>,
     pub roots: Vec<Folder>,
     restore: Restore,
-    write_failed: bool,
+    unavailable: Option<PathBuf>,
 }
 
 impl FolderSession {
@@ -129,11 +129,20 @@ impl Sidebar {
         self.session.restore = Restore::Deferred(file, None);
     }
 
-    pub(super) fn prepare_folder_state(&mut self, ui: &mut Ui<'_>) {
-        if self.session.write_failed {
-            self.session.write_failed = false;
-            ui.toast("文件夹状态未保存，本次仍可使用").warning();
+    pub fn report_storage_errors(&mut self, ui: &mut Ui<'_>) {
+        if let Some(path) = self.recent.not_saved.take() {
+            ui.toast("最近打开记录未保存，本次仍可使用")
+                .description(path.display())
+                .warning();
         }
+        if let Some(path) = self.session.unavailable.take() {
+            ui.toast("无法读写文件夹状态，本次仍可使用")
+                .description(path.display())
+                .warning();
+        }
+    }
+
+    pub(super) fn prepare_folder_state(&mut self, ui: &mut Ui<'_>) {
         let Restore::Deferred(_, first) = &mut self.session.restore else {
             return;
         };
@@ -159,7 +168,7 @@ impl Sidebar {
                 return;
             }
             Err(_) => {
-                self.session.write_failed = true;
+                self.session.unavailable = Some(path);
                 return;
             }
         };
@@ -167,7 +176,7 @@ impl Sidebar {
         if file.take(MAX_BYTES + 1).read_to_string(&mut text).is_err()
             || text.len() as u64 > MAX_BYTES
         {
-            self.session.write_failed = true;
+            self.session.unavailable = Some(path);
             return;
         }
         self.session.file = Some(path);
@@ -215,7 +224,9 @@ impl Sidebar {
     }
 
     pub(super) fn save_folder_state(&mut self) {
-        self.session.write_failed |= self.session.save(&self.groups).is_err();
+        if self.session.save(&self.groups).is_err() {
+            self.session.unavailable = self.session.file.clone();
+        }
     }
 
     pub(super) fn restore_visible_folders(&mut self, ui: &mut Ui<'_>) {

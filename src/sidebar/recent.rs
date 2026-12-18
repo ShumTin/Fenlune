@@ -9,6 +9,7 @@ const LIMIT: usize = 20;
 pub(super) struct Recent {
     pub(super) paths: Vec<PathBuf>,
     file: Option<PathBuf>,
+    pub(super) not_saved: Option<PathBuf>,
 }
 
 impl Recent {
@@ -59,13 +60,10 @@ impl Recent {
         }
     }
 
-    fn persist(&self) {
+    fn persist(&mut self) {
         let Some(file) = &self.file else { return };
         let Some(parent) = file.parent() else { return };
         // 记录不可写时仍可正常打开、保存文稿，本次运行继续使用内存列表。
-        if fs::create_dir_all(parent).is_err() {
-            return;
-        }
         let mut text = String::new();
         for path in &self.paths {
             if let Some(name) = path.to_str()
@@ -75,6 +73,11 @@ impl Recent {
                 text.push('\n');
             }
         }
-        let _ = file::store(file, text.as_bytes());
+        if fs::create_dir_all(parent)
+            .and_then(|()| file::store(file, text.as_bytes()))
+            .is_err()
+        {
+            self.not_saved = Some(file.clone());
+        }
     }
 }

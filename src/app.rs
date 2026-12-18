@@ -31,6 +31,13 @@ pub(crate) const INITIAL_SIZE: (f32, f32) = (1100., 780.);
 pub(crate) const MIN_WINDOW_WIDTH: f32 = 440.;
 pub(crate) const MIN_WINDOW_HEIGHT: f32 = 300.;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Edition {
+    #[default]
+    Portable,
+    Installed,
+}
+
 enum DocumentAction {
     Edit(EditCommand),
     OpenLink(String),
@@ -53,6 +60,8 @@ fn editing(ui: &Ui<'_>) -> bool {
 }
 
 pub(crate) struct Fenlune {
+    pub(crate) edition: Edition,
+    pub(crate) data_warning: Option<String>,
     pub(crate) tabs: Tabs,
     pub(crate) flow: Flow,
     pub(crate) reveal: Option<workflow::Reveal>,
@@ -75,6 +84,8 @@ pub(crate) struct Fenlune {
 impl Default for Fenlune {
     fn default() -> Self {
         Self {
+            edition: Edition::default(),
+            data_warning: None,
             tabs: Tabs::default(),
             flow: Flow::Idle,
             reveal: None,
@@ -260,8 +271,12 @@ impl Fenlune {
                 if tab.document.dirty() {
                     ui.row().gap(6).items_center().children(|ui| {
                         ui.column().w(7).h(7).rounded_full().bg(colors.dirty);
-                        if self.recovery.as_ref().is_some_and(|r| r.failed(tab.id)) {
-                            ui.text("草稿备份失败，请手动保存");
+                        if let Some(recovery) = self.recovery.as_ref().filter(|r| r.failed(tab.id))
+                        {
+                            let label = ui.text("草稿备份失败，请手动保存").response();
+                            if let Some(dir) = recovery.directory() {
+                                crate::style::tooltip(ui, &label, dir.display());
+                            }
                         } else {
                             ui.text("未保存");
                         }
@@ -593,10 +608,15 @@ impl App for Fenlune {
             {
                 recovery.checkpoint(&self.tabs);
             }
-            self.preferences.show(ui, &mut self.tabs);
+            self.preferences.show(ui, &mut self.tabs, self.edition);
             // 设置窗提交成功才更新主窗下载队列，切到手动时立即撤回尚未发出的请求。
             self.images.set_remote(self.tabs.images.remote);
             return;
+        }
+        if let Some(reason) = self.data_warning.take() {
+            ui.toast("本机数据读写已暂停，请手动保存文稿")
+                .description(reason)
+                .warning();
         }
         self.window.observe(ui);
         if self.tabs.pages.iter().all(Tab::is_start) {
@@ -649,6 +669,7 @@ impl App for Fenlune {
         }
         self.prompt(ui);
         self.save_pending(ui);
+        self.sidebar.report_storage_errors(ui);
         if let Some(recovery) = &mut self.recovery {
             recovery.update(ui, &self.tabs);
         }

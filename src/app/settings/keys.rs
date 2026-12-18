@@ -6,7 +6,7 @@ use crate::app::shortcuts::{self, Binding, Group};
 use crate::file::FileError;
 use crate::style::{Icon, Palette};
 
-use super::{Panel, Preferences, Target, divider, group, segment_theme, store};
+use super::{Panel, Preferences, Target, divider, group, segment_theme, store, write_warning};
 
 pub(super) fn modified(ui: &Ui<'_>) -> bool {
     Binding::all()
@@ -112,9 +112,12 @@ impl Preferences {
         if let Some(root) = &self.root
             && let Err(err) = save(root)
         {
-            ui.toast("快捷键未保存，已保留原值")
-                .description(err)
-                .warning();
+            write_warning(
+                ui,
+                "快捷键未保存，已保留原值",
+                &root.join("shortcuts.ini"),
+                err,
+            );
             return;
         }
         self.keymap = next;

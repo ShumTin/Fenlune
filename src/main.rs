@@ -5,9 +5,11 @@ use std::{env, path::PathBuf};
 use cpui::Options;
 
 use crate::app::Fenlune;
+use crate::data::DataRoot;
 
 mod app;
 mod chrome;
+mod data;
 mod document;
 mod editor;
 mod file;
@@ -20,19 +22,29 @@ mod workflow;
 #[cfg(test)]
 mod tests;
 
-fn launch(path: Option<PathBuf>, local_data: Option<PathBuf>) -> Fenlune {
+fn launch_with_data(path: Option<PathBuf>, data: Result<DataRoot, String>) -> Fenlune {
     let mut app = Fenlune::start(None);
-    let dir = local_data
-        .filter(|dir| dir.is_absolute())
-        .map(|base| base.join("Fenlune"));
-    if let Some(dir) = &dir {
-        app.restore_local(dir);
-    }
+    let recovery = match data.and_then(DataRoot::prepare) {
+        Ok(root) => {
+            app.edition = root.edition;
+            app.restore_local(&root.path);
+            Some(root.path.join("recovery"))
+        }
+        Err(reason) => {
+            app.data_warning = Some(reason);
+            None
+        }
+    };
     if let Some(path) = path {
         app.open(path);
     }
-    app.enable_recovery(dir.map(|dir| dir.join("recovery")));
+    app.enable_recovery(recovery);
     app
+}
+
+#[cfg(test)]
+fn launch(path: Option<PathBuf>, local_data: Option<PathBuf>) -> Fenlune {
+    launch_with_data(path, DataRoot::portable(local_data))
 }
 
 fn window_options(app: &Fenlune) -> Options {
@@ -54,7 +66,6 @@ fn window_options(app: &Fenlune) -> Options {
 
 fn main() -> Result<(), cpui::Error> {
     let path = env::args_os().nth(1).map(PathBuf::from);
-    let local_data = env::var_os("LOCALAPPDATA").map(PathBuf::from);
-    let app = launch(path, local_data);
+    let app = launch_with_data(path, DataRoot::current());
     cpui::run(window_options(&app), app)
 }

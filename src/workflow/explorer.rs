@@ -37,8 +37,9 @@ impl Reveal {
 
     pub(crate) fn folder(waker: Waker, path: PathBuf) -> Result<Self, String> {
         Self::start(waker, move || {
-            crate::file::check_directory(&path)?;
-            open_target(path.as_os_str()).map_err(|_| "无法打开回收站目录。".into())
+            crate::file::check_directory(&path)
+                .map_err(|_| format!("目录尚未创建或无法访问。\n{}", path.display()))?;
+            open_target(path.as_os_str()).map_err(|_| format!("无法打开目录。\n{}", path.display()))
         })
     }
 

@@ -123,6 +123,13 @@ impl TrashItem {
 }
 
 impl TrashSettings {
+    pub fn index_warning(&self, message: &str) -> String {
+        match &self.index {
+            Some(path) => format!("{message}\n{}", path.display()),
+            None => format!("{message}\n本机数据目录不可用。"),
+        }
+    }
+
     pub fn list(&self) -> Result<Vec<TrashItem>, String> {
         let folder = self
             .directory

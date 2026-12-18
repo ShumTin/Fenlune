@@ -2,17 +2,18 @@ use std::path::Path;
 
 use cpui::{Appearance, Theme, Ui};
 
+use crate::app::Edition;
 use crate::document::images::{Location, RemoteImages, Settings};
 use crate::editor::{EditorSettings, Indent, View};
 use crate::file::trash::{DeleteMethod, TrashSettings};
-use crate::style::{BodyWidth, Icon, LineSpacing, Palette};
+use crate::style::{BodyWidth, Icon, LineSpacing, Palette, tooltip};
 use crate::tabs::Tabs;
 use crate::workflow::Reveal;
 
 use super::store::{Look, MAX_FONT, MIN_FONT};
 use super::{
     HINT_SIZE, OPTION_SIZE, Panel, Preferences, Target, divider, group, heading, segment_theme,
-    store,
+    store, write_warning,
 };
 
 #[derive(Default, PartialEq, Eq)]
@@ -40,15 +41,16 @@ impl Preferences {
         let mut defaults = General::defaults(self.root.as_deref());
         if let Some(root) = &self.root {
             if let Err(err) = defaults.trash.reset_directory(root) {
-                ui.toast("无法创建默认回收站目录，常规设置未更改")
-                    .description(err)
-                    .warning();
+                write_warning(
+                    ui,
+                    "无法创建默认回收站目录，常规设置未更改",
+                    &root.join("trash"),
+                    err,
+                );
                 return;
             }
             if let Err(err) = store::reset_general(root, current, &defaults) {
-                ui.toast("无法恢复常规默认值，请检查配置文件")
-                    .description(err)
-                    .warning();
+                write_warning(ui, "无法恢复常规默认值，请检查配置文件", root, err);
                 return;
             }
         }
@@ -59,7 +61,12 @@ impl Preferences {
 }
 
 impl Panel {
-    pub(super) fn general(&mut self, ui: &mut Ui<'_>, settings: &mut General, root: Option<&Path>) {
+    pub(super) fn general(
+        &mut self,
+        ui: &mut Ui<'_>,
+        settings: &mut General,
+        data: Option<(&Path, Edition)>,
+    ) {
         let General {
             look,
             images,
@@ -103,7 +110,7 @@ impl Panel {
             self.location(ui, images);
             if images.location == Location::Shared {
                 divider(ui);
-                self.directory(ui, images, root);
+                self.directory(ui, images);
             }
             divider(ui);
             self.setting(
@@ -124,17 +131,36 @@ impl Panel {
             );
         });
         ui.row().h(21);
-        self.trash_settings(ui, trash, root);
-        storage_hint(ui, root);
+        self.trash_settings(ui, trash);
+        ui.row().h(21);
+        heading(ui, "本机数据");
+        if let Some((root, edition)) = data {
+            let title = match edition {
+                Edition::Installed => "应用数据目录 · 安装版",
+                Edition::Portable => "应用数据目录 · 便携版",
+            };
+            group(ui, |ui| {
+                self.directory_row(ui, Target::DataDirectory, title, "数据", Some(root), |_| {});
+            });
+            let muted = Palette::get(ui).muted;
+            ui.text("两版分别保存设置、最近记录和恢复草稿。切换版本时，原有数据保留在原目录。")
+                .text_size(HINT_SIZE)
+                .text_color(muted)
+                .w_fill();
+        } else {
+            self.setting(
+                ui,
+                Target::DataDirectory,
+                "应用数据目录不可用",
+                "偏好仅在本次运行中生效。请手动保存文稿。",
+                |_| {},
+            );
+        }
     }
 
-    fn trash_settings(&mut self, ui: &mut Ui<'_>, trash: &mut TrashSettings, root: Option<&Path>) {
-        let default = root.map(|dir| dir.join("trash"));
-        let custom = trash.directory != default;
+    fn trash_settings(&mut self, ui: &mut Ui<'_>, trash: &mut TrashSettings) {
         heading(ui, "文件与回收站");
         let mut browse = false;
-        let mut open = false;
-        let opening = self.opening_folder.is_some();
         group(ui, |ui| {
             self.setting(
                 ui,
@@ -172,29 +198,14 @@ impl Panel {
                 },
             );
             divider(ui);
-            let hint = match &trash.directory {
-                None => "目录不可用，请重新选择本机文件夹。".to_owned(),
-                Some(_) if cfg!(windows) && !custom => r"%LOCALAPPDATA%\Fenlune\trash".to_owned(),
-                Some(dir) => dir.display().to_string(),
-            };
-            self.setting(
+            self.directory_row(
                 ui,
                 Target::TrashDirectory,
                 "Fenlune 回收站目录",
-                &hint,
+                "回收站",
+                trash.directory.as_deref(),
                 |ui| {
-                    ui.row().gap(6).items_center().children(|ui| {
-                        open = Icon::FOLDER_OPEN
-                            .small_button(ui, "打开回收站目录")
-                            .disabled(trash.directory.is_none() || opening)
-                            .clicked();
-                        if let Some(dir) = &trash.directory
-                            && Icon::COPY.small_button(ui, "复制回收站路径").clicked()
-                        {
-                            ui.copy_text(dir.to_string_lossy());
-                        }
-                        browse = ui.button("更改目录…").outline().clicked();
-                    });
+                    browse = ui.button("更改目录…").outline().clicked();
                 },
             );
         });
@@ -203,14 +214,6 @@ impl Panel {
             .text_size(HINT_SIZE)
             .text_color(muted)
             .w_fill();
-        if open && let Some(dir) = &trash.directory {
-            match Reveal::folder(ui.waker(), dir.clone()) {
-                Ok(task) => self.opening_folder = Some(task),
-                Err(message) => {
-                    ui.toast(message).warning();
-                }
-            }
-        }
         if browse {
             self.pick_directory(
                 ui,
@@ -345,10 +348,24 @@ impl Panel {
             .children_with_response(|ui| {
                 ui.column().w_fill().gap(3).children(|ui| {
                     ui.text(title).text_size(OPTION_SIZE).font_medium();
-                    ui.text(hint)
+                    let text = ui
+                        .text(hint)
                         .text_size(HINT_SIZE)
                         .text_color(colors.muted)
                         .w_fill();
+                    if matches!(
+                        target,
+                        Target::Directory | Target::TrashDirectory | Target::DataDirectory
+                    ) {
+                        // 长目录不能把同一行的打开和复制按钮挤出窄窗口。
+                        let label = if stacked {
+                            text.truncate()
+                        } else {
+                            text.line_clamp(2)
+                        }
+                        .response();
+                        tooltip(ui, &label, hint);
+                    }
                 });
                 control(ui);
             });
@@ -372,20 +389,61 @@ impl Panel {
         });
     }
 
-    fn directory(&mut self, ui: &mut Ui<'_>, images: &mut Settings, root: Option<&Path>) {
-        let custom = images.shared() != root.map(|dir| dir.join("images")).as_deref();
-        let hint = match images.shared() {
-            None => "目录不可用，请重新选择本机文件夹。".to_owned(),
-            Some(_) if cfg!(windows) && !custom => r"%LOCALAPPDATA%\Fenlune\images".to_owned(),
-            Some(dir) => dir.display().to_string(),
-        };
-        let pick = Icon::FOLDER_OPEN.bitmap(ui, Palette::get(ui).muted);
+    fn directory(&mut self, ui: &mut Ui<'_>, images: &Settings) {
         let mut browse = false;
-        self.setting(ui, Target::Directory, "统一目录", &hint, |ui| {
-            browse = ui.button("选择文件夹…").outline().icon(&pick).clicked();
-        });
+        self.directory_row(
+            ui,
+            Target::Directory,
+            "统一目录",
+            "截图",
+            images.shared(),
+            |ui| {
+                browse = ui.button("选择文件夹…").outline().clicked();
+            },
+        );
         if browse {
             self.pick_directory(ui, super::PICKER, "选择截图目录", images.shared());
+        }
+    }
+
+    fn directory_row(
+        &mut self,
+        ui: &mut Ui<'_>,
+        target: Target,
+        title: &str,
+        name: &str,
+        path: Option<&Path>,
+        extra: impl FnOnce(&mut Ui<'_>),
+    ) {
+        let hint = path.map_or_else(
+            || "目录不可用，请重新选择本机文件夹。".to_owned(),
+            |dir| dir.display().to_string(),
+        );
+        let mut open = false;
+        let opening = self.opening_folder.is_some();
+        self.setting(ui, target, title, &hint, |ui| {
+            ui.row().gap(6).items_center().children(|ui| {
+                open = Icon::FOLDER_OPEN
+                    .small_button(ui, format_args!("打开{name}目录"))
+                    .disabled(path.is_none() || opening)
+                    .clicked();
+                if let Some(dir) = path
+                    && Icon::COPY
+                        .small_button(ui, format_args!("复制{name}路径"))
+                        .clicked()
+                {
+                    ui.copy_text(dir.to_string_lossy());
+                }
+                extra(ui);
+            });
+        });
+        if open && let Some(dir) = path {
+            match Reveal::folder(ui.waker(), dir.to_owned()) {
+                Ok(task) => self.opening_folder = Some(task),
+                Err(message) => {
+                    ui.toast(message).warning();
+                }
+            }
         }
     }
 }

@@ -1,4 +1,5 @@
 use std::fs;
+use std::io;
 use std::path::PathBuf;
 
 use cpui::{Rect, Ui};
@@ -21,6 +22,7 @@ mod tests;
 #[derive(Default)]
 pub(crate) struct WindowState {
     file: Option<PathBuf>,
+    unavailable: Option<PathBuf>,
     pub(crate) normal: Option<Rect>,
     pub(crate) maximized: bool,
     placed: bool,
@@ -28,16 +30,29 @@ pub(crate) struct WindowState {
 
 impl WindowState {
     pub(super) fn restore(&mut self, path: PathBuf) {
-        if let Ok(text) = fs::read_to_string(&path)
-            && let Some((normal, maximized)) = parse(&text)
-        {
-            self.normal = Some(normal);
-            self.maximized = maximized;
+        match fs::read_to_string(&path) {
+            Ok(text) => {
+                if let Some((normal, maximized)) = parse(&text) {
+                    self.normal = Some(normal);
+                    self.maximized = maximized;
+                }
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => {
+                self.unavailable = Some(path);
+                self.file = None;
+                return;
+            }
         }
         self.file = Some(path);
     }
 
     pub(super) fn observe(&mut self, ui: &mut Ui<'_>) {
+        if let Some(path) = self.unavailable.take() {
+            ui.toast("无法读取窗口状态，本次不保存窗口位置")
+                .description(path.display())
+                .warning();
+        }
         let Some((x, y)) = ui.window_position() else {
             return;
         };
@@ -56,16 +71,15 @@ impl WindowState {
         });
     }
 
-    pub(crate) fn save(&self, ui: &Ui<'_>) {
+    pub(crate) fn save(&self, ui: &Ui<'_>) -> Result<(), String> {
         let (Some(path), Some(r)) = (&self.file, self.restore_bounds(ui)) else {
-            return;
+            return Ok(());
         };
-        let Some(dir) = path.parent() else { return };
-        if fs::create_dir_all(dir).is_err() {
-            return;
-        }
         let text = format!("{} {} {} {} {}\n", r.x, r.y, r.w, r.h, self.maximized);
-        let _ = file::store(path, text.as_bytes());
+        let dir = path.parent().ok_or("窗口状态路径无效。")?;
+        fs::create_dir_all(dir)
+            .and_then(|()| file::store(path, text.as_bytes()))
+            .map_err(|err| format!("{}\n{err}", path.display()))
     }
 
     fn restore_bounds(&self, ui: &Ui<'_>) -> Option<Rect> {

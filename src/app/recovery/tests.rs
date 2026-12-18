@@ -11,13 +11,14 @@ use cpui::{App, Bitmap, ClipboardImage, Key, Shortcut, TextScale, Waker, Window}
 use cpui_test::{Harness, Role, Setup};
 use tempfile::tempdir;
 
-use crate::app::Fenlune;
-use crate::launch;
+use crate::app::{Edition, Fenlune};
+use crate::data::DataRoot;
 use crate::style;
 use crate::tests::choose_path;
 use crate::workflow::Flow;
 #[cfg(windows)]
 use crate::workflow::Picker;
+use crate::{launch, launch_with_data};
 
 use super::{State, store};
 
@@ -54,6 +55,56 @@ fn leave_draft(root: &Path, text: &str) {
     h.type_text(text);
     checkpoint(&mut h);
     // 不发送正常关闭请求，释放窗口和文件锁，模拟下次启动时的磁盘状态。
+}
+
+#[test]
+fn each_edition_offers_only_its_own_drafts_even_when_both_are_open() {
+    let temp = tempdir().unwrap();
+    let root = temp.path();
+    let data = root.join("中文 安装/data");
+    let installed = || {
+        let mut h = Harness::new(launch_with_data(
+            None,
+            Ok(DataRoot {
+                edition: Edition::Installed,
+                path: data.clone(),
+            }),
+        ));
+        h.resize(960, 680);
+        h.settle();
+        h
+    };
+    leave_draft(root, "便携版的未保存内容");
+    let mut a = installed();
+    assert!(matches!(a.app.flow, Flow::Idle));
+    a.shortcut(Shortcut::command('n'));
+    a.type_text("安装版的未保存内容");
+    checkpoint(&mut a);
+    drop(a);
+    let mut portable = start(root);
+    let mut installed = installed();
+    for (h, expected) in [
+        (&mut portable, "便携版的未保存内容"),
+        (&mut installed, "安装版的未保存内容"),
+    ] {
+        h.click(Role::Button, "恢复");
+        h.settle();
+        h.shortcut(Shortcut::command(Key::Tab));
+        h.settle();
+        assert_eq!(h.app.tabs.current().document.source, expected);
+        assert!(h.app.tabs.current().document.dirty());
+    }
+    let saved = root.join("手动保存.md");
+    installed.shortcut(Shortcut::command('s'));
+    choose_path(&mut installed, vec![saved.clone()]);
+    installed.settle();
+    drop(installed);
+    drop(portable);
+    assert_eq!(fs::read_to_string(saved).unwrap(), "安装版的未保存内容");
+    assert!(store::scan(&data.join("recovery")).is_empty());
+    let drafts = store::scan(&directory(root));
+    assert_eq!(drafts.len(), 1);
+    assert_eq!(drafts[0].draft.source, "便携版的未保存内容");
 }
 
 #[test]

@@ -119,11 +119,15 @@ impl SelectedFile {
                     .directory
                     .as_deref()
                     .ok_or("请先在设置中选择可用的 Fenlune 回收站目录。")?;
-                check_directory(dir)
-                    .map_err(|_| "Fenlune 回收站目录不可用，请在设置中更改目录。")?;
+                check_directory(dir).map_err(|_| {
+                    format!(
+                        "Fenlune 回收站目录不可用，请在设置中更改目录。\n{}",
+                        dir.display()
+                    )
+                })?;
                 move_to_trash(&self.path, dir)
                     .map(Some)
-                    .map_err(|err| format!("无法移至 Fenlune 回收站。\n{err}"))
+                    .map_err(|err| format!("无法移至 Fenlune 回收站。\n{}\n{err}", dir.display()))
             }
             DeleteMethod::Permanent => fs::remove_file(&self.path)
                 .map(|()| None)

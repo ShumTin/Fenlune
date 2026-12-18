@@ -113,11 +113,11 @@ impl Fenlune {
         self.run_file_task(ui, ReturnTo::Trash, move || {
             request.file.restore(&to)?;
             let from = request.file.path.clone();
-            let warning = request
-                .settings
-                .forget(&from)
-                .err()
-                .map(|_| "已恢复文件，未能清除原位置记录。");
+            let warning = request.settings.forget(&from).err().map(|_| {
+                request
+                    .settings
+                    .index_warning("已恢复文件，未能清除原位置记录。")
+            });
             Ok(FileResult::Restored { from, to, warning })
         });
     }

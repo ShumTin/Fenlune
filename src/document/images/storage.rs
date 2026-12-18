@@ -87,12 +87,13 @@ impl Settings {
             return Err(io::Error::other("截图超过 48 MiB，无法插入。"));
         }
         let dir = self.directory(note)?;
-        fs::create_dir_all(&dir)?;
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis();
-        let path = write_unique(&dir, &format!("shot-{stamp}-"), image.png())?;
+        let path = fs::create_dir_all(&dir)
+            .and_then(|()| write_unique(&dir, &format!("shot-{stamp}-"), image.png()))
+            .map_err(|err| io::Error::new(err.kind(), format!("{}\n{err}", dir.display())))?;
         Ok(match self.location {
             Location::Shared => file_address(&path),
             Location::Assets => address_from(note, &path),
