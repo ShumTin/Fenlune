@@ -12,6 +12,8 @@ use crate::style;
 use crate::tests::{folder_link, select_view};
 use crate::workflow::Flow;
 
+mod trash;
+
 fn menu(h: &mut Harness<Fenlune>, label: &str, action: &str) {
     h.secondary_click(Role::Link, label);
     h.settle();
@@ -29,9 +31,9 @@ fn sidebar(app: Fenlune) -> Harness<Fenlune> {
     h
 }
 
-fn wait_for_deletion(h: &mut Harness<Fenlune>) {
+fn wait_for_files(h: &mut Harness<Fenlune>) {
     let deadline = Instant::now() + Duration::from_secs(5);
-    while matches!(h.app.flow, Flow::Deleting(_)) {
+    while matches!(h.app.flow, Flow::FileTask(_)) {
         assert!(Instant::now() < deadline, "文件操作未结束");
         h.frame();
     }
@@ -50,6 +52,7 @@ fn fenlune_trash_preserves_duplicate_names_bytes_and_unrelated_tabs() {
     fs::write(&other, "第二篇").unwrap();
     let mut app = Fenlune::start(Some(old.clone()));
     app.restore_local(&data);
+    app.tabs.trash.method = DeleteMethod::Fenlune;
     app.open(other.clone());
     app.sidebar.add_folder(root.path().to_owned()).unwrap();
     fs::write(trash.join("日记.md"), "同名").unwrap();
@@ -63,11 +66,9 @@ fn fenlune_trash_preserves_duplicate_names_bytes_and_unrelated_tabs() {
     h.settle();
     h.click(Role::MenuItem, "删除");
     h.settle();
-    h.click(Role::RadioButton, "移至 Fenlune 回收站");
-    h.settle();
     assert!(old.is_file());
-    h.click(Role::Button, "移至 Fenlune 回收站");
-    wait_for_deletion(&mut h);
+    h.click(Role::Button, "删除");
+    wait_for_files(&mut h);
     assert!(matches!(h.app.flow, Flow::Idle));
     assert!(!old.exists());
     assert_eq!(fs::read(trash.join("日记 (3).md")).unwrap(), bytes);
@@ -80,7 +81,7 @@ fn fenlune_trash_preserves_duplicate_names_bytes_and_unrelated_tabs() {
     assert_eq!(h.app.tabs.current().document.source, source);
     assert!(h.app.tabs.current().document.dirty());
     assert!(h.find(Role::Link, "日记.md").is_none());
-    assert_eq!(h.app.tabs.trash.method, DeleteMethod::System);
+    assert_eq!(h.app.tabs.trash.method, DeleteMethod::Fenlune);
     let mut restored = Fenlune::default();
     restored.restore_local(&data);
     assert_eq!(restored.sidebar.recent.paths, [other]);
@@ -100,11 +101,10 @@ fn permanent_delete_only_removes_the_confirmed_test_file() {
     app.tabs.trash.method = DeleteMethod::Permanent;
     let mut h = sidebar(app);
     menu(&mut h, "临时样本.md", "删除");
-    h.click(Role::Button, "永久删除…");
-    h.settle();
+    h.get(Role::Dialog, "永久删除文件");
     assert!(path.is_file());
     h.click(Role::Button, "确认永久删除");
-    wait_for_deletion(&mut h);
+    wait_for_files(&mut h);
     assert!(matches!(h.app.flow, Flow::Idle));
     assert!(!path.exists());
     assert!(h.app.tabs.current().is_start());
@@ -124,20 +124,21 @@ fn unavailable_trash_and_changed_files_leave_the_original_tab_and_record() {
     app.tabs.trash.directory = Some(root.path().join("已移动的目录"));
     let mut h = sidebar(app);
     menu(&mut h, "外部修改.md", "删除");
-    h.click(Role::Button, "移至 Fenlune 回收站");
-    wait_for_deletion(&mut h);
+    h.click(Role::CheckBox, "不再询问");
+    h.settle();
+    h.click(Role::Button, "删除");
+    wait_for_files(&mut h);
     assert!(matches!(&h.app.flow, Flow::Notice(message) if message.contains("目录不可用")));
     assert_eq!(fs::read_to_string(&path).unwrap(), "原文");
+    assert!(h.app.tabs.trash.confirm);
     h.click(Role::Button, "知道了");
     h.settle();
+    h.app.tabs.trash.method = DeleteMethod::Permanent;
     menu(&mut h, "外部修改.md", "删除");
-    h.click(Role::RadioButton, "永久删除");
-    h.settle();
-    h.click(Role::Button, "永久删除…");
-    h.settle();
+    h.get(Role::Dialog, "永久删除文件");
     fs::write(&path, "修改版").unwrap();
     h.click(Role::Button, "确认永久删除");
-    wait_for_deletion(&mut h);
+    wait_for_files(&mut h);
     assert!(matches!(&h.app.flow, Flow::Notice(message) if message.contains("已更改")));
     assert_eq!(fs::read_to_string(&path).unwrap(), "修改版");
     assert_eq!(h.app.tabs.current().document.path.as_ref(), Some(&path));
@@ -194,7 +195,10 @@ fn rename_in_folder_preserves_suffix_and_does_not_open_or_remember_the_file() {
     let mut h = sidebar(app);
     h.secondary_click(Role::Link, "文章");
     h.settle();
-    assert!(h.all(Role::MenuItem).is_empty());
+    assert_eq!(h.all(Role::MenuItem).len(), 1);
+    h.get(Role::MenuItem, "关闭文件夹");
+    h.key(Key::Escape);
+    h.settle();
     h.secondary_click(Role::Link, "前言.MARKDOWN");
     h.settle();
     assert!(h.find(Role::MenuItem, "从最近打开移除").is_none());
@@ -265,32 +269,40 @@ fn recent_rename_keeps_the_background_tab_undo_and_recent_order() {
 }
 
 #[test]
-fn delete_requires_a_decision_each_time_and_permanent_has_a_second_cancel() {
+fn confirmation_uses_settings_and_cancelling_keeps_the_preference_and_file() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("保留.md");
     fs::write(&path, "不能误删").unwrap();
     let mut app = Fenlune::start(Some(path.clone()));
     app.restore_local(dir.path());
     let mut h = sidebar(app);
-    for (_, label) in DeleteMethod::OPTIONS {
+    assert_eq!(h.app.tabs.trash.method, DeleteMethod::System);
+    for (method, _) in DeleteMethod::OPTIONS {
+        h.app.tabs.trash.method = method;
         menu(&mut h, "保留.md", "删除");
-        h.get(Role::Dialog, "删除文件");
-        h.get(Role::Button, "移至系统回收站");
-        h.click(Role::RadioButton, label);
-        h.settle();
-        if label == "永久删除" {
-            h.click(Role::Button, "永久删除…");
-            h.settle();
-            h.get(Role::Dialog, "永久删除文件？");
+        assert!(h.all(Role::RadioButton).is_empty());
+        assert!(h.all(Role::ComboBox).is_empty());
+        if method == DeleteMethod::Permanent {
+            h.get(Role::Dialog, "永久删除文件");
             h.get(Role::Button, "确认永久删除");
+            assert!(h.find(Role::CheckBox, "不再询问").is_none());
             h.click(Role::Button, "取消");
         } else {
-            h.key(Key::Escape);
+            h.get(Role::Dialog, "删除文件");
+            h.get(Role::Button, "删除");
+            h.click(Role::CheckBox, "不再询问");
+            h.settle();
+            if method == DeleteMethod::System {
+                h.key(Key::Escape);
+            } else {
+                h.click(Role::Button, "关闭删除确认");
+            }
         }
         h.settle();
         assert!(matches!(h.app.flow, Flow::Idle));
+        assert!(h.app.tabs.trash.confirm);
         assert_eq!(h.app.tabs.current().document.path.as_ref(), Some(&path));
-        assert_eq!(h.app.tabs.trash.method, DeleteMethod::System);
+        assert_eq!(h.app.tabs.trash.method, method);
         assert_eq!(fs::read_to_string(&path).unwrap(), "不能误删");
     }
 }
@@ -408,7 +420,7 @@ fn narrow_file_dialog_actions_stay_inside_the_viewport_in_both_themes() {
             h.ctx.set_text_scale(TextScale::Fixed(scale));
             for (action, title, confirm) in [
                 ("重命名", "重命名文件", "重命名"),
-                ("删除", "删除文件", "移至 Fenlune 回收站"),
+                ("删除", "删除文件", "删除"),
             ] {
                 h.click(Role::Button, "切换侧栏");
                 h.settle();

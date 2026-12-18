@@ -26,7 +26,7 @@ impl Fenlune {
         if let Some(command) = command {
             self.pending = Some(DocumentAction::Title(TitleAction::File(command)));
         }
-        if !self.docked(ui) {
+        if !self.docked(ui) && !self.floating {
             // 窄窗放大文字时，纵向排列以避开居中的操作按钮。
             let narrow = ui.window_size().0 < 300. * ui.theme().text_scale;
             ui.row()

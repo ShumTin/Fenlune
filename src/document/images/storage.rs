@@ -64,10 +64,6 @@ impl Settings {
         Ok(())
     }
 
-    pub(crate) fn reset_directory(&mut self, root: &Path) {
-        self.shared = Some(root.join("images"));
-    }
-
     fn directory(&self, document: Option<&Path>) -> io::Result<PathBuf> {
         match (self.location, document) {
             (Location::Shared, _) => local_directory(self.shared.clone()),

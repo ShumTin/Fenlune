@@ -12,6 +12,7 @@ use crate::style;
 use crate::tests::{choose_path, folder_link};
 
 mod files;
+mod folders;
 
 #[test]
 fn file_tips_follow_the_appearance_and_keep_normal_size_over_compact_rows() {
@@ -411,6 +412,130 @@ fn folder_contents_appear_only_after_selection_and_subfolders_load_on_demand() {
     h.settle();
     assert!(h.find(Role::Link, "随手记").is_none());
     h.get(Role::Link, "潮汐.md");
+}
+
+fn assert_file_at_folder_icon(h: &Harness<Fenlune>, file: &str, folder: &str) {
+    let file = folder_link(h, file).rect();
+    let folder = folder_link(h, folder).rect();
+    let frame = h.snapshot();
+    let ink = |rect: cpui::Rect, x: usize| {
+        (rect.y.ceil() as usize..rect.bottom().floor() as usize).any(|y| {
+            let row = &frame.pixels[y * frame.width as usize..];
+            (row[x] & 255).abs_diff(row[0] & 255) > 35
+        })
+    };
+    // 从文件夹名称向左找最近的连续图形，跳过空白，避免把箭头当成文件夹。
+    let icon = (0..folder.x as usize)
+        .rev()
+        .skip_while(|&x| !ink(folder, x))
+        .take_while(|&x| ink(folder, x))
+        .last()
+        .unwrap();
+    let text = (file.x as usize..file.right() as usize)
+        .find(|&x| ink(file, x))
+        .unwrap();
+    assert!(icon.abs_diff(text) <= 2, "图标左缘 {icon}，首字左缘 {text}");
+}
+
+#[test]
+fn tree_files_align_with_sibling_folder_icons_and_keep_the_whole_row_active() {
+    let dir = tempdir().unwrap();
+    let root = dir.path().join("项目");
+    let docs = root.join("docs");
+    fs::create_dir_all(docs.join("bench")).unwrap();
+    fs::write(root.join("README.md"), "首页").unwrap();
+    fs::write(docs.join("开发文档.md"), "说明").unwrap();
+
+    let mut app = Fenlune::start(None);
+    app.sidebar.opened(Path::new("历史.md"));
+    app.sidebar.add_folder(root).unwrap();
+    let setup = Setup::new()
+        .size(960, 680)
+        .scale(1.)
+        .fonts(style::fonts())
+        .theme(style::light());
+    let mut h = Harness::with(setup, app);
+    h.move_to((700., 400.));
+    h.settle();
+    let recent = h.get(Role::Link, "历史.md").rect().x;
+    let first = folder_link(&h, "docs").rect().x;
+    assert_file_at_folder_icon(&h, "README.md", "docs");
+    h.click(Role::Link, "docs");
+    h.move_to((700., 400.));
+    h.settle();
+    assert_eq!(folder_link(&h, "docs").rect().x, first);
+    assert_file_at_folder_icon(&h, "README.md", "docs");
+    assert_file_at_folder_icon(&h, "开发文档.md", "bench");
+    let edge = h.get(Role::Splitter, "侧栏宽度").center();
+    h.drag_at(edge, (120., edge.1));
+    h.move_to((700., 400.));
+    for scale in [1., 1.5, 2.] {
+        h.ctx.set_text_scale(TextScale::Fixed(scale));
+        h.settle();
+        let parent = folder_link(&h, "docs").rect();
+        let child = folder_link(&h, "bench").rect();
+        let file = folder_link(&h, "开发文档.md").rect();
+        assert_file_at_folder_icon(&h, "README.md", "docs");
+        assert_file_at_folder_icon(&h, "开发文档.md", "bench");
+        assert!(child.x > parent.x && parent.x > folder_link(&h, "项目").rect().x);
+        let width = h.get(Role::Splitter, "侧栏宽度").center().0;
+        assert!(h.get(Role::Tab, "大纲").rect().right() <= width);
+        assert!(
+            file.w > 0. && file.right() < width,
+            "{scale} {width} {file:?}"
+        );
+        assert_eq!(h.get(Role::Link, "历史.md").rect().x, recent);
+    }
+
+    let file = folder_link(&h, "开发文档.md");
+    let gutter = (file.rect().x - 12., file.center().1);
+    h.secondary_click_at(gutter);
+    h.settle();
+    h.get(Role::MenuItem, "重命名");
+    h.key(Key::Escape);
+    h.settle();
+    h.click_at(gutter);
+    h.settle();
+    assert_eq!(h.app.tabs.current().document.source, "说明");
+}
+
+#[test]
+fn deep_tree_keeps_space_for_file_names_when_the_sidebar_is_narrowed() {
+    let dir = tempdir().unwrap();
+    let root = dir.path().join("资料");
+    let nested = root.join("甲/乙/丙/丁/戊/己");
+    fs::create_dir_all(nested.join("参考")).unwrap();
+    let path = nested.join("一份很长的工作笔记.md");
+    fs::write(&path, "原稿").unwrap();
+    let mut app = Fenlune::start(Some(path));
+    app.sidebar.add_folder(root).unwrap();
+    let setup = Setup::new()
+        .size(960, 720)
+        .fonts(style::fonts())
+        .theme(style::dark());
+    let mut h = Harness::with(setup, app);
+    h.settle();
+    h.type_text("修改");
+    h.click(Role::Button, "最近打开");
+    for folder in ["甲", "乙", "丙", "丁", "戊", "己"] {
+        h.click(Role::Link, folder);
+        h.settle();
+    }
+    let name = "一份很长的工作笔记.md";
+    let wide = folder_link(&h, name).rect();
+    let edge = h.get(Role::Splitter, "侧栏宽度").center();
+    h.drag_at(edge, (120., edge.1));
+    h.ctx.set_text_scale(TextScale::Fixed(2.));
+    h.settle();
+    let narrow = folder_link(&h, name).rect();
+    let width = h.get(Role::Splitter, "侧栏宽度").center().0;
+    assert!(narrow.x < folder_link(&h, "参考").rect().x);
+    assert!(narrow.x < wide.x && narrow.right() < width, "{narrow:?}");
+    assert!(narrow.w > 2. * h.ctx.theme().font_size, "{narrow:?}");
+    h.click_at(folder_link(&h, "己").center());
+    h.settle();
+    assert!(h.find(Role::Link, name).is_none());
+    assert!(h.app.tabs.current().document.dirty());
 }
 
 #[test]

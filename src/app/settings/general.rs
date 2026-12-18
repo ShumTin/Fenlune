@@ -6,23 +6,66 @@ use crate::document::images::{Location, Settings};
 use crate::editor::{EditorSettings, Indent, View};
 use crate::file::trash::{DeleteMethod, TrashSettings};
 use crate::style::{Icon, Palette};
+use crate::tabs::Tabs;
 use crate::workflow::Reveal;
 
 use super::store::{Look, MAX_FONT, MIN_FONT};
-use super::{HINT_SIZE, OPTION_SIZE, Panel, Target, divider, group, reset_heading, segment_theme};
+use super::{
+    HINT_SIZE, OPTION_SIZE, Panel, Preferences, Target, divider, group, heading, segment_theme,
+    store,
+};
+
+#[derive(Default, PartialEq, Eq)]
+pub(super) struct General {
+    pub look: Look,
+    pub images: Settings,
+    pub trash: TrashSettings,
+}
+
+impl General {
+    pub(super) fn defaults(root: Option<&Path>) -> Self {
+        let Some(root) = root else {
+            return Self::default();
+        };
+        Self {
+            images: Settings::defaults(root),
+            trash: TrashSettings::defaults(root),
+            ..Self::default()
+        }
+    }
+}
+
+impl Preferences {
+    pub(super) fn reset_general(&mut self, ui: &mut Ui<'_>, tabs: &mut Tabs, current: &General) {
+        let mut defaults = General::defaults(self.root.as_deref());
+        if let Some(root) = &self.root {
+            if let Err(err) = defaults.trash.reset_directory(root) {
+                ui.toast("无法创建默认回收站目录，常规设置未更改")
+                    .description(err)
+                    .warning();
+                return;
+            }
+            if let Err(err) = store::reset_general(root, current, &defaults) {
+                ui.toast("无法恢复常规默认值，请检查配置文件")
+                    .description(err)
+                    .warning();
+                return;
+            }
+        }
+        self.set_look(ui, defaults.look);
+        tabs.images = defaults.images;
+        tabs.trash = defaults.trash;
+    }
+}
 
 impl Panel {
-    pub(super) fn general(
-        &mut self,
-        ui: &mut Ui<'_>,
-        look: &mut Look,
-        images: &mut Settings,
-        trash: &mut TrashSettings,
-        root: Option<&Path>,
-    ) {
-        let defaults = Look::default();
-        let reset = (*look != defaults).then_some(|| *look = defaults);
-        reset_heading(ui, "外观", reset);
+    pub(super) fn general(&mut self, ui: &mut Ui<'_>, settings: &mut General, root: Option<&Path>) {
+        let General {
+            look,
+            images,
+            trash,
+        } = settings;
+        heading(ui, "外观");
         group(ui, |ui| {
             let hint = match look.theme {
                 Appearance::System => "随系统自动切换浅色和深色。",
@@ -55,14 +98,12 @@ impl Panel {
             );
         });
         ui.row().h(21);
-        let defaults = root.map(Settings::defaults).unwrap_or_default();
-        let reset = (*images != defaults).then_some(|| images.clone_from(&defaults));
-        reset_heading(ui, "图片与截图", reset);
+        heading(ui, "图片与截图");
         group(ui, |ui| {
             self.location(ui, images);
             if images.location == Location::Shared {
                 divider(ui);
-                self.directory(ui, images, &defaults, root);
+                self.directory(ui, images, root);
             }
         });
         ui.row().h(21);
@@ -73,24 +114,44 @@ impl Panel {
     fn trash_settings(&mut self, ui: &mut Ui<'_>, trash: &mut TrashSettings, root: Option<&Path>) {
         let default = root.map(|dir| dir.join("trash"));
         let custom = trash.directory != default;
-        let mut reset = false;
-        let changed = custom || trash.method != DeleteMethod::System;
-        reset_heading(ui, "文件与回收站", changed.then_some(|| reset = true));
+        heading(ui, "文件与回收站");
         let mut browse = false;
         let mut open = false;
         let opening = self.opening_folder.is_some();
-        let mut restore = reset;
         group(ui, |ui| {
             self.setting(
                 ui,
                 Target::DeleteMethod,
-                "默认删除方式",
-                "每次删除时仍可改选，永久删除须再次确认。",
+                "删除方式",
+                "选择从侧栏删除文件时的处理方式。",
                 |ui| {
                     let width = (202. * ui.theme().text_scale).min(ui.available_width());
                     ui.select(&mut trash.method, &DeleteMethod::OPTIONS)
                         .w(width)
-                        .aria_label("默认删除方式");
+                        .aria_label("删除方式");
+                },
+            );
+            divider(ui);
+            let permanent = trash.method == DeleteMethod::Permanent;
+            self.setting(
+                ui,
+                Target::ConfirmDelete,
+                "删除前确认",
+                if permanent {
+                    "永久删除无法撤销，始终需要确认。"
+                } else {
+                    "移至回收站前，询问是否删除文件。"
+                },
+                |ui| {
+                    let mut confirm = trash.requires_confirmation();
+                    if ui
+                        .switch(&mut confirm, "")
+                        .disabled(permanent)
+                        .aria_label("删除前确认")
+                        .changed()
+                    {
+                        trash.confirm = confirm;
+                    }
                 },
             );
             divider(ui);
@@ -114,14 +175,6 @@ impl Panel {
                             && Icon::COPY.small_button(ui, "复制回收站路径").clicked()
                         {
                             ui.copy_text(dir.to_string_lossy());
-                        }
-                        if custom
-                            && root.is_some()
-                            && Icon::ROTATE_CCW
-                                .small_button(ui, "恢复默认回收站目录")
-                                .clicked()
-                        {
-                            restore = true;
                         }
                         browse = ui.button("更改目录…").outline().clicked();
                     });
@@ -149,18 +202,6 @@ impl Panel {
                 trash.directory.as_deref(),
             );
         }
-        if restore
-            && let Some(root) = root
-            && let Err(err) = trash.reset_directory(root)
-        {
-            ui.toast("无法创建默认回收站目录")
-                .description(err)
-                .warning();
-            return;
-        }
-        if reset {
-            trash.method = DeleteMethod::System;
-        }
     }
 
     pub(super) fn editor(
@@ -169,9 +210,6 @@ impl Panel {
         editing: &mut EditorSettings,
         root: Option<&Path>,
     ) {
-        let defaults = EditorSettings::default();
-        let reset = (*editing != defaults).then_some(|| *editing = defaults);
-        reset_heading(ui, "编辑器", reset);
         group(ui, |ui| {
             let views = [
                 (View::Live, "即时模式"),
@@ -278,14 +316,8 @@ impl Panel {
         });
     }
 
-    fn directory(
-        &mut self,
-        ui: &mut Ui<'_>,
-        images: &mut Settings,
-        defaults: &Settings,
-        root: Option<&Path>,
-    ) {
-        let custom = images.shared() != defaults.shared();
+    fn directory(&mut self, ui: &mut Ui<'_>, images: &mut Settings, root: Option<&Path>) {
+        let custom = images.shared() != root.map(|dir| dir.join("images")).as_deref();
         let hint = match images.shared() {
             None => "目录不可用，请重新选择本机文件夹。".to_owned(),
             Some(_) if cfg!(windows) && !custom => r"%LOCALAPPDATA%\Fenlune\images".to_owned(),
@@ -294,15 +326,7 @@ impl Panel {
         let pick = Icon::FOLDER_OPEN.bitmap(ui, Palette::get(ui).muted);
         let mut browse = false;
         self.setting(ui, Target::Directory, "统一目录", &hint, |ui| {
-            ui.row().gap(6).items_center().children(|ui| {
-                if custom
-                    && let Some(root) = root
-                    && Icon::ROTATE_CCW.small_button(ui, "恢复默认目录").clicked()
-                {
-                    images.reset_directory(root);
-                }
-                browse = ui.button("选择文件夹…").outline().icon(&pick).clicked();
-            });
+            browse = ui.button("选择文件夹…").outline().icon(&pick).clicked();
         });
         if browse {
             self.pick_directory(ui, super::PICKER, "选择截图目录", images.shared());

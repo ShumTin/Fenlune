@@ -1,5 +1,6 @@
 use std::ops::Range;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use cpui::{FileDialog, FileDialogOutcome, Ui};
 
@@ -76,8 +77,8 @@ pub(crate) enum Flow {
     DiscardDrafts(Vec<String>),
     Rename(files::Rename),
     Delete(files::Deletion),
-    Permanent(files::Deletion),
-    Deleting(files::Pending),
+    Trash(files::TrashDialog),
+    FileTask(files::Pending),
     Link(Link),
     Preview(ImagePreview),
     Notice(String),
@@ -93,6 +94,7 @@ pub(crate) enum Picker {
         placement: ImagePlacement,
     },
     Save(Save),
+    Restore(Arc<files::Restore>),
     ExportPdf(u64),
     ExportHtml(u64),
 }
@@ -348,6 +350,7 @@ impl Fenlune {
         };
         let mut picker = match &request {
             Picker::Open => FileDialog::open_file().title("打开文档"),
+            Picker::Restore(request) => request.picker(),
             Picker::Folder => FileDialog::open_folder().title("打开文件夹"),
             Picker::Image { placement, .. } => FileDialog::open_file()
                 .title(match placement {
@@ -372,7 +375,9 @@ impl Fenlune {
                 FileDialog::save_file().title("另存为").file_name(name)
             }
         };
-        if let Some(parent) = tab.document.path.as_ref().and_then(|path| path.parent()) {
+        if !matches!(request, Picker::Restore(_))
+            && let Some(parent) = tab.document.path.as_ref().and_then(|path| path.parent())
+        {
             picker = picker.directory(parent);
         }
         if matches!(request, Picker::Open | Picker::Save(_)) {
@@ -407,6 +412,8 @@ impl Fenlune {
         self.flow = Flow::Idle;
         match (request, result) {
             (Picker::Open, Ok(Some(path))) => self.open(path),
+            (Picker::Restore(request), Ok(Some(path))) => self.restore_to(ui, request, path),
+            (Picker::Restore(_), Ok(None)) => self.open_trash(ui),
             (
                 Picker::Image {
                     id,
@@ -616,14 +623,6 @@ impl Fenlune {
                 ),
                 "确认丢弃",
             ),
-            Flow::Permanent(deletion) => (
-                "永久删除文件？",
-                format!(
-                    "此操作无法撤销，文件不会进入任何回收站。\n\n{}",
-                    deletion.file.path.display()
-                ),
-                "确认永久删除",
-            ),
             Flow::Notice(message) => ("提示", message.clone(), "知道了"),
             _ => return None,
         };
@@ -677,10 +676,8 @@ impl Fenlune {
                     {
                         return Some(Choice::Discard);
                     }
-                    let permanent = matches!(self.flow, Flow::Permanent(_));
                     ui.button(confirm)
-                        .when(permanent, |button| button.danger())
-                        .when(!permanent, |button| button.primary())
+                        .primary()
                         .clicked()
                         .then_some(Choice::Accept)
                 })
@@ -696,7 +693,6 @@ impl Fenlune {
         let Some(choice) = choice else { return };
         ui.close_dialog(PROMPT);
         match (std::mem::take(&mut self.flow), choice) {
-            (Flow::Permanent(deletion), Choice::Accept) => self.start_deletion(ui, deletion),
             (Flow::Recover(_), Choice::Accept) => self.restore_drafts(ui),
             (Flow::Recover(_), Choice::Cancel) => self.postpone_recovery(),
             (Flow::Recover(names), Choice::Discard) => self.flow = Flow::DiscardDrafts(names),

@@ -10,6 +10,8 @@ use crate::editor::{EditorSettings, Indent, View};
 use crate::file::trash::{DeleteMethod, TrashSettings};
 use crate::file::{self, FileError, Snapshot};
 
+use super::general::General;
+
 pub(super) const MIN_FONT: i32 = 12;
 pub(super) const MAX_FONT: i32 = 24;
 
@@ -33,9 +35,7 @@ impl Default for Look {
 pub(super) fn load(root: &Path) -> (Look, EditorSettings, TrashSettings) {
     let mut look = Look::default();
     let mut editor = EditorSettings::default();
-    let mut trash = TrashSettings::default();
-    // 数据目录不可写时仍允许启动和选择其他目录，不把其他文件夹当作回收站。
-    let _ = trash.reset_directory(root);
+    let mut trash = TrashSettings::for_root(root);
     let Ok(text) = fs::read_to_string(root.join("settings.ini")) else {
         return (look, editor, trash);
     };
@@ -66,6 +66,7 @@ pub(super) fn load(root: &Path) -> (Look, EditorSettings, TrashSettings) {
             ("delete_method", "fenlune") => trash.method = DeleteMethod::Fenlune,
             ("delete_method", "permanent") => trash.method = DeleteMethod::Permanent,
             ("delete_method", _) => trash.method = DeleteMethod::System,
+            ("confirm_delete", value) => trash.confirm = value != "false",
             ("trash_directory", dir) => {
                 trash.directory = file::local_path(Path::new(dir)).then(|| dir.into());
             }
@@ -73,6 +74,77 @@ pub(super) fn load(root: &Path) -> (Look, EditorSettings, TrashSettings) {
         }
     }
     (look, editor, trash)
+}
+
+pub(super) fn reset_general(
+    root: &Path,
+    current: &General,
+    defaults: &General,
+) -> Result<(), FileError> {
+    // 先读完两份配置，避免第二份无法解析时只恢复了部分常规设置。
+    let settings = if current.look != defaults.look || current.trash != defaults.trash {
+        Reset::prepare(
+            &root.join("settings.ini"),
+            &[
+                "theme",
+                "font_size",
+                "wheel_zoom",
+                "delete_method",
+                "confirm_delete",
+                "trash_directory",
+            ],
+        )?
+    } else {
+        None
+    };
+    let images = if current.images != defaults.images {
+        Reset::prepare(&root.join("images.ini"), &["location", "directory"])?
+    } else {
+        None
+    };
+    let saved = settings.map(Reset::apply).transpose()?;
+    if let Some(images) = images
+        && let Err(err) = images.apply()
+    {
+        if let Some((before, after)) = saved {
+            before.restore(&after)?;
+        }
+        return Err(err);
+    }
+    Ok(())
+}
+
+struct Reset {
+    original: Snapshot,
+    bytes: Vec<u8>,
+}
+
+impl Reset {
+    fn prepare(path: &Path, fields: &[&str]) -> Result<Option<Self>, FileError> {
+        let original = match Snapshot::read(path) {
+            Ok(file) => file,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(err.into()),
+        };
+        let (text, format) = original.decode()?;
+        let kept = without_fields(&text, |key| fields.contains(&key));
+        if kept == text {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            original,
+            bytes: format.encode(&kept),
+        }))
+    }
+
+    fn apply(self) -> Result<(Snapshot, Snapshot), FileError> {
+        let saved = file::write(
+            self.original.target.clone(),
+            self.bytes,
+            Some(&self.original),
+        )?;
+        Ok((self.original, saved))
+    }
 }
 
 pub(super) fn save_trash(
@@ -88,6 +160,9 @@ pub(super) fn save_trash(
             DeleteMethod::Permanent => Some("permanent"),
         };
         fields.push(("delete_method", value));
+    }
+    if settings.confirm != previous.confirm {
+        fields.push(("confirm_delete", (!settings.confirm).then_some("false")));
     }
     if settings.directory != previous.directory {
         let custom = settings
@@ -222,14 +297,8 @@ fn update(root: &Path, name: &str, fields: &[(&str, Option<&str>)]) -> Result<()
         .map(Snapshot::decode)
         .transpose()?
         .unwrap_or_default();
-    let mut result = String::new();
-    for line in text.lines() {
-        if let Some((key, _)) = line.split_once('=')
-            && fields.iter().any(|(field, _)| *field == key.trim())
-        {
-            continue;
-        }
-        result.push_str(line);
+    let mut result = without_fields(&text, |key| fields.iter().any(|(field, _)| *field == key));
+    if !result.is_empty() && !result.ends_with('\n') {
         result.push('\n');
     }
     for (key, value) in fields {
@@ -242,4 +311,14 @@ fn update(root: &Path, name: &str, fields: &[(&str, Option<&str>)]) -> Result<()
     }
     file::write(target, format.encode(&result), snapshot.as_ref())?;
     Ok(())
+}
+
+fn without_fields(text: &str, matches: impl Fn(&str) -> bool) -> String {
+    text.split_inclusive('\n')
+        .filter(|line| {
+            !line
+                .split_once('=')
+                .is_some_and(|(key, _)| matches(key.trim()))
+        })
+        .collect()
 }

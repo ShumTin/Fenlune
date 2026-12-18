@@ -299,6 +299,68 @@ fn multiline_actions_exclude_a_line_ending_exactly_at_its_start() {
 }
 
 #[test]
+fn formatted_live_input_preserves_selection_history_and_saved_bytes() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("格式长文.md");
+    let top = "# 章节\n\n散文 **月光** 和 [资料](note.md)。\n\n".repeat(120);
+    let tail = "\n\n## 后记\n\n- [ ] 清单\n\n|示例|\n|---|\n|文字|\n";
+    let initial = format!("{top}秋夜里**微风**拂过。{tail}");
+    let encoded = |text: &str| format!("\u{feff}{}", text.replace('\n', "\r\n"));
+    fs::write(&path, encoded(&initial)).unwrap();
+    let mut h = Harness::new(Fenlune::start(Some(path.clone())));
+    h.resize(960, 600);
+    h.settle();
+    let at = top.len() + "秋夜里".len();
+    h.app.tabs.current_mut().editor.jump(at);
+    h.settle();
+    let check = |h: &Harness<Fenlune>, text: &str| {
+        let tab = h.app.tabs.current();
+        assert_eq!(tab.editor.view, View::Live);
+        assert_eq!(tab.document.source, text);
+        assert_eq!(tab.editor.reader.as_ref(), Some(&Reader::parse(text)));
+        let caret = h.output().ime_area.unwrap();
+        assert!(caret.y > 0. && caret.bottom() < 600., "{caret:?}");
+    };
+    h.type_text("，");
+    h.settle();
+    let mut next = initial.clone();
+    next.insert(at, '，');
+    check(&h, &next);
+    h.compose("yueguang");
+    assert_eq!(h.app.tabs.current().document.source, next);
+    h.type_text("月光");
+    h.settle();
+    next.insert_str(at + "，".len(), "月光");
+    check(&h, &next);
+    h.shortcut(Shortcut::new(Key::Left).shift());
+    h.shortcut(Shortcut::new(Key::Left).shift());
+    assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("月光"));
+    h.type_text("星光");
+    h.settle();
+    let changed = next.replace("，月光**", "，星光**");
+    check(&h, &changed);
+    h.key(Key::Undo);
+    h.settle();
+    assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("月光"));
+    check(&h, &next);
+    h.key(Key::Redo);
+    h.settle();
+    check(&h, &changed);
+    h.shortcut(Shortcut::command('s'));
+    h.settle();
+    assert_eq!(fs::read_to_string(&path).unwrap(), encoded(&changed));
+    assert!(!h.app.tabs.current().document.dirty());
+    h.key(Key::Backspace);
+    h.key(Key::Backspace);
+    h.settle();
+    check(&h, &changed.replace("，星光**", "，**"));
+    h.key(Key::Enter);
+    h.settle();
+    check(&h, &changed.replace("，星光**", "，\n**"));
+    assert_eq!(fs::read_to_string(path).unwrap(), encoded(&changed));
+}
+
+#[test]
 fn saving_mid_sentence_keeps_the_saved_revision_reachable_by_undo() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("短句.md");

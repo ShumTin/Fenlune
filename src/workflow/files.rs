@@ -7,14 +7,18 @@ use cpui::Ui;
 use crate::app::Fenlune;
 use crate::file::trash::{DeleteMethod, SelectedFile, TrashSettings};
 use crate::sidebar::FileAction;
-use crate::style::Palette;
+use crate::style::{Icon, Palette, tooltip};
 use crate::tabs::Tabs;
 
 use super::{Choice, Flow};
 
+pub(crate) use self::bin::{Restore, TrashDialog};
+
+mod bin;
+
 const RENAME: &str = "rename-file";
 const DELETE: &str = "delete-file";
-const PENDING: &str = "deleting-file";
+const PENDING: &str = "file-task";
 
 pub(crate) struct Rename {
     file: SelectedFile,
@@ -22,15 +26,40 @@ pub(crate) struct Rename {
     error: Option<String>,
 }
 
+struct DeletionResult {
+    path: PathBuf,
+    tab: Option<u64>,
+    moved: Option<PathBuf>,
+    skip: Option<TrashSettings>,
+    warning: Option<&'static str>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ReturnTo {
+    Editor,
+    Trash,
+}
+
 pub(crate) struct Deletion {
-    pub(super) file: SelectedFile,
+    file: SelectedFile,
     settings: TrashSettings,
+    skip_confirmation: bool,
+    after: ReturnTo,
+}
+
+enum FileResult {
+    Listed(TrashDialog),
+    Deleted(DeletionResult),
+    Restored {
+        from: PathBuf,
+        to: PathBuf,
+        warning: Option<&'static str>,
+    },
 }
 
 pub(crate) struct Pending {
-    path: PathBuf,
-    tab: Option<u64>,
-    result: Receiver<Result<Option<PathBuf>, String>>,
+    after: ReturnTo,
+    result: Receiver<Result<FileResult, String>>,
 }
 
 impl Fenlune {
@@ -57,18 +86,36 @@ impl Fenlune {
                     Err(err) => Flow::Notice(format!("无法重命名文件。\n{err}")),
                 };
             }
-            FileAction::Delete => {
-                self.flow = match SelectedFile::read(path) {
-                    Ok(file) => match delete_target(&self.tabs, &file) {
-                        Ok(_) => Flow::Delete(Deletion {
-                            file,
-                            settings: self.tabs.trash.clone(),
-                        }),
-                        Err(message) => Flow::Notice(message),
-                    },
-                    Err(err) => Flow::Notice(format!("无法删除文件。\n{err}")),
-                };
-            }
+            FileAction::Delete => match SelectedFile::read(path) {
+                Ok(file) => {
+                    self.request_deletion(ui, file, self.tabs.trash.clone(), ReturnTo::Editor)
+                }
+                Err(err) => self.flow = Flow::Notice(format!("无法删除文件。\n{err}")),
+            },
+        }
+    }
+
+    fn request_deletion(
+        &mut self,
+        ui: &mut Ui<'_>,
+        file: SelectedFile,
+        settings: TrashSettings,
+        after: ReturnTo,
+    ) {
+        if let Err(message) = delete_target(&self.tabs, &file) {
+            self.flow = Flow::Notice(message);
+            return;
+        }
+        let deletion = Deletion {
+            file,
+            settings,
+            skip_confirmation: false,
+            after,
+        };
+        if deletion.settings.requires_confirmation() {
+            self.flow = Flow::Delete(deletion);
+        } else {
+            self.start_deletion(ui, deletion);
         }
     }
 
@@ -76,17 +123,23 @@ impl Fenlune {
         let (key, choice) = match &mut self.flow {
             Flow::Rename(rename) => (RENAME, rename.prompt(ui)),
             Flow::Delete(deletion) => (DELETE, deletion.prompt(ui)),
-            Flow::Deleting(_) => {
-                self.poll_deletion(ui);
+            Flow::Trash(_) => {
+                self.trash_prompt(ui);
+                return true;
+            }
+            Flow::FileTask(_) => {
+                self.poll_file_task(ui);
                 return true;
             }
             _ => return false,
         };
         if ui.dialog_dismissed(key) || matches!(choice, Some(Choice::Cancel)) {
             ui.close_dialog(key);
-            self.flow = Flow::Idle;
-            self.tabs.current_mut().editor.activate();
-            ui.request_repaint();
+            let after = match &self.flow {
+                Flow::Delete(deletion) => deletion.after,
+                _ => ReturnTo::Editor,
+            };
+            self.finish_file_task(ui, after);
         } else if matches!(choice, Some(Choice::Accept)) {
             match std::mem::take(&mut self.flow) {
                 Flow::Rename(mut rename) => {
@@ -104,11 +157,7 @@ impl Fenlune {
                 }
                 Flow::Delete(deletion) => {
                     ui.close_dialog(DELETE);
-                    if deletion.settings.method == DeleteMethod::Permanent {
-                        self.flow = Flow::Permanent(deletion);
-                    } else {
-                        self.start_deletion(ui, deletion);
-                    }
+                    self.start_deletion(ui, deletion);
                 }
                 _ => unreachable!(),
             }
@@ -117,7 +166,14 @@ impl Fenlune {
         true
     }
 
-    pub(super) fn start_deletion(&mut self, ui: &mut Ui<'_>, deletion: Deletion) {
+    fn start_deletion(&mut self, ui: &mut Ui<'_>, deletion: Deletion) {
+        if deletion.settings.directory != self.tabs.trash.directory
+            && (deletion.after == ReturnTo::Trash
+                || deletion.settings.method == DeleteMethod::Fenlune)
+        {
+            self.flow = Flow::Notice("回收站目录已更改，已停止删除。".into());
+            return;
+        }
         let tab = match delete_target(&self.tabs, &deletion.file) {
             Ok(tab) => tab,
             Err(message) => {
@@ -125,25 +181,33 @@ impl Fenlune {
                 return;
             }
         };
-        let path = deletion.file.path.clone();
+        self.run_file_task(ui, deletion.after, move || deletion.execute(tab));
+    }
+
+    fn run_file_task(
+        &mut self,
+        ui: &mut Ui<'_>,
+        after: ReturnTo,
+        work: impl FnOnce() -> Result<FileResult, String> + Send + 'static,
+    ) {
         let (send, result) = mpsc::channel();
         let waker = ui.waker();
-        // 系统外壳和跨盘移动可能较慢。等待实际结果期间保留原标签，禁止再次发起操作。
+        // 系统外壳、目录扫描和跨盘移动可能较慢，收到结果后才更新标签和文件列表。
         self.flow = match thread::Builder::new()
             .name("fenlune-trash".into())
             .spawn(move || {
-                let outcome = deletion.file.delete(&deletion.settings);
-                if send.send(outcome).is_ok() {
+                if send.send(work()).is_ok() {
                     waker.wake();
                 }
             }) {
-            Ok(_) => Flow::Deleting(Pending { path, tab, result }),
-            Err(err) => Flow::Notice(format!("无法开始删除。\n{err}")),
+            Ok(_) => Flow::FileTask(Pending { after, result }),
+            Err(err) => Flow::Notice(format!("无法开始文件操作。\n{err}")),
         };
+        ui.request_repaint();
     }
 
-    fn poll_deletion(&mut self, ui: &mut Ui<'_>) {
-        let Flow::Deleting(task) = &self.flow else {
+    fn poll_file_task(&mut self, ui: &mut Ui<'_>) {
+        let Flow::FileTask(task) = &self.flow else {
             return;
         };
         let outcome = match task.result.try_recv() {
@@ -160,21 +224,50 @@ impl Fenlune {
             }
         };
         ui.close_dialog(PENDING);
-        self.flow = match outcome {
-            Ok(moved) => {
-                self.sidebar.deleted(&task.path, moved.as_deref());
-                if let Some(id) = task.tab {
+        ui.request_repaint();
+        let after = task.after;
+        match outcome {
+            Ok(FileResult::Listed(dialog)) => {
+                self.flow = Flow::Trash(dialog);
+                return;
+            }
+            Ok(FileResult::Deleted(result)) => {
+                self.sidebar.deleted(&result.path, result.moved.as_deref());
+                if let Some(id) = result.tab {
                     self.tabs.remove(id);
                 }
-                if let Some(path) = moved {
+                if result.skip.as_ref() == Some(&self.tabs.trash) {
+                    self.skip_trash_confirmation(ui);
+                }
+                if let Some(warning) = result.warning {
+                    ui.toast(warning);
+                } else if let Some(path) = result.moved {
                     ui.toast("已移至 Fenlune 回收站")
                         .description(path.display());
                 }
-                Flow::Idle
             }
-            Err(message) => Flow::Notice(message),
-        };
-        self.tabs.current_mut().editor.activate();
+            Ok(FileResult::Restored { from, to, warning }) => {
+                self.sidebar.renamed(&from, &to);
+                self.sidebar.opened(&to);
+                ui.toast(warning.unwrap_or("已恢复文件"))
+                    .description(to.display());
+            }
+            Err(message) => {
+                self.flow = Flow::Notice(message);
+                return;
+            }
+        }
+        self.finish_file_task(ui, after);
+    }
+
+    fn finish_file_task(&mut self, ui: &mut Ui<'_>, after: ReturnTo) {
+        match after {
+            ReturnTo::Editor => {
+                self.flow = Flow::Idle;
+                self.tabs.current_mut().editor.activate();
+            }
+            ReturnTo::Trash => self.open_trash(ui),
+        }
         ui.request_repaint();
     }
 }
@@ -244,52 +337,116 @@ impl Rename {
 }
 
 impl Deletion {
+    fn execute(self, tab: Option<u64>) -> Result<FileResult, String> {
+        let moved = self.file.delete(&self.settings)?;
+        let path = self.file.path;
+        let warning = if let Some(stored) = &moved {
+            self.settings
+                .remember(stored, &path)
+                .err()
+                .map(|_| "已移入回收站，原位置记录失败，恢复时请选择位置。")
+        } else if self
+            .settings
+            .directory
+            .as_deref()
+            .is_some_and(|dir| path.parent() == Some(dir))
+        {
+            self.settings
+                .forget(&path)
+                .err()
+                .map(|_| "文件已移出 Fenlune 回收站，未能清除原位置记录。")
+        } else {
+            None
+        };
+        Ok(FileResult::Deleted(DeletionResult {
+            path,
+            tab,
+            moved,
+            skip: self.skip_confirmation.then_some(self.settings),
+            warning,
+        }))
+    }
+
     fn prompt(&mut self, ui: &mut Ui<'_>) -> Option<Choice> {
         if !ui.is_dialog_open(DELETE) {
             ui.open_dialog(DELETE);
         }
-        // 大字模式下标题和操作行也会增高，只有中间的路径与选项可滚动。
+        let permanent = self.settings.method == DeleteMethod::Permanent;
+        let title = if permanent {
+            "永久删除文件"
+        } else {
+            "删除文件"
+        };
+        let name = self
+            .file
+            .path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy();
         let extra = (ui.theme().text_scale - 1.).max(0.);
-        let height = (ui.window_size().1 - 152. - 52. * extra).clamp(86., 320.);
+        let height = (ui.window_size().1 - 152. - 52. * extra).clamp(65., 280.);
         ui.dialog(DELETE)
-            .title("删除文件")
+            .title(title)
             .children(|ui| {
-                let muted = Palette::get(ui).muted;
+                if close_button(ui, "关闭删除确认") {
+                    return Some(Choice::Cancel);
+                }
                 ui.scroll().w_fill().max_h(height).children(|ui| {
-                    ui.column().w_fill().gap(5).children(|ui| {
-                        ui.text(self.file.path.display()).text_size(13).w_fill();
-                        for (method, label) in DeleteMethod::OPTIONS {
-                            ui.radio(&mut self.settings.method, method, label);
-                        }
-                        let hint = match self.settings.method {
-                            DeleteMethod::System => "可以从系统回收站还原。".to_owned(),
-                            DeleteMethod::Fenlune => self.settings.directory.as_ref().map_or_else(
-                                || "请先在设置中选择回收站目录。".into(),
-                                |dir| format!("移入 {}", dir.display()),
-                            ),
-                            DeleteMethod::Permanent => {
-                                "此操作无法撤销，下一步需再次确认。".to_owned()
+                    ui.column().w_fill().gap(10).children(|ui| {
+                        let question = ui
+                            .text(format!("确定要删除“{name}”吗？"))
+                            .w_fill()
+                            .response();
+                        tooltip(ui, &question, self.file.path.display());
+                        match self.settings.method {
+                            DeleteMethod::System => {
+                                ui.text("文件将移至系统回收站。").w_fill();
                             }
-                        };
-                        ui.text(hint).text_size(13).text_color(muted).w_fill();
+                            DeleteMethod::Fenlune => {
+                                let hint =
+                                    ui.text("文件将移至 Fenlune 回收站。").w_fill().response();
+                                if let Some(dir) = &self.settings.directory {
+                                    tooltip(ui, &hint, dir.display());
+                                }
+                            }
+                            DeleteMethod::Permanent => {
+                                ui.text("文件将被永久删除，此操作无法撤销。").w_fill();
+                                ui.text(self.file.path.display())
+                                    .text_size(13)
+                                    .muted()
+                                    .w_fill();
+                            }
+                        }
                     });
                 });
-                ui.row().w_fill().gap(8).children(|ui| {
+                ui.row().w_fill().gap(8).items_center().children(|ui| {
+                    if !permanent {
+                        ui.checkbox(&mut self.skip_confirmation, "不再询问");
+                    }
                     ui.spacer();
                     if ui.button("取消").outline().clicked() {
                         return Some(Choice::Cancel);
                     }
-                    let confirm = match self.settings.method {
-                        DeleteMethod::Permanent => ui.button("永久删除…").danger(),
-                        DeleteMethod::System => ui.button("移至系统回收站").primary(),
-                        DeleteMethod::Fenlune => ui
-                            .button("移至 Fenlune 回收站")
-                            .primary()
-                            .disabled(self.settings.directory.is_none()),
+                    let label = if permanent {
+                        "确认永久删除"
+                    } else {
+                        "删除"
                     };
-                    confirm.clicked().then_some(Choice::Accept)
+                    ui.button(label)
+                        .danger()
+                        .clicked()
+                        .then_some(Choice::Accept)
                 })
             })
             .flatten()
     }
+}
+
+fn close_button(ui: &mut Ui<'_>, label: &'static str) -> bool {
+    Icon::X
+        .small_button(ui, label)
+        .absolute()
+        .right(10)
+        .top(10)
+        .clicked()
 }

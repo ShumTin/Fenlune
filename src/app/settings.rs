@@ -11,6 +11,7 @@ use crate::style::{Icon, Palette};
 use crate::tabs::Tabs;
 use crate::workflow;
 
+use self::general::General;
 use self::keys::{Capture, KeyClick};
 use self::store::{Look, MAX_FONT, MIN_FONT};
 use super::shortcuts::{self, Binding, Group};
@@ -71,6 +72,7 @@ enum Target {
     Location,
     Directory,
     DeleteMethod,
+    ConfirmDelete,
     TrashDirectory,
     DefaultView,
     AutoPair,
@@ -89,6 +91,7 @@ impl Target {
             | Self::Location
             | Self::Directory
             | Self::DeleteMethod
+            | Self::ConfirmDelete
             | Self::TrashDirectory => Page::General,
             Self::DefaultView | Self::AutoPair | Self::ContinueLists | Self::Indent => Page::Editor,
             Self::Binding(..) => Page::Keys,
@@ -192,11 +195,33 @@ impl Preferences {
                 .warning();
             return;
         }
+        self.set_look(ui, next);
+    }
+
+    fn set_look(&mut self, ui: &mut Ui<'_>, next: Look) {
         if next.theme != self.look.theme {
             ui.set_appearance(next.theme);
         }
         self.look = next;
         ui.request_repaint();
+    }
+
+    pub(super) fn apply_trash(
+        &self,
+        ui: &mut Ui<'_>,
+        current: &mut TrashSettings,
+        next: TrashSettings,
+    ) {
+        if let Some(root) = &self.root
+            && let Err(err) = store::save_trash(root, &next, current)
+        {
+            ui.toast("回收站设置未保存，已保留原值")
+                .description(err)
+                .warning();
+        } else {
+            *current = next;
+            ui.request_repaint();
+        }
     }
 
     pub(super) fn show(&mut self, ui: &mut Ui<'_>, tabs: &mut Tabs) {
@@ -211,33 +236,38 @@ impl Preferences {
                 ui.toast(message).warning();
             }
         }
-        let mut look = self.look;
+        let mut general = General {
+            look: self.look,
+            images: tabs.images.clone(),
+            trash: tabs.trash.clone(),
+        };
         let mut editing = tabs.editing;
-        let images = &mut tabs.images;
-        let mut next = images.clone();
-        let mut trash = tabs.trash.clone();
         if let Some(dir) = self.panel.receive_directory(ui, PICKER)
-            && let Err(message) = next.choose_directory(dir)
+            && let Err(message) = general.images.choose_directory(dir)
         {
             ui.toast(message).warning();
         }
         if let Some(dir) = self.panel.receive_directory(ui, TRASH_PICKER)
-            && let Err(message) = trash.choose_directory(dir)
+            && let Err(message) = general.trash.choose_directory(dir)
         {
             ui.toast(message).warning();
         }
         self.panel.record_shortcut(ui);
-        self.panel.show(
-            ui,
-            &mut look,
-            &mut editing,
-            &mut next,
-            &mut trash,
-            self.root.as_deref(),
-        );
+        let reset = self
+            .panel
+            .show(ui, &mut general, &mut editing, self.root.as_deref());
+        match reset {
+            Some(Page::General) => {
+                self.reset_general(ui, tabs, &general);
+                return;
+            }
+            Some(Page::Editor) => editing = EditorSettings::default(),
+            Some(Page::Keys) => self.panel.key_click = Some(KeyClick::Reset),
+            _ => {}
+        }
         self.finish_shortcut(ui);
-        if look != self.look {
-            self.apply_look(ui, look);
+        if general.look != self.look {
+            self.apply_look(ui, general.look);
         }
         if editing != tabs.editing {
             if let Some(root) = &self.root
@@ -251,28 +281,19 @@ impl Preferences {
                 ui.request_repaint();
             }
         }
-        if trash != tabs.trash {
-            if let Some(root) = &self.root
-                && let Err(err) = store::save_trash(root, &trash, &tabs.trash)
-            {
-                ui.toast("回收站设置未保存，已保留原值")
-                    .description(err)
-                    .warning();
-            } else {
-                tabs.trash = trash;
-                ui.request_repaint();
-            }
+        if general.trash != tabs.trash {
+            self.apply_trash(ui, &mut tabs.trash, general.trash);
         }
-        if *images != next {
+        if tabs.images != general.images {
             if let Some(root) = &self.root
-                && let Err(err) = store::save_images(root, &next, images)
+                && let Err(err) = store::save_images(root, &general.images, &tabs.images)
             {
                 ui.toast("图片设置未保存，已保留原值")
                     .description(err)
                     .warning();
                 return;
             }
-            *images = next;
+            tabs.images = general.images;
             ui.request_repaint();
         }
     }
@@ -320,12 +341,10 @@ impl Panel {
     fn show(
         &mut self,
         ui: &mut Ui<'_>,
-        look: &mut Look,
+        general: &mut General,
         editing: &mut EditorSettings,
-        images: &mut Settings,
-        trash: &mut TrashSettings,
         root: Option<&Path>,
-    ) {
+    ) -> Option<Page> {
         #[cfg(windows)]
         if self.caption_scale != ui.scale_factor() && caption::install(ui) {
             self.caption_scale = ui.scale_factor();
@@ -355,27 +374,54 @@ impl Panel {
                         .px(12)
                         .pt(15)
                         .children(|ui| {
-                            self.navigation(ui, images);
+                            self.navigation(ui, &general.images);
                         });
                     ui.column().w(1).h_fill().bg(colors.line);
-                    let searching = !self.query.trim().is_empty();
-                    ui.key((self.page, searching, self.group), |ui| {
-                        scroll_content(ui, |ui| {
-                            if searching {
-                                self.results(ui, images);
-                                return;
-                            }
-                            match self.page {
-                                Page::General => self.general(ui, look, images, trash, root),
-                                Page::Editor => self.editor(ui, editing, root),
-                                Page::Keys => self.shortcuts(ui),
-                                Page::About => about(ui),
-                            }
-                        });
-                    });
-                });
+                    // 先限定内容区宽度，避免大字模式下控件的初始测量撑开固定标题。
+                    ui.column()
+                        .w((width - sidebar - 1.).max(0.))
+                        .h_fill()
+                        .children(|ui| self.page_content(ui, general, editing, root))
+                })
+            })
+        })
+    }
+
+    fn page_content(
+        &mut self,
+        ui: &mut Ui<'_>,
+        general: &mut General,
+        editing: &mut EditorSettings,
+        root: Option<&Path>,
+    ) -> Option<Page> {
+        let searching = !self.query.trim().is_empty();
+        let (title, modified) = if searching {
+            ("搜索结果", false)
+        } else {
+            match self.page {
+                Page::General => ("常规", *general != General::defaults(root)),
+                Page::Editor => ("编辑器", *editing != EditorSettings::default()),
+                Page::Keys => ("快捷键", keys::modified(ui)),
+                Page::About => ("关于 Fenlune", false),
+            }
+        };
+        let mut reset = None;
+        page_heading(ui, title, modified.then_some(|| reset = Some(self.page)));
+        ui.key((self.page, searching, self.group), |ui| {
+            scroll_content(ui, |ui| {
+                if searching {
+                    self.results(ui, &general.images);
+                    return;
+                }
+                match self.page {
+                    Page::General => self.general(ui, general, root),
+                    Page::Editor => self.editor(ui, editing, root),
+                    Page::Keys => self.shortcuts(ui),
+                    Page::About => about(ui),
+                }
             });
         });
+        reset
     }
 
     fn navigation(&mut self, ui: &mut Ui<'_>, images: &Settings) {
@@ -497,9 +543,14 @@ impl Panel {
                 Target::Directory,
             ),
             (
-                "默认删除方式",
-                "常规 文件与回收站 系统回收站 Fenlune 永久删除 delete trash",
+                "删除方式",
+                "常规 文件与回收站 默认删除方式 系统回收站 fenlune 永久删除 delete trash",
                 Target::DeleteMethod,
+            ),
+            (
+                "删除前确认",
+                "常规 文件与回收站 确认删除文件 不再询问 删除提示 confirm delete",
+                Target::ConfirmDelete,
             ),
             (
                 "Fenlune 回收站目录",
@@ -564,7 +615,6 @@ impl Panel {
     }
 
     fn results(&mut self, ui: &mut Ui<'_>, images: &Settings) {
-        heading(ui, "搜索结果");
         let matches = self.matches(images, ui.keymap());
         if matches.is_empty() {
             let muted = Palette::get(ui).muted;
@@ -643,6 +693,10 @@ fn segment_theme(ui: &Ui<'_>) -> Theme {
     }
 }
 
+fn content_padding(ui: &Ui<'_>) -> f32 {
+    if ui.window_size().0 < 840. { 19. } else { 32. }
+}
+
 fn scroll_content(ui: &mut Ui<'_>, draw: impl FnOnce(&mut Ui<'_>)) {
     let content = ui.theme();
     // CPUI 滚动条使用容器的前景色，内部文字仍使用原来的明暗配色。
@@ -650,13 +704,13 @@ fn scroll_content(ui: &mut Ui<'_>, draw: impl FnOnce(&mut Ui<'_>)) {
         foreground: content.accent,
         ..content
     };
-    let padding = if ui.window_size().0 < 840. { 19. } else { 32. };
+    let padding = content_padding(ui);
     ui.with_theme(scroll, |ui| {
         ui.scroll()
             .fill()
             .items_center()
             .px(padding)
-            .py(23)
+            .pb(23)
             .children(|ui| {
                 ui.with_theme(content, |ui| {
                     ui.column().w_fill().max_w(810).children(draw);
@@ -723,39 +777,47 @@ fn result_button(ui: &mut Ui<'_>, name: &str, hint: &str) -> bool {
 }
 
 fn heading(ui: &mut Ui<'_>, text: &str) {
-    ui.row().w_fill().pb(10).children(|ui| {
-        ui.text(text).text_size(16).font_semibold();
+    ui.row().w_fill().pb(9).children(|ui| {
+        ui.text(text).text_size(14).font_semibold();
     });
 }
 
-fn reset_heading(ui: &mut Ui<'_>, title: &str, reset: Option<impl FnOnce()>) {
-    let height = ui.theme().control_height_sm;
-    let compact = ui.available_width() < 230. * ui.theme().text_scale;
-    ui.row()
+fn page_heading(ui: &mut Ui<'_>, title: &str, reset: Option<impl FnOnce()>) {
+    let padding = content_padding(ui);
+    ui.column()
         .w_fill()
-        .min_h(height)
+        .px(padding)
+        .pt(18)
+        .pb(12)
         .items_center()
         .children(|ui| {
-            ui.text(title).text_size(16).font_semibold();
-            let Some(reset) = reset else { return };
-            ui.spacer();
-            let label = format!("恢复{title}默认值");
-            let clicked = if compact {
-                Icon::ROTATE_CCW.small_button(ui, &label).clicked()
-            } else {
-                let icon = Icon::ROTATE_CCW.bitmap(ui, Palette::get(ui).muted);
-                ui.button("恢复默认值")
-                    .small()
-                    .ghost()
-                    .icon(&icon)
-                    .aria_label(label)
-                    .clicked()
-            };
-            if clicked {
-                reset();
-            }
+            let height = ui.theme().control_height_sm;
+            ui.row()
+                .w_fill()
+                .max_w(810)
+                .min_h(height)
+                .items_center()
+                .children(|ui| {
+                    ui.text(title).text_size(16).font_semibold();
+                    let Some(reset) = reset else { return };
+                    ui.spacer();
+                    let label = format!("恢复{title}默认值");
+                    let clicked = if ui.available_width() < 230. * ui.theme().text_scale {
+                        Icon::ROTATE_CCW.small_button(ui, &label).clicked()
+                    } else {
+                        let icon = Icon::ROTATE_CCW.bitmap(ui, Palette::get(ui).muted);
+                        ui.button("恢复默认值")
+                            .small()
+                            .ghost()
+                            .icon(&icon)
+                            .aria_label(label)
+                            .clicked()
+                    };
+                    if clicked {
+                        reset();
+                    }
+                });
         });
-    ui.row().h(9);
 }
 
 fn divider(ui: &mut Ui<'_>) {
@@ -779,7 +841,6 @@ fn group(ui: &mut Ui<'_>, draw: impl FnOnce(&mut Ui<'_>)) {
 }
 
 fn about(ui: &mut Ui<'_>) {
-    heading(ui, "关于 Fenlune");
     let platform = match (std::env::consts::OS, std::env::consts::ARCH) {
         ("windows", "x86_64") => "Windows x64".to_owned(),
         ("windows", "aarch64") => "Windows ARM64".to_owned(),

@@ -3,6 +3,8 @@ use cpui_test::{Harness, Role};
 
 use super::{Body, InlineStyle, Reader, Style, outline, source_lines};
 
+mod updates;
+
 #[test]
 fn inserting_plain_text_keeps_every_source_range_equal_to_a_full_parse() {
     let mut source = concat!(
@@ -41,7 +43,7 @@ fn uncertain_edits_leave_the_old_parse_untouched() {
         ("", "字", "  缩进"),
         ("", "字", ""),
         ("正文", "*", ""),
-        ("甲", "乙", " **格式**"),
+        ("甲", "乙", " **格式**\n下一行"),
         ("*未闭合", "字", ""),
         ("- 列表", "字", ""),
         ("> 引用", "字", ""),

@@ -6,7 +6,13 @@ use crate::app::shortcuts::{self, Binding, Group};
 use crate::file::FileError;
 use crate::style::{Icon, Palette};
 
-use super::{Panel, Preferences, Target, divider, group, reset_heading, segment_theme, store};
+use super::{Panel, Preferences, Target, divider, group, segment_theme, store};
+
+pub(super) fn modified(ui: &Ui<'_>) -> bool {
+    Binding::all()
+        .iter()
+        .any(|binding| binding.key(ui) != Some(binding.default_key()))
+}
 
 pub(super) struct Capture {
     binding: Binding,
@@ -119,11 +125,6 @@ impl Preferences {
 
 impl Panel {
     pub(super) fn shortcuts(&mut self, ui: &mut Ui<'_>) {
-        let modified = Binding::all()
-            .iter()
-            .any(|binding| binding.key(ui) != Some(binding.default_key()));
-        let reset = modified.then_some(|| self.key_click = Some(KeyClick::Reset));
-        reset_heading(ui, "快捷键", reset);
         let compact = ui.available_width() < 272. * ui.theme().text_scale;
         ui.row().pb(12).children(|ui| {
             if compact {

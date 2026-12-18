@@ -17,6 +17,7 @@ use crate::workflow::Flow;
 use super::store::{Look, MAX_FONT, MIN_FONT};
 use super::{Group, MIN, Page, SIZE, Target, window_id};
 
+mod reset;
 mod shortcuts;
 mod trash;
 
@@ -436,7 +437,8 @@ fn screenshot_location_controls_the_path_and_leaves_existing_files_alone() {
     let reference = h.app.tabs.images.paste(Some(&note), image.clone()).unwrap();
     let first = resolve(None, reference.trim_matches(['<', '>'])).unwrap();
     assert_eq!(first.parent(), Some(folder.as_path()));
-    h.click(Role::Button, "恢复默认目录");
+    assert!(h.find(Role::Button, "恢复默认目录").is_none());
+    h.click(Role::Button, "恢复常规默认值");
     h.settle();
     assert_eq!(
         Settings::load(root).shared(),
@@ -454,7 +456,7 @@ fn screenshot_location_controls_the_path_and_leaves_existing_files_alone() {
         .paste(Some(&note), image.clone())
         .unwrap();
     assert!(second.starts_with("assets/shot-"));
-    h.click(Role::Button, "恢复图片与截图默认值");
+    h.click(Role::Button, "恢复常规默认值");
     h.settle();
     assert_eq!(Settings::load(root), Settings::defaults(root));
     assert_eq!(fs::read(first).unwrap(), image.png());
@@ -704,7 +706,7 @@ fn wheel_zoom_ignores_gestures_plain_scrolling_and_non_document_areas() {
 }
 
 #[test]
-fn appearance_persists_and_resets_separately_from_image_preferences() {
+fn appearance_changes_persist_and_reset_along_with_image_preferences() {
     let dir = tempdir().unwrap();
     let images = dir.path().join("images.ini");
     let original = "location=assets\npath=absolute\n";
@@ -722,11 +724,13 @@ fn appearance_persists_and_resets_separately_from_image_preferences() {
     let mut restored = panel(dir.path());
     assert_eq!(restored.app.preferences.look, h.app.preferences.look);
     assert!(restored.ctx.theme().is_dark());
-    restored.click(Role::Button, "恢复外观默认值");
+    restored.click(Role::Button, "恢复常规默认值");
     restored.settle();
     assert_eq!(restored.app.preferences.look, Look::default());
     assert_eq!(super::store::load(dir.path()).0, Look::default());
-    assert_eq!(fs::read_to_string(images).unwrap(), original);
+    assert_eq!(fs::read_to_string(images).unwrap(), "path=absolute\n");
+    assert_eq!(restored.app.tabs.images, Settings::defaults(dir.path()));
+    assert!(restored.find(Role::Button, "恢复常规默认值").is_none());
 }
 
 #[test]
@@ -799,6 +803,8 @@ fn the_document_theme_button_persists_and_system_mode_resumes_tracking() {
     h.ctx.set_themes(style::light(), style::dark());
     h.app.restore_local(dir.path());
     h.settle();
+    h.click(Role::Button, "切换侧栏");
+    h.settle();
     h.click(Role::Button, "切换到深色");
     h.settle();
     assert_eq!(super::store::load(dir.path()).0.theme, Appearance::Dark);
@@ -827,8 +833,7 @@ fn controls_fit_the_default_window_at_each_display_scale_and_leave_the_title_bar
         let last = h.get(Role::Button, "选择文件夹…").rect();
         assert!(search.right() < appearance.x);
         assert!(last.bottom() < SIZE.1 && last.right() < SIZE.0);
-        assert!(h.find(Role::Button, "恢复外观默认值").is_none());
-        assert!(h.find(Role::Button, "恢复图片与截图默认值").is_none());
+        assert!(h.find(Role::Button, "恢复常规默认值").is_none());
         h.click(Role::Button, "关于");
         h.settle();
         h.get(Role::Label, env!("CARGO_PKG_VERSION"));

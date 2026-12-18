@@ -101,7 +101,14 @@ impl Fenlune {
     pub(crate) fn restore_local(&mut self, dir: &Path) {
         self.preferences.load(dir, &mut self.tabs);
         self.sidebar.restore_recent(dir.join("recent.txt"));
+        self.sidebar.restore_folders(dir.join("folders.txt"));
         self.window.restore(dir.join("window.txt"));
+    }
+
+    pub(crate) fn skip_trash_confirmation(&mut self, ui: &mut Ui<'_>) {
+        let mut next = self.tabs.trash.clone();
+        next.confirm = false;
+        self.preferences.apply_trash(ui, &mut self.tabs.trash, next);
     }
 
     pub(crate) fn show_files(&mut self, ui: &Ui<'_>) {
@@ -141,6 +148,7 @@ impl Fenlune {
         match action {
             SideAction::Open(path) => self.open(path),
             SideAction::File(path, command) => self.file_action(ui, path, command),
+            SideAction::Trash => self.open_trash(ui),
             SideAction::OpenFolder => self.command(ui, workflow::Command::Folder),
             SideAction::Create(folder) => match self.tabs.create_in(&folder) {
                 Ok(path) => {
@@ -158,7 +166,8 @@ impl Fenlune {
     fn sidebar_panel(&mut self, ui: &mut Ui<'_>, width: f32) -> Option<SideAction> {
         let colors = Palette::get(ui);
         ui.row().w(width).h_fill().bg(colors.chrome).children(|ui| {
-            let result = ui.column().fill().children(|ui| {
+            // 扣除分隔线，防止大字模式下的标题把文件树撑到编辑区。
+            let result = ui.column().w(width - 1.).h_fill().children(|ui| {
                 let tab = self.tabs.current();
                 let tabs = self.tabs.pages.iter().map(Tab::info).collect::<Vec<_>>();
                 let action = self.sidebar.show(
@@ -170,7 +179,8 @@ impl Fenlune {
                     tab.editor.caret(ui),
                 );
                 ui.row().w_fill().h(1).bg(colors.line);
-                ui.row()
+                let trash = ui
+                    .row()
                     .w_fill()
                     .h(FOOTER - 1.)
                     .px(10)
@@ -178,9 +188,12 @@ impl Fenlune {
                     .children(|ui| {
                         self.settings(ui);
                         ui.spacer();
-                        self.theme_button(ui);
+                        Icon::TRASH_2
+                            .small_button(ui, "Fenlune 回收站")
+                            .disabled(self.blocked())
+                            .clicked()
                     });
-                action
+                trash.then_some(SideAction::Trash).or(action)
             });
             ui.column().w(1).h_fill().bg(colors.line);
             result
@@ -222,7 +235,7 @@ impl Fenlune {
             .text_size(12)
             .text_color(colors.muted)
             .children(|ui| {
-                if !docked {
+                if !docked && !self.floating {
                     self.settings(ui);
                     self.theme_button(ui);
                 }

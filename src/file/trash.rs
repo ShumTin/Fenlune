@@ -5,6 +5,9 @@ use std::path::{Path, PathBuf};
 
 use super::{FileError, Snapshot, check_directory, rename_file, verify};
 
+pub(crate) use self::catalog::TrashItem;
+
+mod catalog;
 #[cfg(windows)]
 mod recycle;
 
@@ -24,13 +27,47 @@ impl DeleteMethod {
     ];
 }
 
-#[derive(Clone, Default, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct TrashSettings {
     pub method: DeleteMethod,
+    pub confirm: bool,
     pub directory: Option<PathBuf>,
+    index: Option<PathBuf>,
+}
+
+impl Default for TrashSettings {
+    fn default() -> Self {
+        Self {
+            method: DeleteMethod::System,
+            confirm: true,
+            directory: None,
+            index: None,
+        }
+    }
 }
 
 impl TrashSettings {
+    pub fn defaults(root: &Path) -> Self {
+        Self {
+            directory: Some(root.join("trash")),
+            index: Some(root.join("trash-index.txt")),
+            ..Self::default()
+        }
+    }
+
+    pub fn for_root(root: &Path) -> Self {
+        let mut settings = Self::defaults(root);
+        // 创建失败时仍能启动，设置中可改选可用的本机目录。
+        if settings.reset_directory(root).is_err() {
+            settings.directory = None;
+        }
+        settings
+    }
+
+    pub fn requires_confirmation(&self) -> bool {
+        self.method == DeleteMethod::Permanent || self.confirm
+    }
+
     pub fn reset_directory(&mut self, root: &Path) -> io::Result<()> {
         let dir = root.join("trash");
         fs::create_dir_all(&dir)?;

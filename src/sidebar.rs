@@ -11,15 +11,21 @@ use crate::reader::Heading;
 use crate::style::{Icon, Palette, tooltip};
 
 use self::recent::Recent;
+use self::session::FolderSession;
 pub(crate) use self::splitter::Splitter;
 
 mod expansion;
 mod recent;
+mod session;
 mod splitter;
 #[cfg(test)]
 mod tests;
 
 const FILE_ROW: f32 = 28.;
+const FILE_FONT: f32 = 12.;
+const ITEM_MARGIN: f32 = 10.;
+const TREE_ICON: usize = 15;
+const TREE_LEVELS: usize = 6;
 const OUTLINE_ROW: f32 = 34.;
 const GROUP_HEADER: f32 = 36.;
 const HEADER: f32 = 45.;
@@ -44,6 +50,7 @@ impl Default for FileGroups {
 pub(crate) enum SideAction {
     Open(PathBuf),
     File(PathBuf, FileAction),
+    Trash,
     OpenFolder,
     Create(PathBuf),
     Jump(usize),
@@ -69,6 +76,7 @@ enum Section {
 enum EntryKind {
     Expanded,
     Collapsed,
+    Loading,
     File,
     Recent,
 }
@@ -76,6 +84,7 @@ enum EntryKind {
 enum ItemAction {
     Open,
     Create,
+    CloseFolder,
     File(FileAction),
 }
 
@@ -129,6 +138,7 @@ pub(crate) struct Sidebar {
     section: Section,
     groups: FileGroups,
     recent: Recent,
+    session: FolderSession,
     entries: Vec<Entry>,
     version: Option<(u64, u64)>,
     headings: Vec<Heading>,
@@ -137,6 +147,7 @@ pub(crate) struct Sidebar {
 impl Sidebar {
     pub fn add_folder(&mut self, path: PathBuf) -> io::Result<()> {
         let path = absolute(path)?;
+        self.load_folder_state();
         if let Some(index) = self.entries.iter().position(|entry| entry.path == path) {
             self.expand(index)?;
         } else {
@@ -146,11 +157,13 @@ impl Sidebar {
                 kind: EntryKind::Expanded,
             };
             let children = root.children()?;
+            self.session.add(&root.path);
             self.entries.push(root);
             self.entries.extend(children);
         }
         self.section = Section::Files;
         self.groups.folders_open = true;
+        self.save_folder_state();
         Ok(())
     }
 
@@ -173,6 +186,7 @@ impl Sidebar {
     }
 
     fn show_in_folder(&mut self, path: &Path) {
+        self.session.invalidate(path);
         if is_markdown(path)
             && let Some(index) = self.parent_index(path)
             && self.entries[index].kind == EntryKind::Expanded
@@ -188,12 +202,14 @@ impl Sidebar {
             && self.entries[index].kind == EntryKind::Collapsed
         {
             self.expand(index)?;
+            self.save_folder_state();
         }
         Ok(())
     }
 
     pub fn renamed(&mut self, from: &Path, to: &Path) {
         if from != to {
+            self.session.invalidate(from);
             self.recent.renamed(from, to);
             self.entries.retain(|entry| entry.path != from);
             self.show_in_folder(to);
@@ -205,6 +221,7 @@ impl Sidebar {
     }
 
     pub fn deleted(&mut self, path: &Path, moved: Option<&Path>) {
+        self.session.invalidate(path);
         self.forget(path);
         self.entries.retain(|entry| entry.path != path);
         if let Some(target) = moved {
@@ -242,7 +259,8 @@ impl Sidebar {
                 let theme = Theme {
                     foreground: colors.accent,
                     control_height: HEADER - 1.,
-                    spacing: 10.0,
+                    // 放大文字时收紧标签间距，窄侧栏也能完整显示两个标题。
+                    spacing: 10. / ui.theme().text_scale.max(1.),
                     ..ui.theme()
                 };
                 ui.with_theme(theme, |ui| {
@@ -329,6 +347,7 @@ impl Sidebar {
     }
 
     fn files(&mut self, ui: &mut Ui<'_>, tabs: &[TabInfo<'_>], active: u64) -> Option<SideAction> {
+        self.prepare_folder_state(ui);
         let room = ui.window_size().1.floor() - chrome::HEIGHT - HEADER - FOOTER - 1.;
         let min = GROUP_HEADER + FILE_ROW + 6.;
         let limits = min..=(room - GROUP_HEADER - FILE_ROW).max(min);
@@ -355,6 +374,7 @@ impl Sidebar {
         let line = Palette::get(ui).line;
         ui.row().w_fill().h(1).bg(line);
         let folder = ui.key("folders", |ui| {
+            let was_open = self.groups.folders_open;
             let composing = !ui.input().preedit.is_empty();
             let open = ui
                 .row()
@@ -372,7 +392,11 @@ impl Sidebar {
                         .disabled(composing)
                         .clicked()
                 });
+            if was_open != self.groups.folders_open {
+                self.save_folder_state();
+            }
             let tree = if self.groups.folders_open {
+                self.restore_visible_folders(ui);
                 self.folders(ui, tabs, active)
             } else {
                 None
@@ -423,12 +447,22 @@ impl Sidebar {
     ) -> Option<SideAction> {
         let mut action = None;
         let mut toggle = None;
+        let mut close = None;
+        // 默认每层缩进 16，窄栏或大字时为深层文件名留出空间。
+        let name_width = 4. * FILE_FONT * ui.theme().text_scale;
+        let room = ui.available_width() - 2. * ITEM_MARGIN - TREE_ICON as f32 - 24. - name_width;
+        let step = (room / TREE_LEVELS as f32).clamp(6., 16.) as usize;
         ui.list(self.entries.len())
             .h_fill()
             .row_height(FILE_ROW)
             .show(|ui, index| {
                 let entry = &self.entries[index];
-                match show_path(ui, &entry.path, entry.depth, entry.kind, tabs, active) {
+                let indent = step * entry.depth.min(TREE_LEVELS);
+                let clicked = ui.key(entry.depth, |ui| {
+                    show_path(ui, &entry.path, indent, entry.kind, tabs, active)
+                });
+                match clicked {
+                    Some(ItemAction::CloseFolder) => close = Some(index),
                     Some(ItemAction::File(command)) => {
                         action = Some(SideAction::File(entry.path.clone(), command))
                     }
@@ -442,12 +476,19 @@ impl Sidebar {
                     None => {}
                 }
             });
-        if let Some(index) = toggle {
-            if self.entries[index].kind == EntryKind::Expanded {
+        if let Some(index) = close {
+            self.close_folder(index);
+            ui.request_repaint();
+        } else if let Some(index) = toggle {
+            if matches!(
+                self.entries[index].kind,
+                EntryKind::Expanded | EntryKind::Loading
+            ) {
                 self.collapse(index);
             } else if let Err(error) = self.expand(index) {
                 return Some(SideAction::Error(format!("无法读取文件夹。\n{error}")));
             }
+            self.save_folder_state();
             ui.request_repaint();
         }
         action
@@ -498,7 +539,7 @@ fn group_header(ui: &mut Ui<'_>, label: &str, open: &mut bool) {
 fn show_path(
     ui: &mut Ui<'_>,
     path: &Path,
-    depth: usize,
+    indent: usize,
     kind: EntryKind,
     tabs: &[TabInfo<'_>],
     active: u64,
@@ -511,7 +552,7 @@ fn show_path(
     let item = Item {
         label: &name,
         path: Some(path),
-        indent: 16 * depth.min(6),
+        indent,
         kind: Some(kind),
         selected: tab.is_some_and(|tab| tab.id == active),
         dirty: tab.is_some_and(|tab| tab.dirty),
@@ -533,7 +574,7 @@ impl Item<'_> {
     fn show(&self, ui: &mut Ui<'_>) -> Option<ItemAction> {
         let colors = Palette::get(ui);
         let (height, base) = match self.kind {
-            Some(_) => (FILE_ROW, ui.theme().with_font_size(12)),
+            Some(_) => (FILE_ROW, ui.theme().with_font_size(FILE_FONT)),
             None => (OUTLINE_ROW, ui.theme()),
         };
         let theme = Theme {
@@ -553,18 +594,27 @@ impl Item<'_> {
             ..base
         };
         let composing = !ui.input().preedit.is_empty();
-        let folder = matches!(self.kind, Some(EntryKind::Expanded | EntryKind::Collapsed));
+        let folder = matches!(
+            self.kind,
+            Some(EntryKind::Expanded | EntryKind::Collapsed | EntryKind::Loading)
+        );
+        // 链接左内边距与图标间距同为 8，文档只需让出箭头宽度即可对齐文件夹图标左缘。
+        let padding = if self.kind == Some(EntryKind::File) {
+            self.indent + TREE_ICON
+        } else {
+            self.indent
+        };
         let (link, row) = ui
             .row()
             .disabled(composing)
             .w_fill()
-            .mx(10)
+            .mx(ITEM_MARGIN)
             .my(1)
             .h(theme.row_height)
             .rounded(6)
             .when(self.selected, |row| row.bg(colors.select))
             .when(!self.selected, |row| row.hover(|s| s.bg(colors.mist)))
-            .pl(self.indent)
+            .pl(padding)
             .when(folder, |row| row.pr(28))
             .items_center()
             .children_with_response(|ui| {
@@ -577,24 +627,27 @@ impl Item<'_> {
                         .bg(colors.edge);
                 }
                 if folder {
-                    let (arrow, icon) = if self.kind == Some(EntryKind::Expanded) {
+                    let (arrow, icon) = if self.kind != Some(EntryKind::Collapsed) {
                         (Icon::CHEVRON_DOWN, Icon::FOLDER_OPEN)
                     } else {
                         (Icon::CHEVRON_RIGHT, Icon::FOLDER)
                     };
                     ui.row().items_center().gap(8).children(|ui| {
-                        arrow.show(ui, colors.muted);
-                        icon.show(ui, colors.muted);
+                        arrow.show_sized(ui, colors.muted, TREE_ICON as f32);
+                        icon.show_sized(ui, colors.muted, TREE_ICON as f32);
                     });
                 }
                 ui.with_theme(theme, |ui| self.link(ui))
             });
-        if !composing && matches!(self.kind, Some(EntryKind::File | EntryKind::Recent)) {
+        if !composing
+            && (folder && self.indent == 0
+                || matches!(self.kind, Some(EntryKind::File | EntryKind::Recent)))
+        {
             let theme = ui.theme().with_font_size(13.);
             if let Some(menu) = ui.with_theme(theme, |ui| {
                 ui.context_menu(&link)
-                    .children(|ui| self.file_menu(ui))
-                    .or_else(|| ui.context_menu(&row).children(|ui| self.file_menu(ui)))
+                    .children(|ui| self.context_menu(ui))
+                    .or_else(|| ui.context_menu(&row).children(|ui| self.context_menu(ui)))
             }) {
                 return menu;
             }
@@ -610,7 +663,13 @@ impl Item<'_> {
             .then_some(ItemAction::Open)
     }
 
-    fn file_menu(&self, ui: &mut Ui<'_>) -> Option<ItemAction> {
+    fn context_menu(&self, ui: &mut Ui<'_>) -> Option<ItemAction> {
+        if !matches!(self.kind, Some(EntryKind::File | EntryKind::Recent)) {
+            return Icon::X
+                .menu(ui, "关闭文件夹")
+                .clicked()
+                .then_some(ItemAction::CloseFolder);
+        }
         if Icon::FILE.menu(ui, "打开").clicked() {
             return Some(ItemAction::Open);
         }

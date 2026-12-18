@@ -667,7 +667,7 @@ fn scaled_layout_preserves_wrapped_selection_across_resizes_and_theme_changes() 
             assert_caret_visible(&h);
             assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("月光"));
         }
-        for action in ["切换侧栏", "切换到深色", "切换侧栏", "切换到浅色"] {
+        for action in ["切换侧栏", "切换到深色", "切换到浅色", "切换侧栏"] {
             h.click(Role::Button, action);
             h.settle();
             assert_caret_visible(&h);

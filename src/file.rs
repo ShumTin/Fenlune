@@ -120,6 +120,11 @@ impl Snapshot {
         Ok(Self { target, bytes })
     }
 
+    // 多份配置依次写入时，只回退本次刚写出的版本，保留期间发生的外部修改。
+    pub(crate) fn restore(self, written: &Self) -> Result<(), FileError> {
+        write(self.target, self.bytes, Some(written)).map(|_| ())
+    }
+
     pub fn rename(&mut self, from: &Path, to: &Path) -> Result<(), FileError> {
         let target = resolve(from)?;
         verify(&target, self)?;

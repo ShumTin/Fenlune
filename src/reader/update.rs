@@ -7,22 +7,34 @@ impl Reader {
         let Some(text) = source.get(inserted.clone()) else {
             return false;
         };
-        if text.is_empty() || !text.chars().all(char::is_alphanumeric) {
+        // 中文标点和表情本身不会引入 Markdown 定界符，空白和 ASCII 符号仍走完整解析。
+        if text.is_empty()
+            || !text.chars().all(|ch| {
+                ch.is_ascii_alphanumeric()
+                    || !ch.is_ascii() && !ch.is_whitespace() && !ch.is_control()
+            })
+        {
+            return false;
+        }
+        // 引用链接的展开上限取决于全文长度，含有引用定义时保留完整解析。
+        if source.contains("]:") {
             return false;
         }
         let index = self.block_at(inserted.start);
         let block = &mut self.blocks[index];
-        // 引用链接的展开上限取决于全文长度，含有引用定义时保留完整解析。
-        if !block.accepts_insert(source, &inserted) || source.contains("]:") {
+        if block.accepts_insert(source, &inserted) {
+            let Body::Prose(_, runs) = &mut block.body else {
+                return false;
+            };
+            let run = &mut runs[0];
+            run.text.insert_str(inserted.start - run.span.start, text);
+            run.span.end += text.len();
+            block.range.end += text.len();
+        } else if let Some(updated) = block.reparse_paragraph(source, &inserted) {
+            *block = updated;
+        } else {
             return false;
         }
-        let Body::Prose(_, runs) = &mut block.body else {
-            return false;
-        };
-        let run = &mut runs[0];
-        run.text.insert_str(inserted.start - run.span.start, text);
-        run.span.end += text.len();
-        block.range.end += text.len();
         for next in &mut self.blocks[index + 1..] {
             next.shift(text.len());
         }
@@ -31,6 +43,40 @@ impl Reader {
 }
 
 impl Block {
+    // 紧邻强调标记时，标点和汉字可能改变配对。仅对空行隔开的完整单行正文重新解析。
+    fn reparse_paragraph(&self, source: &str, inserted: &Range<usize>) -> Option<Self> {
+        if self.inline.is_empty()
+            || !matches!(self.body, Body::Prose(None, _))
+            || self.depth != 0
+            || self.quotes != 0
+            || !(self.range.start..=self.range.end).contains(&inserted.start)
+        {
+            return None;
+        }
+        let start = self.range.start;
+        let end = self.range.end.checked_add(inserted.len())?;
+        let line = source.get(start..end)?;
+        let after = &source[end..];
+        if line.contains(['\n', '\r'])
+            || start > 0 && !source[..start].ends_with("\n\n")
+            || !matches!(after, "" | "\n") && !after.starts_with("\n\n")
+        {
+            return None;
+        }
+        let mut parsed = Reader::parse_blocks(line)?;
+        let mut block = parsed.pop()?;
+        if !parsed.is_empty()
+            || block.range != (0..line.len())
+            || !matches!(block.body, Body::Prose(None, _))
+            || block.depth != 0
+            || block.quotes != 0
+        {
+            return None;
+        }
+        block.shift(start);
+        Some(block)
+    }
+
     // 即时视图复用全文解析出的样式和引用定义，只在段落边界裁切合并过的普通文字。
     fn prose_part(&self, source: &str, range: Range<usize>) -> Option<Self> {
         let Body::Prose(None, runs) = &self.body else {

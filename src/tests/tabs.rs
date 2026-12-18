@@ -671,6 +671,8 @@ fn settings_and_theme_preserve_the_selected_text_and_resume_typing() {
     h.type_text("第一稿🌙");
     h.shortcut(Shortcut::new(Key::Left).shift());
     change_body_size(&mut h, 1);
+    h.click(Role::Button, "切换侧栏");
+    h.settle();
     h.click(Role::Button, "切换到深色");
     h.settle();
     assert!(h.ctx.theme().is_dark());

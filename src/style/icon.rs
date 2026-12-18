@@ -144,7 +144,10 @@ impl Icon {
     }
 
     pub fn show(self, ui: &mut Ui<'_>, color: Color) {
-        let size = ui.theme().font_size + 2.;
+        self.show_sized(ui, color, ui.theme().font_size + 2.);
+    }
+
+    pub fn show_sized(self, ui: &mut Ui<'_>, color: Color, size: f32) {
         // 叠在按钮上的图标只绘制，不截获底层按钮的悬停和点击。
         ui.canvas(size, size).pointer_events_none().paint(|p| {
             let transform = placement(size);
