@@ -115,7 +115,7 @@ impl FolderSession {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        file::write(path.clone(), text.into_bytes(), None)?;
+        file::store(path, text.as_bytes())?;
         Ok(())
     }
 }

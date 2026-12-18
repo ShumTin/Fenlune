@@ -3,9 +3,13 @@ use std::ops::Range;
 use cpui::{Key, Response, Theme, Ui};
 
 use crate::reader::TextHighlight;
-use crate::style::{Icon, Palette};
+use crate::style::{Icon, Palette, tooltip};
 
 use super::{Editor, View};
+
+mod folded;
+#[cfg(test)]
+mod selection_tests;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -20,6 +24,11 @@ pub(super) struct Search {
     replacement: String,
     revision: u64,
     matches: Vec<usize>,
+    ends: Vec<usize>,
+    ignore_case: bool,
+    selection_only: bool,
+    selection: Option<Range<usize>>,
+    replaced_selection: Option<Range<usize>>,
     index: usize,
     resume_at: Option<usize>,
     opening: bool,
@@ -28,8 +37,19 @@ pub(super) struct Search {
 
 impl Search {
     pub(super) fn current(&self) -> Option<Range<usize>> {
-        let start = *self.matches.get(self.index)?;
-        Some(start..start + self.query.len())
+        self.hit(self.index)
+    }
+
+    fn hit(&self, index: usize) -> Option<Range<usize>> {
+        let start = *self.matches.get(index)?;
+        Some(start..self.end(index))
+    }
+
+    fn end(&self, index: usize) -> usize {
+        self.ends
+            .get(index)
+            .copied()
+            .unwrap_or_else(|| self.matches[index] + self.query.len())
     }
 
     // 即时视图只取当前行相交的命中，不为每一行遍历整篇文稿。
@@ -38,16 +58,18 @@ impl Search {
         area: Range<usize>,
         colors: Palette,
     ) -> impl Iterator<Item = TextHighlight> + '_ {
-        let len = self.query.len();
-        let first = self
-            .matches
-            .partition_point(|&start| start + len <= area.start);
+        let first = if self.ends.is_empty() {
+            self.matches
+                .partition_point(|&start| start + self.query.len() <= area.start)
+        } else {
+            self.ends.partition_point(|&end| end <= area.start)
+        };
         self.matches[first..]
             .iter()
             .take_while(move |&&start| start < area.end)
             .enumerate()
             .map(move |(i, &start)| TextHighlight {
-                range: start.max(area.start)..(start + len).min(area.end),
+                range: start.max(area.start)..self.end(first + i).min(area.end),
                 color: if first + i == self.index {
                     colors.find_current
                 } else {
@@ -59,6 +81,9 @@ impl Search {
     pub(super) fn invalidate(&mut self) {
         // 正文已写回，下一轮才按新版本重算。旧字节位置可能落在中文字符中间。
         self.matches.clear();
+        self.ends.clear();
+        self.selection = self.replaced_selection.take();
+        self.selection_only &= self.selection.is_some();
     }
 
     fn close(&mut self) {
@@ -66,15 +91,40 @@ impl Search {
         self.opening = false;
         self.focused = false;
         self.resume_at = None;
+        self.selection = None;
+        self.replaced_selection = None;
+        self.selection_only = false;
         self.matches = Vec::new();
+        self.ends = Vec::new();
+    }
+
+    fn scope(&self, source: &str) -> Range<usize> {
+        if self.selection_only {
+            // 失效的范围不能悄悄扩大到整篇文稿。
+            return self.selection.clone().unwrap_or(0..0);
+        }
+        0..source.len()
     }
 
     fn refresh(&mut self, source: &str, revision: u64) {
         self.revision = revision;
         self.matches.clear();
-        if !self.query.is_empty() {
-            self.matches
-                .extend(source.match_indices(&self.query).map(|(start, _)| start));
+        self.ends.clear();
+        let scope = self.scope(source);
+        if !self.query.is_empty()
+            && let Some(text) = source.get(scope.clone())
+        {
+            if self.ignore_case {
+                folded::scan(text, &self.query, |range| {
+                    self.matches.push(scope.start + range.start);
+                    self.ends.push(scope.start + range.end);
+                });
+            } else {
+                self.matches.extend(
+                    text.match_indices(&self.query)
+                        .map(|(start, _)| scope.start + start),
+                );
+            }
         }
         // 替换文本可能包含查找词，继续时跳过刚写入的部分。
         let from = self.resume_at.take().unwrap_or_default();
@@ -85,14 +135,50 @@ impl Search {
     }
 
     fn use_selection(&mut self, ui: &Ui<'_>, source: &str, input: &Response) {
-        if let Some(selection) = ui.text_selection(input)
-            && let Some(text) = source.get(selection.range())
-            && !text.is_empty()
+        if self.selection_only {
+            return;
+        }
+        self.selection = ui
+            .text_selection(input)
+            .map(|selection| selection.range())
+            .filter(|range| !range.is_empty() && source.get(range.clone()).is_some());
+        if let Some(range) = &self.selection
+            && let Some(text) = source.get(range.clone())
             && !text.contains('\n')
         {
             text.clone_into(&mut self.query);
-            self.resume_at = Some(selection.range().start);
+            self.resume_at = Some(range.start);
         }
+    }
+
+    fn options(&mut self, ui: &mut Ui<'_>) -> bool {
+        let composing = !ui.input().preedit.is_empty();
+        let mut sensitive = !self.ignore_case;
+        let case = ui
+            .toggle(&mut sensitive, "Aa")
+            .aria_label("区分大小写")
+            .small()
+            .disabled(composing)
+            .response();
+        tooltip(ui, &case, "区分大小写");
+        self.ignore_case = !sensitive;
+        let available = self.selection.is_some();
+        let selection = ui
+            .toggle(&mut self.selection_only, "选区")
+            .aria_label("仅在选区")
+            .small()
+            .disabled(!available || composing)
+            .response();
+        tooltip(
+            ui,
+            &selection,
+            if available {
+                "仅在选区"
+            } else {
+                "请先选中文字再打开查找"
+            },
+        );
+        case.changed() || selection.changed()
     }
 
     fn query_field(&mut self, ui: &mut Ui<'_>) -> Response {
@@ -132,36 +218,69 @@ impl Search {
         })
     }
 
-    fn find_row(&mut self, ui: &mut Ui<'_>, source: &str, revision: u64, input: &Response) -> bool {
-        let opening = std::mem::take(&mut self.opening);
-        if opening {
+    fn find_bar(&mut self, ui: &mut Ui<'_>, source: &str, revision: u64, input: &Response) -> bool {
+        if self.opening {
             self.use_selection(ui, source, input);
         }
-        let field = self.query_field(ui);
-        if opening {
-            ui.focus(&field);
-            ui.select_text(&field, 0..self.query.len());
+        // 按窗口与字号分行，计数变长时查找框仍然可用，输入过程中也不切换布局。
+        let compact = ui.available_width() < 365. * ui.theme().text_scale;
+        let (field, close) = search_row(ui, |ui| {
+            let field = self.query_field(ui);
+            if self.opening {
+                ui.focus(&field);
+                ui.select_text(&field, 0..self.query.len());
+            }
+            if !compact {
+                self.match_controls(ui, source, revision, input, &field);
+            }
+            let close = Icon::X
+                .small_button(ui, "关闭查找  Esc")
+                .aria_label("关闭查找")
+                .clicked();
+            (field, close)
+        });
+        if compact {
+            search_row(ui, |ui| {
+                self.match_controls(ui, source, revision, input, &field)
+            });
         }
-        self.focused = opening || field.focused();
-        let reveal = opening || field.changed() || self.resume_at.is_some();
+        close
+    }
+
+    fn match_controls(
+        &mut self,
+        ui: &mut Ui<'_>,
+        source: &str,
+        revision: u64,
+        input: &Response,
+        field: &Response,
+    ) {
+        let opening = std::mem::take(&mut self.opening);
+        let changed_options = self.options(ui);
+        if changed_options {
+            ui.focus(field);
+        }
+        self.focused = opening || field.focused() || changed_options;
+        let reveal = opening || changed_options || field.changed() || self.resume_at.is_some();
         if reveal || self.revision != revision {
             self.refresh(source, revision);
         }
-        if (self.navigate(ui, &field) || reveal)
+        if (self.navigate(ui, field) || reveal)
             && let Some(range) = self.current()
         {
             ui.select_text(input, range);
         }
-        Icon::X
-            .small_button(ui, "关闭查找  Esc")
-            .aria_label("关闭查找")
-            .clicked()
     }
 
     fn navigate(&mut self, ui: &mut Ui<'_>, field: &Response) -> bool {
         let count = self.matches.len();
         let pos = if count == 0 { 0 } else { self.index + 1 };
-        ui.text(format_args!("{pos}/{count}"));
+        let size = if count >= 10_000 {
+            11.
+        } else {
+            ui.theme().font_size / ui.theme().text_scale
+        };
+        ui.text(format_args!("{pos}/{count}")).text_size(size);
         let previous = Icon::CHEVRON_UP
             .small_button(ui, "上一个  Shift+Enter")
             .aria_label("上一个")
@@ -185,6 +304,19 @@ impl Search {
         true
     }
 
+    fn replace_all(&self, source: &str) -> (Range<usize>, String) {
+        // 一次写回首末命中之间的源码。范围外的大段正文不参与复制。
+        let first = self.matches[0];
+        let mut cursor = first;
+        let mut text = String::new();
+        for (i, &start) in self.matches.iter().enumerate() {
+            text.push_str(&source[cursor..start]);
+            text.push_str(&self.replacement);
+            cursor = self.end(i);
+        }
+        (first..cursor, text)
+    }
+
     fn replace_row(&mut self, ui: &mut Ui<'_>, source: &str, input: &Response) -> bool {
         let replace = Icon::REPLACE.bitmap(ui, Palette::get(ui).muted);
         let field = ui
@@ -196,7 +328,7 @@ impl Search {
             .response();
         self.focused |= field.focused();
         let disabled = self.matches.is_empty()
-            || self.query == self.replacement
+            || !self.ignore_case && self.query == self.replacement
             || !ui.input().preedit.is_empty();
         let one = ui
             .button("替换")
@@ -213,18 +345,30 @@ impl Search {
         if disabled {
             return false;
         }
-        if all {
-            let replaced = source.replace(&self.query, &self.replacement);
-            ui.replace_text(input, 0..source.len(), &replaced);
+        let (range, text) = if all {
+            self.replace_all(source)
         } else if (one || field.submitted())
             && let Some(range) = self.current()
         {
-            self.resume_at = Some(range.start + self.replacement.len());
-            ui.replace_text(input, range, &self.replacement);
+            (range, self.replacement.clone())
         } else {
             return false;
+        };
+        self.resume_at = Some(if all {
+            range.start
+        } else {
+            range.start + text.len()
+        });
+        if source[range.clone()] != text {
+            if self.selection_only
+                && let Some(scope) = &self.selection
+            {
+                self.replaced_selection = Some(scope.start..scope.end - range.len() + text.len());
+            }
+            ui.replace_text(input, range, &text);
         }
         self.matches.clear();
+        self.ends.clear();
         // 连续按回车替换时保持输入框焦点，避免下一次回车在正文中插入换行。
         self.focused = field.submitted();
         true
@@ -261,7 +405,7 @@ impl Editor {
             self.activate();
             return;
         }
-        let close = search_row(ui, |ui| self.search.find_row(ui, source, revision, &input));
+        let close = self.search.find_bar(ui, source, revision, &input);
         if close {
             self.search.close();
             self.activate();
@@ -275,10 +419,11 @@ impl Editor {
     }
 }
 
-fn search_row(ui: &mut Ui<'_>, build: impl FnOnce(&mut Ui<'_>) -> bool) -> bool {
+fn search_row<R>(ui: &mut Ui<'_>, build: impl FnOnce(&mut Ui<'_>) -> R) -> R {
+    let height = (ui.theme().control_height_sm + 8.).max(36.);
     ui.row()
         .w_fill()
-        .h(36)
+        .h(height)
         .px(12)
         .gap(4)
         .items_center()

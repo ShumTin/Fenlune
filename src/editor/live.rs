@@ -13,7 +13,7 @@ use super::menu::Request;
 use super::search::Search;
 use super::table::Viewports;
 use super::title::FileTitle;
-use super::{EditorSettings, Gallery, MAX_TEXT_WIDTH, PAGE_PADDING_X, pictures};
+use super::{EditorSettings, Gallery, PAGE_PADDING_X, pictures};
 
 mod bullet;
 #[cfg(windows)]
@@ -116,11 +116,13 @@ pub(super) struct LivePage {
     pub link_hovered: bool,
 }
 
+#[cfg_attr(test, derive(Debug, PartialEq))]
 pub(super) struct Row {
     range: Range<usize>,
     block: Option<RowBlock>,
 }
 
+#[cfg_attr(test, derive(Debug, PartialEq))]
 enum RowBlock {
     Parsed(usize),
     Part(Box<Block>),
@@ -217,6 +219,13 @@ fn push_gap_rows(rows: &mut Vec<Row>, mut start: usize, gap: &str) {
     }
 }
 
+#[cfg(test)]
+pub(super) fn assert_rows(rows: &[Row], source: &str, reader: &Reader) {
+    let mut expected = Vec::new();
+    collect_rows(&mut expected, source, reader);
+    assert_eq!(rows, expected);
+}
+
 // 保留解析器跳过的空行和引用定义，使每个源码位置都有对应行。
 fn collect_rows(rows: &mut Vec<Row>, source: &str, reader: &Reader) {
     let mut start = 0;
@@ -246,6 +255,30 @@ fn collect_rows(rows: &mut Vec<Row>, source: &str, reader: &Reader) {
     // 末尾的换行符之后还有一个可输入的空行。
     if start <= source.len() {
         push_gap_rows(rows, start, &source[start..]);
+    }
+}
+
+// 局部解析只接受结构不变的单行。保留空行和分块，移动后续行与独立排版的列表、图片片段。
+pub(super) fn shift_rows(rows: &mut Vec<Row>, inserted: &Range<usize>, removed: usize) {
+    if rows.is_empty() {
+        return;
+    }
+    let index = row_at(rows, inserted.start);
+    if !matches!(rows[index].block, Some(RowBlock::Parsed(_))) {
+        rows.clear();
+        return;
+    }
+    let added = inserted.len();
+    if added == removed {
+        return;
+    }
+    rows[index].range.end = rows[index].range.end - removed + added;
+    for row in &mut rows[index + 1..] {
+        row.range.start = row.range.start - removed + added;
+        row.range.end = row.range.end - removed + added;
+        if let Some(RowBlock::Part(part)) = &mut row.block {
+            part.shift(removed, added);
+        }
     }
 }
 
@@ -656,6 +689,12 @@ impl<'a> Paragraph<'a> {
         // 与 CPUI 无边框多行输入框使用相同的首行高度和行距。
         let (line, advance) = line_metrics(ui);
         let pad = (advance - line) / 2.;
+        let limit = self.settings.layout.width.limit(ui);
+        let gap = self
+            .settings
+            .layout
+            .spacing
+            .live_gap(theme.font_size, line, advance);
         let mut tables = Viewports::default();
         let list = ui
             .list(self.rows.len())
@@ -694,7 +733,7 @@ impl<'a> Paragraph<'a> {
                 let mut content = |ui: &mut Ui<'_>| {
                     let (line, advance) = line_metrics(ui);
                     let code_pad = ui.theme().font_size / CODE_SCALE;
-                    let mut body = ui.stack().w_fill().max_w(MAX_TEXT_WIDTH);
+                    let mut body = ui.stack().w_fill().max_w(limit);
                     if let Some(grid) = grid {
                         let editing = column.filter(|_| index == self.index && !document_selection);
                         return body.children(|ui| {
@@ -767,7 +806,7 @@ impl<'a> Paragraph<'a> {
                         };
                         ui.stack()
                             .w_fill()
-                            .max_w(MAX_TEXT_WIDTH)
+                            .max_w(limit)
                             .children(|ui| b.frame(ui, marker, content))
                     } else {
                         content(ui)
@@ -782,9 +821,18 @@ impl<'a> Paragraph<'a> {
                     .items_center()
                     .px(PAGE_PADDING_X)
                     .pt(top)
+                    .mb(
+                        if block.is_some_and(|b| {
+                            b.is_heading() || b.is_code() || b.table_row().is_some()
+                        }) {
+                            0.
+                        } else {
+                            gap
+                        },
+                    )
                     .children_with_response(|ui| {
                         if index == 0 {
-                            title.show(ui);
+                            title.show(ui, limit);
                             ui.column().h(pad);
                         }
                         let Some(block) = block.filter(|block| !block.pictures.is_empty()) else {
@@ -810,7 +858,7 @@ impl<'a> Paragraph<'a> {
                         for picture in &block.pictures {
                             ui.column()
                                 .w_fill()
-                                .max_w(MAX_TEXT_WIDTH)
+                                .max_w(limit)
                                 .py(IMAGE_PADDING)
                                 .children(|ui| {
                                     let rect = gallery.show(ui, picture);
@@ -837,8 +885,9 @@ impl<'a> Paragraph<'a> {
                         cell: column,
                         mixed_caret: caret,
                         input,
-                        positioning: last.is_none_or(|last| last.rect().h != input.rect().h)
-                            || input.focused() && !ui.input().keys.is_empty(),
+                        positioning: last.is_none_or(|last| {
+                            last.rect().w != input.rect().w || last.rect().h != input.rect().h
+                        }) || input.focused() && !ui.input().keys.is_empty(),
                         row_top: area.rect().y,
                         len: projection.text.len(),
                         revealed,

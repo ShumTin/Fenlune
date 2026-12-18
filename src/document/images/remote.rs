@@ -1,5 +1,6 @@
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
@@ -54,10 +55,10 @@ impl Handle {
         (ok != 0).then_some(status)
     }
 
-    fn read(&self, started: Instant) -> Option<Vec<u8>> {
+    fn read(&self, started: Instant, cancelled: &AtomicBool) -> Option<Vec<u8>> {
         let mut bytes = Vec::new();
         let mut buffer = [0u8; 16384];
-        while started.elapsed() < TIMEOUT {
+        while started.elapsed() < TIMEOUT && !cancelled.load(Ordering::Acquire) {
             let mut count = 0;
             // 即使响应没有内容长度，分块读取也不能超过单图上限。
             let ok = unsafe {
@@ -134,7 +135,7 @@ impl Address {
     }
 }
 
-pub(super) fn fetch(url: &str) -> Option<Vec<u8>> {
+pub(super) fn fetch(url: &str, cancelled: &AtomicBool) -> Option<Vec<u8>> {
     let address = Address::parse(url)?;
     let started = Instant::now();
     // 仅在工作线程使用同步会话。沿用系统证书验证，不提供来源页、登录信息或 Cookie。
@@ -170,12 +171,13 @@ pub(super) fn fetch(url: &str) -> Option<Vec<u8>> {
             WINHTTP_OPTION_DISABLE_FEATURE,
             WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_AUTHENTICATION,
         )?;
-        if WinHttpSendRequest(request.0, null(), 0, null(), 0, 0, 0) == 0
+        if cancelled.load(Ordering::Acquire)
+            || WinHttpSendRequest(request.0, null(), 0, null(), 0, 0, 0) == 0
             || WinHttpReceiveResponse(request.0, null_mut()) == 0
             || request.status()? != HTTP_STATUS_OK
         {
             return None;
         }
-        request.read(started)
+        request.read(started, cancelled)
     }
 }

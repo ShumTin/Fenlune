@@ -346,3 +346,53 @@ fn read_link_finds_the_second_heading_in_the_unsaved_buffer() {
             .ends_with("甲\n\n新# 章节\n\n乙")
     );
 }
+
+#[test]
+fn link_history_uses_open_tab_ids_and_skips_closed_destinations() {
+    let dir = tempdir().unwrap();
+    let first = dir.path().join("目录.md");
+    let second = dir.path().join("第二 篇.md");
+    let third = dir.path().join("尾页.md");
+    fs::write(&first, "[去第二篇](第二%20篇.md#重复-1)").unwrap();
+    fs::write(&second, "# 重复\n\n甲\n\n# 重复\n\n[尾页](尾页.md)").unwrap();
+    fs::write(&third, "末尾").unwrap();
+    let mut h = Harness::new(Fenlune::start(Some(first.clone())));
+    h.resize(1060, 740);
+    h.settle();
+    select_view(&mut h, "阅读视图");
+    let area = h.get(Role::Label, "去第二篇（第二%20篇.md#重复-1）").rect();
+    h.click_at((area.x + 5., area.y + 10.));
+    h.settle();
+    assert_eq!(h.app.tabs.current().document.path.as_ref(), Some(&second));
+    h.shortcut(Shortcut::new(Key::Left).alt());
+    h.settle();
+    assert_eq!(h.app.tabs.current().document.path.as_ref(), Some(&first));
+    h.shortcut(Shortcut::new(Key::Right).alt());
+    h.settle();
+    assert_eq!(h.app.tabs.current().document.path.as_ref(), Some(&second));
+    h.type_text("定位");
+    assert_eq!(
+        h.app.tabs.current().document.source,
+        "# 重复\n\n甲\n\n定位# 重复\n\n[尾页](尾页.md)"
+    );
+    h.key(Key::Undo);
+    h.settle();
+    select_view(&mut h, "阅读视图");
+    let area = h.get(Role::Label, "尾页（尾页.md）").rect();
+    h.click_at((area.x + 5., area.y + 10.));
+    h.settle();
+    assert_eq!(h.app.tabs.current().document.path.as_ref(), Some(&third));
+    h.click(Role::Button, "关闭 第二 篇.md");
+    h.settle();
+    h.shortcut(Shortcut::new(Key::Left).alt());
+    h.settle();
+    assert_eq!(h.app.tabs.current().document.path.as_ref(), Some(&first));
+    assert_eq!(h.app.tabs.pages.len(), 2);
+    h.shortcut(Shortcut::new(Key::Right).alt());
+    h.settle();
+    assert_eq!(h.app.tabs.current().document.path.as_ref(), Some(&third));
+    assert_eq!(
+        fs::read_to_string(&second).unwrap(),
+        "# 重复\n\n甲\n\n# 重复\n\n[尾页](尾页.md)"
+    );
+}

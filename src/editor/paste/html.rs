@@ -2,7 +2,7 @@ use html5gum::{DefaultEmitter, StartTag, Token, Tokenizer};
 
 use crate::editor::format::{HEADINGS, code_marker, inline_code};
 
-use super::inline::{Style, attr, image};
+use super::inline::{MarkerFont, Style, attr, image};
 use super::{Markdown, table};
 
 #[derive(Default)]
@@ -109,6 +109,26 @@ impl Fragment {
         self.stack.last_mut().unwrap_or(&mut self.root)
     }
 
+    // Word 有时用 Wingdings 字体中的小写 l 绘制圆点，只识别段首的列表标记。
+    fn wingdings_bullet(&self, style: &Style) -> bool {
+        let mut font = style.marker_font;
+        for parent in self.stack.iter().rev() {
+            if !parent.text.trim().is_empty() {
+                return false;
+            }
+            let inherited = Style::of(&parent.tag);
+            font = font.or(inherited.marker_font);
+            match parent.tag.name.as_slice() {
+                b"span" => {}
+                b"p" => {
+                    return inherited.word_list.is_some() && font == Some(MarkerFont::Wingdings);
+                }
+                _ => return false,
+            }
+        }
+        false
+    }
+
     fn close_to(&mut self, depth: usize) -> Option<()> {
         while self.stack.len() > depth {
             let element = self.stack.pop()?;
@@ -172,7 +192,12 @@ impl Fragment {
                     paragraph(&mut self.current().text, &table::render(&element.text)?);
                 }
                 _ => {
-                    let styled = Style::of(tag).wrap(tag, &element.text);
+                    let style = Style::of(tag);
+                    if style.word_marker && text == "l" && self.wingdings_bullet(&style) {
+                        self.current().text.push_str("• ");
+                        continue;
+                    }
+                    let styled = style.wrap(tag, &element.text);
                     self.rich |= styled.is_some();
                     self.current()
                         .text

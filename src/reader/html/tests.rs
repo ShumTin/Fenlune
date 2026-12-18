@@ -2,9 +2,12 @@ use std::fs;
 
 use base64::Engine;
 use cpui::{Bitmap, ClipboardImage};
+use html5gum::{DefaultEmitter, Token, Tokenizer};
 use tempfile::tempdir;
 
-use super::{STANDARD, export, render};
+use crate::file::Control;
+
+use super::{Html, STANDARD, export, render};
 
 #[test]
 fn only_plain_break_tags_in_table_cells_become_line_breaks() {
@@ -121,4 +124,89 @@ fn export_validates_extension_before_writing() {
     let target = dir.path().join("稿.HTML");
     export("正文", "标题", None, &target).unwrap();
     assert!(fs::read_to_string(target).unwrap().contains("<p>正文</p>"));
+}
+
+#[test]
+fn offline_page_embeds_local_pixels_and_leaves_remote_targets_only_as_safe_links() {
+    let dir = tempdir().unwrap();
+    let note = dir.path().join("原文.md");
+    let bitmap = Bitmap::from_rgba(2, 1, vec![247, 121, 97, 255, 19, 55, 201, 255]).unwrap();
+    let png = ClipboardImage::from_bitmap(&bitmap).unwrap();
+    fs::write(dir.path().join("本地图.png"), png.png()).unwrap();
+    let raw = r#"# 月光
+
+![封面|200](本地图.png "第一幅")
+
+![封面副本|80](本地图.png)
+
+![远景 & 星](https://example.test/1000?a=1&b=2)
+
+[![图标](https://example.test/icon)](https://example.test/original)
+
+[原文](https://example.test/text)
+
+![后续图片](https://example.test/after-link)
+
+![缺图](缺图.png)
+
+<img src="https://example.test/raw"><script>alert(1)</script>
+
+[不安全](javascript:alert(1))
+
+~~~md
+![示例](https://example.test/in-code)
+~~~"#;
+    let result = Html::Offline
+        .generate(raw, "月光", Some(&note), &Control::default())
+        .unwrap();
+    assert_eq!(result.missing_image, raw.find("![缺图]"));
+    let page = String::from_utf8(result.bytes).unwrap();
+    assert!(page.contains("img-src data:;"));
+    assert!(page.contains("&lt;img src="));
+    let mut emitter = DefaultEmitter::default();
+    emitter.naively_switch_states(true);
+    let mut images = 0;
+    for token in Tokenizer::new_with_emitter(page.as_str(), emitter).flatten() {
+        if let Token::StartTag(tag) = token
+            && tag.name.as_slice() == b"img"
+        {
+            images += 1;
+            assert!(
+                tag.attributes
+                    .get(b"src".as_slice())
+                    .is_some_and(|value| value.starts_with(b"data:image/png;base64,"))
+            );
+        }
+    }
+    assert_eq!(images, 2);
+    assert!(page.contains("href=\"https://example.test/1000?a=1&amp;b=2\""));
+    assert!(page.contains("远景 &amp; 星 · 查看网络图片"));
+    assert!(page.contains("<a href=\"https://example.test/original\">图标（网络图片）</a>"));
+    assert!(page.contains("href=\"https://example.test/text\""));
+    assert!(page.contains("href=\"https://example.test/after-link\">后续图片 · 查看网络图片</a>"));
+    for forbidden in [
+        "href=\"javascript:",
+        "<script",
+        "loading=\"lazy\"",
+        "<iframe",
+        "@import",
+        "@font-face",
+    ] {
+        assert!(!page.contains(forbidden), "{forbidden}");
+    }
+    let data = page
+        .split_once("data:image/png;base64,")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap();
+    assert_eq!(
+        Bitmap::from_png(&STANDARD.decode(data).unwrap())
+            .unwrap()
+            .rgba(),
+        bitmap.rgba()
+    );
+    let regular = render(raw, "月光", Some(&note));
+    assert!(regular.contains("loading=\"lazy\" src=\"https://example.test/1000?a=1&amp;b=2\""));
 }

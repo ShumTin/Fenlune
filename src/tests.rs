@@ -9,6 +9,8 @@ use super::Fenlune;
 use crate::editor::View;
 use crate::workflow::Flow;
 
+mod conflict;
+mod longform;
 mod tabs;
 mod titles;
 mod views;

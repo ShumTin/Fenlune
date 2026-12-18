@@ -2,12 +2,13 @@ use std::fs;
 
 use cpui::{Font, FontSystem, Key, Shortcut, TextScale};
 use cpui_test::{Harness, Role, Setup};
+use pulldown_cmark::Alignment;
 use tempfile::tempdir;
 
 use crate::app::Fenlune;
 use crate::editor::View;
 use crate::editor::paste::with_html;
-use crate::reader::Reader;
+use crate::reader::{Reader, html};
 use crate::style;
 use crate::tests::{draft, select_view};
 
@@ -33,7 +34,7 @@ fn command(h: &mut Harness<Fenlune>, label: &str, action: &str) {
 }
 
 #[test]
-fn cell_menu_groups_all_six_actions_between_clipboard_and_format() {
+fn cell_menu_groups_table_actions_between_clipboard_and_format() {
     let mut h = draft(SAMPLE);
     h.ctx.set_locale(style::locale());
     h.click(Role::Label, "今天");
@@ -60,12 +61,13 @@ fn cell_menu_groups_all_six_actions_between_clipboard_and_format() {
             "右侧插入列",
             "删除行",
             "删除列",
+            "列对齐",
             "格式",
         ]
     );
     let gap = |i: usize| items[i + 1].rect().y - items[i].rect().bottom();
-    assert!(gap(4) > gap(5) && gap(10) > gap(5));
-    for item in &items[5..11] {
+    assert!(gap(4) > gap(5) && gap(11) > gap(5));
+    for item in &items[5..12] {
         assert!(!item.node.is_disabled());
     }
     h.click(Role::MenuItem, "下方插入行");
@@ -775,4 +777,91 @@ fn changing_bare_outer_columns_handles_trailing_backslashes() {
     assert_eq!(text(&h), "|路径|\n|---|\n|c:\\ |\n|d:\\ |\n\n尾段");
     h.key(Key::Undo);
     assert_eq!(text(&h), raw);
+}
+
+#[test]
+fn column_alignment_only_changes_the_requested_marker_and_round_trips() {
+    let source = "前言\n\n| 列一 | 列二 | 列三 |\n|:---|   :-----:  |---:|\n| A\\|B | **今天** | 3<br>4 |\n\n后文";
+    let mut h = draft(source);
+    let mut before = source.to_owned();
+    for (item, token, alignment) in [
+        ("左对齐", ":-----", Alignment::Left),
+        ("右对齐", "-----:", Alignment::Right),
+        ("恢复默认", "-----", Alignment::None),
+        ("居中", ":-----:", Alignment::Center),
+    ] {
+        open(&mut h, "今天");
+        h.click(Role::MenuItem, "列对齐");
+        h.settle();
+        h.click(Role::MenuItem, item);
+        h.settle();
+        let after = source.replace(":-----:", token);
+        assert_eq!(text(&h), after);
+        assert!(h.all(Role::Menu).is_empty());
+        let reader = Reader::parse(&after);
+        let row = reader.blocks[reader.block_at(after.find("今天").unwrap())]
+            .table_row()
+            .unwrap();
+        assert_eq!(
+            &*row.columns,
+            &[Alignment::Left, alignment, Alignment::Right]
+        );
+        h.key(Key::Undo);
+        assert_eq!(text(&h), before);
+        h.key(Key::Redo);
+        assert_eq!(text(&h), after);
+        before = after;
+        h.shortcut(Shortcut::command(Key::End));
+        h.settle();
+    }
+    for (label, item) in [("列一", "右对齐"), ("列三", "左对齐")] {
+        open(&mut h, label);
+        h.click(Role::MenuItem, "列对齐");
+        h.settle();
+        h.click(Role::MenuItem, item);
+        h.settle();
+    }
+    let expected = source
+        .replace("|:---|", "|---:|")
+        .replace("  |---:|", "  |:---|");
+    assert_eq!(text(&h), expected);
+    let folder = tempdir().unwrap();
+    let file = folder.path().join("表格.html");
+    html::export(text(&h), "校对", None, &file).unwrap();
+    let page = fs::read_to_string(file).unwrap();
+    assert!(page.contains("text-align: right\">列一"));
+    assert!(page.contains("text-align: center\">列二"));
+    assert!(page.contains("text-align: left\">列三"));
+}
+
+#[test]
+fn column_alignment_preserves_a_reverse_selection_in_source_and_split_views() {
+    let source = "名称|价格\n---|----\n商品|十二\n\n尾段";
+    for view in ["源码视图", "分栏模式"] {
+        let mut h = draft(source);
+        select_view(&mut h, view);
+        let at = source.find("十二").unwrap();
+        h.app
+            .tabs
+            .current_mut()
+            .editor
+            .reveal(at + "十二".len()..at);
+        h.settle();
+        let caret = h.output().ime_area.unwrap();
+        h.secondary_click_at((caret.x + 3., caret.y + 4.));
+        h.settle();
+        h.click(Role::MenuItem, "列对齐");
+        h.settle();
+        h.click(Role::MenuItem, "居中");
+        h.settle();
+        let adjusted = source.replace("|----", "|:----:");
+        assert_eq!(text(&h), adjusted);
+        assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("十二"));
+        h.type_text("十三");
+        assert_eq!(text(&h), adjusted.replace("十二", "十三"));
+        h.key(Key::Undo);
+        assert_eq!(text(&h), adjusted);
+        h.key(Key::Undo);
+        assert_eq!(text(&h), source);
+    }
 }

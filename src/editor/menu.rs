@@ -174,7 +174,7 @@ fn commands(ui: &mut Ui<'_>, items: &[Item]) -> Option<EditCommand> {
     choice
 }
 
-fn submenu<T>(
+pub(super) fn submenu<T>(
     ui: &mut Ui<'_>,
     label: &str,
     icon: Icon,
@@ -361,9 +361,13 @@ impl Context<'_> {
             if image.is_some() {
                 return image;
             }
+            let clicked = &self.reader.blocks[self.reader.block_at(self.at)];
+            if self.at <= clicked.range.end && clicked.copy_code_item(ui) {
+                return Some(Request::Select(self.selection));
+            }
             ui.menu_separator();
             let block = if let Some(position) = Position::at(self.reader, &(self.at..self.at)) {
-                if let Some(edit) = position.menu(ui, self.source) {
+                if let Some(edit) = position.menu(ui, self.source, &self.selection) {
                     return Some(Request::Replace(edit));
                 }
                 ui.menu_separator();

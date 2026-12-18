@@ -8,9 +8,9 @@ use tempfile::tempdir;
 
 use crate::app::Fenlune;
 use crate::document::Document;
-use crate::document::images::{Location, Settings, resolve};
+use crate::document::images::{Location, RemoteImages, Settings, resolve};
 use crate::editor::{EditorSettings, Indent, View};
-use crate::style;
+use crate::style::{self, BodyWidth, LineSpacing, PageLayout};
 use crate::tests::choose_path;
 use crate::workflow::Flow;
 
@@ -135,6 +135,7 @@ fn editor_controls_persist_independently_and_reset_only_the_editor() {
             auto_pair: false,
             continue_lists: false,
             indent: Indent::Four,
+            ..EditorSettings::default()
         }
     );
     restored.click(Role::Button, "编辑器");
@@ -483,6 +484,11 @@ fn failed_writes_leave_themes_sizes_and_image_settings_in_sync_with_disk() {
     h.click(Role::ListBoxOption, "随文稿存放");
     h.settle();
     assert_eq!(h.app.tabs.images, Settings::defaults(root));
+    h.click(Role::ComboBox, "网络图片");
+    h.settle();
+    h.click(Role::ListBoxOption, "点击后加载");
+    h.settle();
+    assert_eq!(h.app.tabs.images.remote, RemoteImages::Visible);
     assert_eq!(fs::read(root.join("images.ini")).unwrap(), [255, 254, 253]);
     h.click(Role::Button, "编辑器");
     h.settle();
@@ -556,6 +562,8 @@ fn search_reveals_editor_controls_at_minimum_size_with_large_text() {
             Role::Switch,
             Target::ContinueLists,
         ),
+        ("正文宽度", "正文宽度", Role::ComboBox, Target::BodyWidth),
+        ("正文行距", "正文行距", Role::ComboBox, Target::LineSpacing),
         ("缩进宽度", "缩进宽度", Role::ComboBox, Target::Indent),
     ] {
         h.shortcut(Shortcut::command('f'));
@@ -844,4 +852,76 @@ fn controls_fit_the_default_window_at_each_display_scale_and_leave_the_title_bar
         h.settle();
         h.get(Role::Label, "插入链接");
     }
+}
+
+#[test]
+fn page_layout_controls_survive_restart_reset_together_and_revert_if_blocked() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("settings.ini");
+    fs::write(&path, "theme=dark\nbody_width=未知\nline_spacing=未知\n").unwrap();
+    let mut h = panel(dir.path());
+    assert_eq!(h.app.tabs.editing.layout, PageLayout::default());
+    h.click(Role::Button, "编辑器");
+    h.settle();
+    for (label, choice) in [("正文宽度", "较窄"), ("正文行距", "宽松")] {
+        h.click(Role::ComboBox, label);
+        h.settle();
+        h.click(Role::ListBoxOption, choice);
+        h.settle();
+    }
+    let expected = PageLayout {
+        width: BodyWidth::Narrow,
+        spacing: LineSpacing::Loose,
+    };
+    assert_eq!(h.app.tabs.editing.layout, expected);
+    let mut next = panel(dir.path());
+    assert_eq!(next.app.tabs.editing.layout, expected);
+    next.click(Role::Button, "编辑器");
+    next.settle();
+    next.click(Role::Button, "恢复编辑器默认值");
+    next.settle();
+    let (look, edit, _) = super::store::load(dir.path());
+    assert_eq!(look.theme, Appearance::Dark);
+    assert_eq!(edit.layout, PageLayout::default());
+
+    let blocked = tempdir().unwrap();
+    fs::create_dir(blocked.path().join("settings.ini")).unwrap();
+    let mut h = panel(blocked.path());
+    h.click(Role::Button, "编辑器");
+    h.settle();
+    h.click(Role::ComboBox, "正文行距");
+    h.settle();
+    h.click(Role::ListBoxOption, "紧凑");
+    h.settle();
+    assert_eq!(h.app.tabs.editing.layout, PageLayout::default());
+    assert!(blocked.path().join("settings.ini").is_dir());
+}
+
+#[test]
+fn remote_loading_round_trips_in_general_and_preserves_unknown_image_options() {
+    let dir = tempdir().unwrap();
+    let config = dir.path().join("images.ini");
+    fs::write(&config, "location=assets\nnext_version=42\n").unwrap();
+    let mut h = panel(dir.path());
+    assert_eq!(h.app.tabs.images.remote, RemoteImages::Visible);
+    h.click(Role::TextInput, "搜索设置");
+    h.type_text("联网");
+    h.settle();
+    h.click(Role::Button, "网络图片");
+    h.settle();
+    h.click(Role::ComboBox, "网络图片");
+    h.settle();
+    h.click(Role::ListBoxOption, "点击后加载");
+    h.settle();
+    assert_eq!(h.app.tabs.images.remote, RemoteImages::Click);
+    let mut restored = panel(dir.path());
+    assert_eq!(restored.app.tabs.images.remote, RemoteImages::Click);
+    assert_eq!(restored.app.tabs.images.location, Location::Assets);
+    restored.click(Role::Button, "恢复常规默认值");
+    restored.settle();
+    assert_eq!(Settings::load(dir.path()), Settings::defaults(dir.path()));
+    assert_eq!(
+        fs::read_to_string(&config).unwrap().trim(),
+        "next_version=42"
+    );
 }

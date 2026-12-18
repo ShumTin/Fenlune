@@ -1,6 +1,7 @@
 use crate::document::Document;
 use crate::file::FileError;
 use std::fs;
+use std::io::{self, Write};
 use tempfile::tempdir;
 
 #[test]
@@ -153,5 +154,65 @@ fn failed_replacement_keeps_the_path_format_and_saved_text() {
     assert!(doc.mixed());
     assert_eq!(fs::read_to_string(path).unwrap(), original);
     assert_eq!(fs::read_to_string(blocked.join("item")).unwrap(), "keep");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+}
+
+#[test]
+fn export_rechecks_new_and_existing_targets_after_rendering() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("交付.html");
+    for other in ["渲染中创建", "渲染中修改"] {
+        let result = super::export(&path, "html", || {
+            fs::write(&path, other).unwrap();
+            Ok("生成的页面".as_bytes().to_owned())
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), other);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+}
+
+#[test]
+fn incomplete_staging_never_replaces_a_saved_document_or_recovery_copy() {
+    let dir = tempdir().unwrap();
+    for name in ["文稿.md", "draft.recovery"] {
+        let path = dir.path().join(name);
+        fs::write(&path, "上一次成功写入").unwrap();
+        let result = super::stage(&path, |temp| {
+            temp.write_all(b"partial")?;
+            Err(io::ErrorKind::StorageFull.into())
+        });
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::StorageFull);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "上一次成功写入");
+    }
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+}
+
+#[cfg(windows)]
+#[test]
+fn read_only_original_keeps_the_draft_editable_and_can_be_saved_as_a_copy() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("只读.md");
+    let copy = dir.path().join("副本.md");
+    fs::write(&path, "\u{feff}旧稿\r\n").unwrap();
+    let mut doc = Document::open(&path).unwrap();
+    let original = fs::metadata(&path).unwrap().permissions();
+    let mut readonly = original.clone();
+    readonly.set_readonly(true);
+    fs::set_permissions(&path, readonly).unwrap();
+    doc.source.push_str("修改");
+    let result = doc.save(&path);
+    fs::set_permissions(&path, original).unwrap();
+    assert!(matches!(result, Err(FileError::Io(_))));
+    assert!(doc.dirty());
+    assert_eq!(doc.path.as_ref(), Some(&path));
+    doc.source.push('。');
+    doc.save(&copy).unwrap();
+    assert!(!doc.dirty());
+    assert_eq!(
+        fs::read(&copy).unwrap(),
+        "\u{feff}旧稿\r\n修改。".as_bytes()
+    );
+    assert_eq!(fs::read(&path).unwrap(), "\u{feff}旧稿\r\n".as_bytes());
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
 }

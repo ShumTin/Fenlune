@@ -1,6 +1,9 @@
 use std::fs::{self, File};
-use std::io::Read;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+#[cfg(windows)]
+use std::sync::atomic::Ordering;
 
 use cpui::Bitmap;
 use percent_encoding::percent_decode_str;
@@ -8,7 +11,7 @@ use percent_encoding::percent_decode_str;
 use crate::file::local_path;
 use crate::reader::links;
 
-pub(crate) use self::storage::{Location, Settings};
+pub(crate) use self::storage::{Location, RemoteImages, Settings};
 
 #[cfg(windows)]
 mod remote;
@@ -63,7 +66,7 @@ pub(crate) fn file_address(path: &Path) -> String {
 }
 
 // 先还原 Markdown 地址，再判断是否为本地路径。远程地址和网络共享都不触发文件访问。
-pub(crate) fn resolve(note: Option<&Path>, target: &str) -> Option<PathBuf> {
+pub(crate) fn decoded_path(target: &str) -> Option<PathBuf> {
     let target = target.split(['#', '?']).next()?;
     let decoded = percent_decode_str(target).decode_utf8().ok()?;
     let path = decoded.replace('\\', "/");
@@ -78,11 +81,13 @@ pub(crate) fn resolve(note: Option<&Path>, target: &str) -> Option<PathBuf> {
     {
         return None;
     }
+    (file.is_absolute() || !file.has_root()).then_some(file)
+}
+
+pub(crate) fn resolve(note: Option<&Path>, target: &str) -> Option<PathBuf> {
+    let file = decoded_path(target)?;
     if file.is_absolute() {
         return Some(file);
-    }
-    if file.has_root() {
-        return None;
     }
     let base = note?.parent()?;
     if !local_path(base) {
@@ -94,20 +99,22 @@ pub(crate) fn resolve(note: Option<&Path>, target: &str) -> Option<PathBuf> {
 const MAX_FILE: u64 = 48 * 1024 * 1024;
 
 pub(crate) fn load(path: &Path) -> Option<Bitmap> {
-    let metadata = fs::metadata(path).ok()?;
+    try_load(path).ok()
+}
+
+pub(crate) fn try_load(path: &Path) -> io::Result<Bitmap> {
+    let metadata = fs::metadata(path)?;
     if !metadata.is_file() || metadata.len() > MAX_FILE {
-        return None;
+        return Err(io::ErrorKind::InvalidData.into());
     }
     let mut bytes = Vec::with_capacity(metadata.len() as usize);
-    File::open(path)
-        .ok()?
+    File::open(path)?
         .take(MAX_FILE + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
+        .read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_FILE {
-        return None;
+        return Err(io::ErrorKind::InvalidData.into());
     }
-    decode(&bytes)
+    decode(&bytes).ok_or_else(|| io::ErrorKind::InvalidData.into())
 }
 
 pub(crate) fn remote_url(target: &str) -> Option<&str> {
@@ -116,13 +123,16 @@ pub(crate) fn remote_url(target: &str) -> Option<&str> {
 }
 
 #[cfg(windows)]
-pub(crate) fn download(target: &str) -> Option<Bitmap> {
-    let data = remote::fetch(remote_url(target)?)?;
+pub(crate) fn download(target: &str, cancelled: &AtomicBool) -> Option<Bitmap> {
+    let data = remote::fetch(remote_url(target)?, cancelled)?;
+    if cancelled.load(Ordering::Acquire) {
+        return None;
+    }
     decode(&data)
 }
 
 #[cfg(not(windows))]
-pub(crate) fn download(_: &str) -> Option<Bitmap> {
+pub(crate) fn download(_: &str, _: &AtomicBool) -> Option<Bitmap> {
     None
 }
 

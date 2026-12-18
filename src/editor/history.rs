@@ -8,6 +8,40 @@ use cpui::{Key, Response, Ui};
 const LIMIT: usize = 100;
 const BUDGET: usize = 8 * 1024 * 1024;
 
+// 多行编辑和含语法符号的删除保留全量校验。其余修改只影响当前行和后续偏移。
+pub(crate) enum TextUpdate {
+    Line {
+        inserted: Range<usize>,
+        removed_bytes: usize,
+        removed_chars: usize,
+    },
+    Block {
+        inserted: Range<usize>,
+        removed_bytes: usize,
+    },
+    Rebuild,
+}
+
+impl TextUpdate {
+    fn new(at: usize, removed: &str, inserted: &str) -> Self {
+        if removed
+            .bytes()
+            .any(|b| b.is_ascii_punctuation() || b.is_ascii_control())
+            || inserted.contains(['\r', '\n'])
+        {
+            return Self::Block {
+                inserted: at..at + inserted.len(),
+                removed_bytes: removed.len(),
+            };
+        }
+        Self::Line {
+            inserted: at..at + inserted.len(),
+            removed_bytes: removed.len(),
+            removed_chars: removed.chars().filter(|c| !c.is_whitespace()).count(),
+        }
+    }
+}
+
 struct Change {
     at: usize,
     removed: String,
@@ -94,7 +128,7 @@ impl History {
         new: &str,
         before: Range<usize>,
         after: Range<usize>,
-    ) -> Option<Range<usize>> {
+    ) -> TextUpdate {
         let typing = self.pending_typing.take();
         // 常规输入仅比较光标两侧，避免逐字符解码整篇文稿。
         let start = before.start.min(before.end).min(after.end);
@@ -109,7 +143,7 @@ impl History {
             replacement(old, new)
         };
         if &old[span.clone()] == text {
-            return None;
+            return TextUpdate::Rebuild;
         }
         self.steps.truncate(self.done);
         let consecutive = self
@@ -135,10 +169,8 @@ impl History {
                 after,
             });
         }
-        // 本次纯插入的范围不包含上一次连续输入，供排版复用。
-        let inserted = span
-            .is_empty()
-            .then_some(span.start..span.start + text.len());
+        // 连续输入即使合并为一次撤销，排版和索引也只处理本次修改。
+        let update = TextUpdate::new(span.start, &old[span.clone()], text);
         old.replace_range(span, text);
         // 超大粘贴本身仍能撤销，此时仅留最近一步。
         let mut bytes: usize = self
@@ -151,24 +183,30 @@ impl History {
             bytes -= first.removed.len() + first.inserted.len();
         }
         self.done = self.steps.len();
-        inserted
+        update
     }
 
-    pub fn undo(&mut self, source: &mut String) -> Option<Range<usize>> {
+    pub fn undo(&mut self, source: &mut String) -> Option<(Range<usize>, TextUpdate)> {
         let index = self.done.checked_sub(1)?;
         let step = &self.steps[index];
         source.replace_range(step.at..step.at + step.inserted.len(), &step.removed);
         self.done = index;
         self.typing = None;
-        Some(step.before.clone())
+        Some((
+            step.before.clone(),
+            TextUpdate::new(step.at, &step.inserted, &step.removed),
+        ))
     }
 
-    pub fn redo(&mut self, source: &mut String) -> Option<Range<usize>> {
+    pub fn redo(&mut self, source: &mut String) -> Option<(Range<usize>, TextUpdate)> {
         let step = self.steps.get(self.done)?;
         source.replace_range(step.at..step.at + step.removed.len(), &step.inserted);
         self.done += 1;
         self.typing = None;
-        Some(step.after.clone())
+        Some((
+            step.after.clone(),
+            TextUpdate::new(step.at, &step.removed, &step.inserted),
+        ))
     }
 }
 

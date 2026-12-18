@@ -1,6 +1,6 @@
 use std::fmt::Write;
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -16,6 +16,7 @@ use super::{InlineStyle, Picture, Reader, events, links, outline, table};
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
 pub(crate) fn export(
     source: &str,
     title: &str,
@@ -29,27 +30,139 @@ pub(crate) fn export(
     )
 }
 
-fn render(source: &str, title: &str, note: Option<&Path>) -> String {
-    let mut page = String::from(
-        r#"<!doctype html>
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Html {
+    Standard,
+    Offline,
+}
+
+impl Html {
+    pub(crate) fn generate(
+        self,
+        source: &str,
+        title: &str,
+        note: Option<&Path>,
+        control: &file::Control,
+    ) -> Result<file::Rendered, String> {
+        control.check()?;
+        let mut page = String::from(
+            r#"<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data: https: http:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:"#,
+        );
+        if self == Self::Standard {
+            page.push_str(" https: http:");
+        }
+        page.push_str(
+            r#"; base-uri 'none'; form-action 'none'">
+<meta http-equiv="x-dns-prefetch-control" content="off">
 <meta name="referrer" content="no-referrer">
 <title>"#,
-    );
-    escape_html(&mut page, title).unwrap();
-    page.push_str("</title>\n<style>\n");
-    page.push_str(include_str!("html.css"));
-    page.push_str("</style>\n</head>\n<body>\n<main>\n");
-    push_html(&mut page, body(source, note).into_iter());
-    page.push_str("</main>\n</body>\n</html>\n");
-    page
+        );
+        escape_html(&mut page, title).unwrap();
+        page.push_str("</title>\n<style>\n");
+        page.push_str(include_str!("html.css"));
+        page.push_str("</style>\n</head>\n<body>\n<main>\n");
+        let mut media = Media {
+            kind: self,
+            note,
+            last: None,
+            missing: None,
+        };
+        let events = body(source, &mut media, control)?;
+        control.check()?;
+        push_html(&mut page, events.into_iter());
+        page.push_str("</main>\n</body>\n</html>\n");
+        Ok(file::Rendered {
+            bytes: page.into_bytes(),
+            missing_image: media.missing,
+        })
+    }
 }
 
-fn body<'a>(source: &'a str, note: Option<&Path>) -> Vec<Event<'a>> {
+struct Media<'a> {
+    kind: Html,
+    note: Option<&'a Path>,
+    last: Option<(PathBuf, Option<String>)>,
+    missing: Option<usize>,
+}
+
+impl Media<'_> {
+    fn embedded(&mut self, target: &str) -> Option<&str> {
+        let path = images::resolve(self.note, target)?;
+        // 只复用最近一张图的编码，连续插图不会同时持有所有解码后的像素。
+        if self.last.as_ref().is_none_or(|(last, _)| *last != path) {
+            let data = self.encode(&path);
+            self.last = Some((path, data));
+        }
+        self.last.as_ref()?.1.as_deref()
+    }
+
+    fn encode(&self, path: &Path) -> Option<String> {
+        if self.kind == Html::Offline && !file::local_reference(path).ok()? {
+            return None;
+        }
+        let bitmap = images::load(path)?;
+        let png = ClipboardImage::from_bitmap(&bitmap)?;
+        Some(STANDARD.encode(png.png()))
+    }
+
+    fn image(&mut self, picture: &Picture, title: &str) -> Event<'static> {
+        let mut tag = String::from("<img alt=\"");
+        escape_html(&mut tag, &picture.alt).unwrap();
+        if !title.is_empty() {
+            tag.push_str("\" title=\"");
+            escape_html(&mut tag, title).unwrap();
+        }
+        if let Some(width) = picture.width {
+            write!(tag, "\" width=\"{width}").unwrap();
+        }
+        if images::remote_url(&picture.target).is_some() {
+            if self.kind == Html::Offline {
+                return offline_link(picture);
+            }
+            tag.push_str("\" loading=\"lazy\" src=\"");
+            escape_html(&mut tag, &picture.target).unwrap();
+        } else if let Some(encoded) = self.embedded(&picture.target) {
+            tag.push_str("\" src=\"data:image/png;base64,");
+            tag.push_str(encoded);
+        } else {
+            self.missing.get_or_insert(picture.span.start);
+            return Event::Text(format!("{}（{}）", picture.alt, picture.target).into());
+        }
+        tag.push_str("\">");
+        Event::InlineHtml(tag.into())
+    }
+}
+
+fn offline_link(picture: &Picture) -> Event<'static> {
+    let mut tag = String::from("<a rel=\"noreferrer\" href=\"");
+    escape_html(&mut tag, &picture.target).unwrap();
+    tag.push_str("\">");
+    if !picture.alt.is_empty() {
+        escape_html(&mut tag, &picture.alt).unwrap();
+        tag.push_str(" · ");
+    }
+    tag.push_str("查看网络图片</a>");
+    Event::InlineHtml(tag.into())
+}
+
+#[cfg(test)]
+fn render(source: &str, title: &str, note: Option<&Path>) -> String {
+    let result = Html::Standard
+        .generate(source, title, note, &file::Control::default())
+        .unwrap();
+    String::from_utf8(result.bytes).unwrap()
+}
+
+fn body<'a>(
+    source: &'a str,
+    media: &mut Media<'_>,
+    control: &file::Control,
+) -> Result<Vec<Event<'a>>, String> {
     let headings = outline(source);
     let mut anchors = links::anchors(&headings);
     let marks = delimiters(source);
@@ -59,6 +172,7 @@ fn body<'a>(source: &'a str, note: Option<&Path>) -> Vec<Event<'a>> {
     let mut in_cell = false;
     let mut nested = 0;
     while let Some((mut event, span)) = input.next() {
+        control.check()?;
         match &mut event {
             Event::Start(Tag::TableCell) => in_cell = true,
             Event::End(TagEnd::TableCell) => in_cell = false,
@@ -89,7 +203,13 @@ fn body<'a>(source: &'a str, note: Option<&Path>) -> Vec<Event<'a>> {
                     }
                 }
                 if let Some(picture) = Picture::new(source, span, dest_url) {
-                    result.push(image(&picture, title, note));
+                    // 外层已经是链接时保留原本的目的地，避免生成嵌套链接。
+                    if link && media.kind == Html::Offline && images::remote_url(dest_url).is_some()
+                    {
+                        result.push(Event::Text(format!("{}（网络图片）", picture.alt).into()));
+                    } else {
+                        result.push(media.image(&picture, title));
+                    }
                 }
                 continue;
             }
@@ -106,7 +226,12 @@ fn body<'a>(source: &'a str, note: Option<&Path>) -> Vec<Event<'a>> {
                 }
                 link = true;
             }
-            Event::End(TagEnd::Link) if !link => continue,
+            Event::End(TagEnd::Link) => {
+                if !link {
+                    continue;
+                }
+                link = false;
+            }
             // 仅在单元格内将无属性的换行标签转为换行事件，其余原始 HTML 始终作为文字。
             Event::InlineHtml(tag) if in_cell && table::is_line_break(tag) => {
                 event = Event::HardBreak;
@@ -129,7 +254,7 @@ fn body<'a>(source: &'a str, note: Option<&Path>) -> Vec<Event<'a>> {
         }
         result.push(event);
     }
-    result
+    Ok(result)
 }
 
 fn push_indent(events: &mut Vec<Event<'_>>, line: &str) {
@@ -148,33 +273,6 @@ fn safe_link(address: &str) -> bool {
         && !address.starts_with("//")
         && !address.contains(['\\', ':'])
         && !address.contains(char::is_control)
-}
-
-fn image(picture: &Picture, title: &str, note: Option<&Path>) -> Event<'static> {
-    let mut tag = String::from("<img alt=\"");
-    escape_html(&mut tag, &picture.alt).unwrap();
-    if !title.is_empty() {
-        tag.push_str("\" title=\"");
-        escape_html(&mut tag, title).unwrap();
-    }
-    if let Some(width) = picture.width {
-        write!(tag, "\" width=\"{width}").unwrap();
-    }
-    if images::remote_url(&picture.target).is_some() {
-        // 导出时不等待网络，保留原始地址交给打开页面的浏览器加载。
-        tag.push_str("\" loading=\"lazy\" src=\"");
-        escape_html(&mut tag, &picture.target).unwrap();
-    } else {
-        // 仅嵌入编辑器能解码的本地图像，重新编码像素，排除原文件的附加数据。
-        let bitmap = images::resolve(note, &picture.target).and_then(|path| images::load(&path));
-        let Some(png) = bitmap.as_ref().and_then(ClipboardImage::from_bitmap) else {
-            return Event::Text(format!("{}（{}）", picture.alt, picture.target).into());
-        };
-        tag.push_str("\" src=\"data:image/png;base64,");
-        STANDARD.encode_string(png.png(), &mut tag);
-    }
-    tag.push_str("\">");
-    Event::InlineHtml(tag.into())
 }
 
 fn delimiters(source: &str) -> Vec<(usize, &'static str)> {

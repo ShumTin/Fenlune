@@ -2,6 +2,8 @@ use std::fs;
 #[cfg(windows)]
 use std::io::{Read, Write};
 use std::net::TcpListener;
+#[cfg(windows)]
+use std::net::TcpStream;
 use std::path::Path;
 #[cfg(windows)]
 use std::thread;
@@ -12,6 +14,8 @@ use cpui_test::{Harness, Role, Setup};
 use tempfile::tempdir;
 
 use crate::app::Fenlune;
+#[cfg(windows)]
+use crate::document::images::RemoteImages;
 use crate::document::images::{Settings, resolve};
 use crate::reader::Reader;
 use crate::style;
@@ -1312,15 +1316,158 @@ fn failed_remote_image_waits_for_retry_while_local_images_and_typing_still_work(
         serve_image(&server, sample(90, 30).png());
     });
     let deadline = Instant::now() + Duration::from_secs(5);
-    while h.find(Role::Label, "网络 · 加载失败，点击重试").is_none() {
+    while h.find(Role::Button, "加载失败，重试 · 网络").is_none() {
         assert!(Instant::now() < deadline);
         h.frame();
         thread::yield_now();
     }
     h.settle();
-    h.click(Role::Label, "网络 · 加载失败，点击重试");
+    h.click(Role::Button, "加载失败，重试 · 网络");
     let result = picture(&mut h, "网络");
     assert_eq!((result.w, result.h), (90., 30.));
     assert_eq!(source(&h), format!("{raw}续写"));
     service.join().unwrap();
+}
+
+#[cfg(windows)]
+fn accept_picture(server: &TcpListener, h: &mut Harness<Fenlune>) -> (TcpStream, String) {
+    let end = Instant::now() + Duration::from_secs(6);
+    loop {
+        match server.accept() {
+            Ok((mut socket, _)) => {
+                // Windows 的连接会继承监听器的非阻塞设置，握手完成时请求头可能尚未送达。
+                socket.set_nonblocking(false).unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let mut buffer = [0; 2048];
+                let mut length = 0;
+                while !buffer[..length].ends_with(b"\r\n\r\n") {
+                    let read = socket.read(&mut buffer[length..]).unwrap();
+                    assert!(read > 0, "未收到完整的图片请求头");
+                    length += read;
+                }
+                let request = String::from_utf8_lossy(&buffer[..length]);
+                let path = request.split_ascii_whitespace().nth(1).unwrap().to_owned();
+                return (socket, path);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                assert!(Instant::now() < end, "没有收到预期的图片请求");
+                h.frame();
+                thread::yield_now();
+            }
+            Err(e) => panic!("{e}"),
+        }
+    }
+}
+
+#[cfg(windows)]
+fn send_picture(mut socket: TcpStream, data: &[u8]) {
+    write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", data.len()).unwrap();
+    socket.write_all(data).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn manual_images_need_one_click_per_url_and_require_it_again_after_cache_release() {
+    let dir = tempdir().unwrap();
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    server.set_nonblocking(true).unwrap();
+    let url = format!("http://{}/photo?q=1", server.local_addr().unwrap());
+    let raw = format!(
+        "前言\n\n![远图]({url})\n\n![第二处|90]({url}#角落)\n\n![本地](近景.png)\n\n{}",
+        "风景\n\n".repeat(85)
+    );
+    fs::write(dir.path().join("images.ini"), "remote=click\n").unwrap();
+    fs::write(dir.path().join("近景.png"), sample(80, 40).png()).unwrap();
+    let mut h = open(dir.path(), &raw);
+    picture(&mut h, "本地");
+    let label = "加载网络图片 · 远图";
+    h.get(Role::Button, label);
+    for view in ["阅读视图", "分栏模式", "源码视图", "源码视图"] {
+        select_view(&mut h, view);
+        h.settle();
+    }
+    assert_eq!(h.app.tabs.current().editor.view, View::Live);
+    h.shortcut(Shortcut::command(Key::End));
+    h.settle();
+    h.shortcut(Shortcut::command(Key::Home));
+    h.settle();
+    h.shortcut(Shortcut::command('n'));
+    h.settle();
+    h.shortcut(Shortcut::command(Key::Tab));
+    h.settle();
+    assert!(server.accept().is_err());
+    h.click(Role::Button, label);
+    let (socket, request) = accept_picture(&server, &mut h);
+    assert_eq!(request, "/photo?q=1");
+    send_picture(socket, sample(160, 80).png());
+    assert_eq!(picture(&mut h, "远图").w, 160.);
+    assert_eq!(picture(&mut h, "第二处").w, 90.);
+    select_view(&mut h, "阅读视图");
+    picture(&mut h, "远图");
+    assert!(server.accept().is_err());
+    assert_eq!(source(&h), raw);
+    assert!(!h.app.tabs.current().document.dirty());
+    h.shortcut(Shortcut::command('w'));
+    h.settle();
+    h.shortcut(Shortcut::command('w'));
+    h.settle();
+    h.app
+        .tabs
+        .open(&dir.path().join("图文笔记.md"), View::Read)
+        .unwrap();
+    h.settle();
+    h.get(Role::Button, label);
+    assert!(server.accept().is_err());
+    for _ in 0..48 {
+        if h.focused().is_some_and(|item| item.name() == Some(label)) {
+            break;
+        }
+        h.key(Key::Tab);
+    }
+    assert_eq!(h.focused().unwrap().name(), Some(label));
+    h.key(Key::Enter);
+    let (socket, request) = accept_picture(&server, &mut h);
+    assert_eq!(request, "/photo?q=1");
+    send_picture(socket, sample(160, 80).png());
+    picture(&mut h, "远图");
+    assert!(server.accept().is_err());
+    assert_eq!(source(&h), raw);
+}
+
+#[cfg(windows)]
+#[test]
+fn switching_to_manual_retracts_queued_downloads_and_ignores_late_results() {
+    let dir = tempdir().unwrap();
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    server.set_nonblocking(true).unwrap();
+    let host = server.local_addr().unwrap();
+    let raw = (0..7)
+        .map(|n| format!("![图{n}](http://{host}/photo{n})\n\n"))
+        .collect::<String>();
+    let mut h = open(dir.path(), &raw);
+    let (one, first) = accept_picture(&server, &mut h);
+    let (two, second) = accept_picture(&server, &mut h);
+    assert_ne!(first, second);
+    h.get(Role::Label, "图6 · 正在载入");
+    assert!(server.accept().is_err());
+    h.app.tabs.images.remote = RemoteImages::Click;
+    h.settle();
+    for n in 0..7 {
+        h.get(Role::Button, &format!("加载网络图片 · 图{n}"));
+    }
+    let data = sample(240, 120);
+    send_picture(one, data.png());
+    send_picture(two, data.png());
+    h.click(Role::Button, "加载网络图片 · 图6");
+    let (socket, request) = accept_picture(&server, &mut h);
+    assert_eq!(request, "/photo6");
+    send_picture(socket, data.png());
+    picture(&mut h, "图6");
+    assert!(server.accept().is_err());
+    for n in 0..6 {
+        h.get(Role::Button, &format!("加载网络图片 · 图{n}"));
+    }
+    assert_eq!(source(&h), raw);
 }

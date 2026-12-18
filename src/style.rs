@@ -75,6 +75,62 @@ pub(crate) fn locale() -> Locale {
     locale
 }
 
+pub(crate) const STANDARD_WIDTH: f32 = 700.;
+
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BodyWidth {
+    Narrow,
+    #[default]
+    Standard,
+    Wide,
+    Window,
+}
+
+impl BodyWidth {
+    pub fn limit(self, ui: &Ui<'_>) -> f32 {
+        match self {
+            Self::Narrow => 580.,
+            Self::Standard => STANDARD_WIDTH,
+            Self::Wide => 880.,
+            Self::Window => ui.window_size().0.max(1.),
+        }
+    }
+}
+
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LineSpacing {
+    Compact,
+    #[default]
+    Standard,
+    Loose,
+}
+
+impl LineSpacing {
+    pub fn reading(self, size: f32) -> f32 {
+        let ratio = match self {
+            Self::Compact => 1.6,
+            Self::Standard => 1.9,
+            Self::Loose => 2.2,
+        };
+        (size * ratio).round()
+    }
+
+    // 原生多行输入框自行处理软换行。只改变逻辑行间距，保留字形与选区的完整高度。
+    pub fn live_gap(self, size: f32, line: f32, advance: f32) -> f32 {
+        match self {
+            Self::Compact => (size * 1.3).round().max(line) - advance,
+            Self::Standard => 0.,
+            Self::Loose => (size * 1.8).round().max(advance) - advance,
+        }
+    }
+}
+
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PageLayout {
+    pub width: BodyWidth,
+    pub spacing: LineSpacing,
+}
+
 pub(crate) fn code_size(size: f32) -> f32 {
     size * CODE_SCALE
 }

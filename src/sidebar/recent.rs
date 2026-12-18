@@ -75,6 +75,6 @@ impl Recent {
                 text.push('\n');
             }
         }
-        let _ = file::write(file.clone(), text.into_bytes(), None);
+        let _ = file::store(file, text.as_bytes());
     }
 }

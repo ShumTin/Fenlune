@@ -1,16 +1,17 @@
 use std::ops::Range;
 
 use cpui::{Key, Shortcut, Ui};
+use pulldown_cmark::Alignment;
 
 use crate::app::shortcuts::Binding;
 use crate::reader::table::{Cell, TableRow};
 use crate::reader::{Block, Reader};
-use crate::style::Icon;
+use crate::style::{Icon, menu_row};
 
 use super::Editor;
 use super::format::Edit;
 use super::live::at_vertical_edge;
-use super::menu::{Request, splice};
+use super::menu::{Request, splice, submenu};
 use super::pairs::escaped;
 
 mod scroll;
@@ -164,7 +165,71 @@ impl<'a> Position<'a> {
         }
     }
 
-    pub fn menu(&self, ui: &mut Ui<'_>, source: &str) -> Option<Edit> {
+    fn alignment_menu(&self, ui: &mut Ui<'_>) -> Option<Alignment> {
+        let current = self.line(0).columns[self.col];
+        let mut choice = None;
+        for (label, value) in [
+            ("左对齐", Alignment::Left),
+            ("居中", Alignment::Center),
+            ("右对齐", Alignment::Right),
+            ("恢复默认", Alignment::None),
+        ] {
+            let selected = current == value;
+            if menu_row(ui, selected.then_some(Icon::CHECK), |ui| {
+                let item = ui.menu_item(label);
+                if selected {
+                    item.aria_description("当前列对齐方式").clicked()
+                } else {
+                    item.clicked()
+                }
+            }) {
+                choice = Some(value);
+            }
+        }
+        choice
+    }
+
+    fn align_column(
+        &self,
+        source: &str,
+        value: Alignment,
+        selection: &Range<usize>,
+    ) -> Option<Edit> {
+        let header = self.line(0);
+        if header.columns[self.col] == value {
+            return None;
+        }
+        let span = header.separator.get(self.col)?;
+        let raw = source.get(span.clone())?;
+        let start = span.end - raw.trim_start().len();
+        let target = start..start + raw.trim().len();
+        let dashes = raw.trim().trim_matches(':');
+        if dashes.is_empty() || !dashes.bytes().all(|b| b == b'-') {
+            return None;
+        }
+        let text = match value {
+            Alignment::Left => format!(":{dashes}"),
+            Alignment::Center => format!(":{dashes}:"),
+            Alignment::Right => format!("{dashes}:"),
+            Alignment::None => dashes.to_owned(),
+        };
+        // 只改目标列的对齐标记。分隔行下方的光标和跨行反向选区跟着字节差移动。
+        let shift = |at: usize| {
+            if at >= target.end {
+                at - target.len() + text.len()
+            } else {
+                at.min(start + text.len())
+            }
+        };
+        let selection = shift(selection.start)..shift(selection.end);
+        Some(Edit {
+            target,
+            text,
+            selection,
+        })
+    }
+
+    pub fn menu(&self, ui: &mut Ui<'_>, source: &str, selection: &Range<usize>) -> Option<Edit> {
         let head = self.row == 0;
         let only = self.columns() == 1;
         let above = Icon::ARROW_UP
@@ -186,6 +251,9 @@ impl<'a> Position<'a> {
             .menu(ui, "删除列")
             .disabled(only)
             .response();
+        let alignment = submenu(ui, "列对齐", Icon::TEXT_ALIGN_CENTER, |ui| {
+            self.alignment_menu(ui)
+        });
         // 只在弹出时露出整组行列操作，之后可自由滚动到剪贴板和格式。
         if ui.input().secondary {
             ui.scroll_into_view(&drop);
@@ -200,6 +268,8 @@ impl<'a> Position<'a> {
             Some(self.remove_row())
         } else if drop.clicked() && !only {
             self.change_column(source, Column::Remove(self.col))
+        } else if let Some(value) = alignment {
+            self.align_column(source, value, selection)
         } else {
             None
         }

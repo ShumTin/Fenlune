@@ -5,14 +5,14 @@ use cpui::{Bitmap, ClipboardImage, CursorIcon, Key, Rect, Response, Ui};
 
 use crate::document::images;
 use crate::reader::Picture;
-use crate::style::{Icon, Palette, tooltip};
+use crate::style::{Icon, Palette, STANDARD_WIDTH, tooltip};
 
 pub(crate) use self::cache::Cache as ImageCache;
 use self::cache::{Preview, Source};
 pub(crate) use self::viewer::ImagePreview;
 use super::link::image_reference;
 use super::menu::{Request, splice};
-use super::{Editor, MAX_TEXT_WIDTH, View};
+use super::{Editor, View};
 
 mod cache;
 mod controls;
@@ -48,7 +48,7 @@ impl<'a> Gallery<'a> {
             cache,
             note,
             view,
-            viewport: MAX_TEXT_WIDTH,
+            viewport: STANDARD_WIDTH,
             selection: 0..0,
             request: None,
             captured: false,
@@ -80,15 +80,12 @@ impl<'a> Gallery<'a> {
                         .children(|ui| self.bitmap(ui, picture, bitmap, label, available));
                     (area, Some((width, available)))
                 }
+                Preview::Deferred => (network_button(ui, label, "加载网络图片"), None),
                 Preview::Loading => (placeholder(ui, label, "正在载入"), None),
-                Preview::Missing => {
-                    let reason = if remote.is_some() {
-                        "加载失败，点击重试"
-                    } else {
-                        "图片不可用"
-                    };
-                    (placeholder(ui, label, reason), None)
+                Preview::Missing if remote.is_some() => {
+                    (network_button(ui, label, "加载失败，重试"), None)
                 }
+                Preview::Missing => (placeholder(ui, label, "图片不可用"), None),
             };
             let selected = selected_or_editing(picture, &self.selection);
             if area.hovered() || area.pressed() || area.secondary_clicked() {
@@ -112,8 +109,8 @@ impl<'a> Gallery<'a> {
                         Some(Request::Image(ImageAction::Preview(preview)))
                     }
                     Preview::Ready(_) => Some(Request::Select(picture.span.clone())),
-                    Preview::Missing if let Some(url) = remote => {
-                        self.cache.retry(url);
+                    Preview::Deferred | Preview::Missing if let Some(url) = remote => {
+                        self.cache.request(url);
                         ui.request_repaint();
                         None
                     }
@@ -339,6 +336,30 @@ fn selected_or_editing(picture: &Picture, selection: &Range<usize>) -> bool {
 fn edit_markup(picture: &Picture) -> Request {
     let at = picture.span.start + 2;
     Request::Select(at..at)
+}
+
+fn network_button(ui: &mut Ui<'_>, label: &str, action: &str) -> Response {
+    let colors = Palette::get(ui);
+    let height = ui.theme().control_height;
+    ui.stack()
+        .w_fill()
+        .h(height)
+        .rounded(6)
+        .bg_muted()
+        .children(|ui| {
+            let button = ui
+                .button("")
+                .w_fill()
+                .ghost()
+                .aria_label(format_args!("{action} · {label}"))
+                .response();
+            ui.row().fill().items_center().px(10).gap(8).children(|ui| {
+                Icon::IMAGE.show(ui, colors.muted);
+                ui.text(label).text_color(colors.muted).w_fill().truncate();
+                ui.text(action).text_color(colors.brand);
+            });
+            button
+        })
 }
 
 fn placeholder(ui: &mut Ui<'_>, label: &str, status: &str) -> Response {

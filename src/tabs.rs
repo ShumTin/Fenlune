@@ -3,9 +3,9 @@ use std::io;
 use std::path::{Path, PathBuf, absolute};
 
 use crate::chrome::TabInfo;
-use crate::document::Document;
 use crate::document::images::Settings;
-use crate::editor::{Editor, EditorSettings, View};
+use crate::document::{Document, SavePath};
+use crate::editor::{Editor, EditorSettings, TextUpdate, View};
 use crate::file::trash::{SelectedFile, TrashSettings};
 use crate::file::{self, FileError};
 
@@ -119,7 +119,32 @@ impl Tab {
         self.index_text();
     }
 
-    // 只在正文变化时重建行索引，移动光标时仅需统计当前行。
+    pub fn apply_edit(&mut self, change: TextUpdate) {
+        let TextUpdate::Line {
+            inserted,
+            removed_bytes,
+            removed_chars,
+        } = change
+        else {
+            self.edited();
+            return;
+        };
+        self.revision += 1;
+        // 行内修改没有增删换行符，行首处插入时本行的起点也不动。
+        if inserted.len() != removed_bytes {
+            let first = self.lines.partition_point(|&start| start <= inserted.start);
+            for offset in &mut self.lines[first..] {
+                *offset = *offset - removed_bytes + inserted.len();
+            }
+        }
+        self.characters -= removed_chars;
+        self.characters += self.document.source[inserted]
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .count();
+    }
+
+    // 初次读取、跨行编辑或更换整篇内容时重建索引。
     fn index_text(&mut self) {
         self.characters = 0;
         self.lines.clear();
@@ -406,33 +431,43 @@ impl Tabs {
         Ok(Some(self.current()))
     }
 
-    // 只在首次保存或另存到新路径时更新最近打开的顺序。
-    pub fn save(&mut self, id: u64, path: &Path) -> Result<Option<PathBuf>, FileError> {
+    pub fn prepare_save(&self, id: u64, path: &Path) -> Result<SavePath, FileError> {
         let path = absolute(path)?;
         if self.owner(&path).is_some_and(|other| other != id) {
             return Err(FileError::AlreadyOpen);
         }
+        self.pages[self.index(id)].document.prepare_save(&path)
+    }
+
+    #[cfg(test)]
+    pub fn save(&mut self, id: u64, path: &Path) -> Result<Option<PathBuf>, FileError> {
+        self.save_to(id, &self.prepare_save(id, path)?)
+    }
+
+    // 只在首次保存或另存到新路径时更新最近打开的顺序。
+    pub fn save_to(&mut self, id: u64, save: &SavePath) -> Result<Option<PathBuf>, FileError> {
+        let path = &save.path;
         let index = self.index(id);
         let tab = &mut self.pages[index];
-        let changed = tab.document.path.as_ref() != Some(&path);
+        let changed = tab.document.path.as_ref() != Some(path);
         let updated = if changed {
             self.images
-                .for_new_path(&tab.document.source, tab.document.image_base(), &path)?
+                .for_new_path(&tab.document.source, tab.document.image_base(), path)?
         } else {
             None
         };
         if let Some(source) = updated {
             let old = std::mem::replace(&mut tab.document.source, source);
-            if let Err(err) = tab.document.save(&path) {
+            if let Err(err) = tab.document.save_to(save) {
                 tab.document.source = old;
                 return Err(err);
             }
             tab.editor.relinked(old, &tab.document.source);
             tab.edited();
         } else {
-            tab.document.save(&path)?;
+            tab.document.save_to(save)?;
         }
         tab.editor.saved();
-        Ok(changed.then_some(path))
+        Ok(changed.then(|| path.clone()))
     }
 }

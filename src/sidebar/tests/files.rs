@@ -12,6 +12,7 @@ use crate::style;
 use crate::tests::{folder_link, select_view};
 use crate::workflow::Flow;
 
+mod keyboard;
 mod trash;
 
 fn menu(h: &mut Harness<Fenlune>, label: &str, action: &str) {

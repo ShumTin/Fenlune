@@ -3,12 +3,18 @@ use std::ops::Range;
 use super::{Block, Body, ListMarker, Reader, Run, Style};
 
 impl Reader {
-    pub(crate) fn try_insert(&mut self, source: &str, inserted: Range<usize>) -> bool {
+    // 传入本次修改后的范围，以及同一行中被替换的原文字节数。
+    pub(crate) fn try_edit(
+        &mut self,
+        source: &str,
+        inserted: Range<usize>,
+        removed: usize,
+    ) -> bool {
         let Some(text) = source.get(inserted.clone()) else {
             return false;
         };
         // 中文标点和表情本身不会引入 Markdown 定界符，空白和 ASCII 符号仍走完整解析。
-        if text.is_empty()
+        if text.is_empty() && removed == 0
             || !text.chars().all(|ch| {
                 ch.is_ascii_alphanumeric()
                     || !ch.is_ascii() && !ch.is_whitespace() && !ch.is_control()
@@ -17,26 +23,34 @@ impl Reader {
             return false;
         }
         // 引用链接的展开上限取决于全文长度，含有引用定义时保留完整解析。
-        if source.contains("]:") {
+        // 允许插入的字符不包含方括号和冒号，只有删除可能把两侧拼成新的定义。
+        if self.has_reference_marker
+            || text.is_empty()
+                && source[..inserted.start].ends_with(']')
+                && source[inserted.end..].starts_with(':')
+        {
             return false;
         }
         let index = self.block_at(inserted.start);
         let block = &mut self.blocks[index];
-        if block.accepts_insert(source, &inserted) {
+        if block.accepts_edit(source, &inserted, removed) {
             let Body::Prose(_, runs) = &mut block.body else {
                 return false;
             };
             let run = &mut runs[0];
-            run.text.insert_str(inserted.start - run.span.start, text);
-            run.span.end += text.len();
-            block.range.end += text.len();
-        } else if let Some(updated) = block.reparse_paragraph(source, &inserted) {
+            let at = inserted.start - run.span.start;
+            run.text.replace_range(at..at + removed, text);
+            run.span.end = run.span.end - removed + text.len();
+            block.range.end = run.span.end;
+        } else if let Some(updated) = block.reparse_paragraph(source, &inserted, removed) {
             *block = updated;
         } else {
             return false;
         }
-        for next in &mut self.blocks[index + 1..] {
-            next.shift(text.len());
+        if removed != text.len() {
+            for next in &mut self.blocks[index + 1..] {
+                next.shift(removed, text.len());
+            }
         }
         true
     }
@@ -44,17 +58,23 @@ impl Reader {
 
 impl Block {
     // 紧邻强调标记时，标点和汉字可能改变配对。仅对空行隔开的完整单行正文重新解析。
-    fn reparse_paragraph(&self, source: &str, inserted: &Range<usize>) -> Option<Self> {
-        if self.inline.is_empty()
+    fn reparse_paragraph(
+        &self,
+        source: &str,
+        inserted: &Range<usize>,
+        removed: usize,
+    ) -> Option<Self> {
+        if self.inline.is_empty() && removed == 0
             || !matches!(self.body, Body::Prose(None, _))
             || self.depth != 0
             || self.quotes != 0
-            || !(self.range.start..=self.range.end).contains(&inserted.start)
+            || inserted.start < self.range.start
+            || inserted.start.checked_add(removed)? > self.range.end
         {
             return None;
         }
         let start = self.range.start;
-        let end = self.range.end.checked_add(inserted.len())?;
+        let end = self.range.end - removed + inserted.len();
         let line = source.get(start..end)?;
         let after = &source[end..];
         if line.contains(['\n', '\r'])
@@ -73,7 +93,7 @@ impl Block {
         {
             return None;
         }
-        block.shift(start);
+        block.shift(0, start);
         Some(block)
     }
 
@@ -202,7 +222,7 @@ impl Block {
     }
 
     // 只复用顶层单行正文和简单的井号标题。未闭合的语法也可能因插字被重新解释。
-    fn accepts_insert(&self, source: &str, inserted: &Range<usize>) -> bool {
+    fn accepts_edit(&self, source: &str, inserted: &Range<usize>, removed: usize) -> bool {
         let Some(run) = self.plain_run() else {
             return false;
         };
@@ -222,28 +242,41 @@ impl Block {
         } else if !prefix.is_empty() {
             return false;
         }
-        let Some((left, right)) = run.text.split_at_checked(inserted.start - run.span.start) else {
+        let Some((left, rest)) = run.text.split_at_checked(inserted.start - run.span.start) else {
             return false;
         };
+        let Some(right) = rest.get(removed..) else {
+            return false;
+        };
+        let end = run.span.end - removed + inserted.len();
+        // 行首缩进、末尾空格及删空标题都可能改变块的语义。
+        if removed > 0
+            && !source.get(run.span.start..end).is_some_and(|line| {
+                !line.is_empty() && !line.starts_with(' ') && !line.ends_with(' ')
+            })
+        {
+            return false;
+        }
         source.get(run.span.start..inserted.start) == Some(left)
-            && source.get(inserted.end..run.span.end + inserted.len()) == Some(right)
+            && source.get(inserted.end..end) == Some(right)
             && !run
                 .text
                 .bytes()
                 .any(|b| b.is_ascii_control() || b.is_ascii_punctuation())
     }
 
-    fn shift(&mut self, size: usize) {
+    pub(crate) fn shift(&mut self, removed: usize, added: usize) {
+        let offset = |at: usize| at - removed + added;
         let move_range = |range: &mut Range<usize>| {
-            range.start += size;
-            range.end += size;
+            range.start = offset(range.start);
+            range.end = offset(range.end);
         };
         move_range(&mut self.range);
         if let Some(bullet) = &mut self.bullet {
-            bullet.marker += size;
-            bullet.content += size;
+            bullet.marker = offset(bullet.marker);
+            bullet.content = offset(bullet.content);
             if let ListMarker::Task(task) = &mut bullet.kind {
-                task.at += size;
+                task.at = offset(task.at);
             }
         }
         for mark in &mut self.inline {

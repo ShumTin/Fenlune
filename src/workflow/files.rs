@@ -6,7 +6,7 @@ use cpui::Ui;
 
 use crate::app::Fenlune;
 use crate::file::trash::{DeleteMethod, SelectedFile, TrashSettings};
-use crate::sidebar::FileAction;
+use crate::sidebar::{FILE_MENU, FileAction, SideAction};
 use crate::style::{Icon, Palette, tooltip};
 use crate::tabs::Tabs;
 
@@ -14,13 +14,17 @@ use super::{Choice, Flow};
 
 pub(crate) use self::bin::{Restore, TrashDialog};
 
+pub(crate) use self::conflict::Conflict;
+
 mod bin;
+mod conflict;
 
 const RENAME: &str = "rename-file";
 const DELETE: &str = "delete-file";
 const PENDING: &str = "file-task";
 
 pub(crate) struct Rename {
+    after: ReturnTo,
     file: SelectedFile,
     name: String,
     error: Option<String>,
@@ -35,8 +39,9 @@ struct DeletionResult {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum ReturnTo {
+pub(crate) enum ReturnTo {
     Editor,
+    Sidebar,
     Trash,
 }
 
@@ -48,6 +53,7 @@ pub(crate) struct Deletion {
 }
 
 enum FileResult {
+    Inspected(Conflict),
     Listed(TrashDialog),
     Deleted(DeletionResult),
     Restored {
@@ -63,7 +69,13 @@ pub(crate) struct Pending {
 }
 
 impl Fenlune {
-    pub(crate) fn file_action(&mut self, ui: &mut Ui<'_>, path: PathBuf, command: FileAction) {
+    pub(crate) fn file_action(
+        &mut self,
+        ui: &mut Ui<'_>,
+        path: PathBuf,
+        command: FileAction,
+        after: ReturnTo,
+    ) {
         match command {
             FileAction::CopyPath => ui.copy_text(path.to_string_lossy()),
             FileAction::Reveal => self.show_in_explorer(ui, path),
@@ -78,6 +90,7 @@ impl Fenlune {
                             .to_string_lossy()
                             .into_owned();
                         Flow::Rename(Rename {
+                            after,
                             file,
                             name,
                             error: None,
@@ -87,9 +100,7 @@ impl Fenlune {
                 };
             }
             FileAction::Delete => match SelectedFile::read(path) {
-                Ok(file) => {
-                    self.request_deletion(ui, file, self.tabs.trash.clone(), ReturnTo::Editor)
-                }
+                Ok(file) => self.request_deletion(ui, file, self.tabs.trash.clone(), after),
                 Err(err) => self.flow = Flow::Notice(format!("无法删除文件。\n{err}")),
             },
         }
@@ -119,10 +130,37 @@ impl Fenlune {
         }
     }
 
+    fn sidebar_menu(&mut self, ui: &mut Ui<'_>) {
+        let Flow::SidebarMenu(entry) = &self.flow else {
+            return;
+        };
+        let choice = self.sidebar.menu_prompt(ui, entry);
+        if ui.is_dialog_open(FILE_MENU) {
+            return;
+        }
+        self.flow = Flow::Idle;
+        match choice {
+            Some(SideAction::File(path, command)) => {
+                self.file_action(ui, path, command, ReturnTo::Sidebar)
+            }
+            Some(action) => self.sidebar_action(ui, action),
+            None => {}
+        }
+        ui.request_repaint();
+    }
+
     pub(super) fn file_prompt(&mut self, ui: &mut Ui<'_>) -> bool {
-        let (key, choice) = match &mut self.flow {
-            Flow::Rename(rename) => (RENAME, rename.prompt(ui)),
-            Flow::Delete(deletion) => (DELETE, deletion.prompt(ui)),
+        let (key, choice, after) = match &mut self.flow {
+            Flow::SidebarMenu(_) => {
+                self.sidebar_menu(ui);
+                return true;
+            }
+            Flow::Rename(rename) => (RENAME, rename.prompt(ui), rename.after),
+            Flow::Delete(deletion) => (DELETE, deletion.prompt(ui), deletion.after),
+            Flow::Conflict(_) => {
+                self.conflict_prompt(ui);
+                return true;
+            }
             Flow::Trash(_) => {
                 self.trash_prompt(ui);
                 return true;
@@ -135,10 +173,6 @@ impl Fenlune {
         };
         if ui.dialog_dismissed(key) || matches!(choice, Some(Choice::Cancel)) {
             ui.close_dialog(key);
-            let after = match &self.flow {
-                Flow::Delete(deletion) => deletion.after,
-                _ => ReturnTo::Editor,
-            };
             self.finish_file_task(ui, after);
         } else if matches!(choice, Some(Choice::Accept)) {
             match std::mem::take(&mut self.flow) {
@@ -194,7 +228,7 @@ impl Fenlune {
         let waker = ui.waker();
         // 系统外壳、目录扫描和跨盘移动可能较慢，收到结果后才更新标签和文件列表。
         self.flow = match thread::Builder::new()
-            .name("fenlune-trash".into())
+            .name("fenlune-file".into())
             .spawn(move || {
                 if send.send(work()).is_ok() {
                     waker.wake();
@@ -227,6 +261,10 @@ impl Fenlune {
         ui.request_repaint();
         let after = task.after;
         match outcome {
+            Ok(FileResult::Inspected(conflict)) => {
+                self.flow = Flow::Conflict(conflict);
+                return;
+            }
             Ok(FileResult::Listed(dialog)) => {
                 self.flow = Flow::Trash(dialog);
                 return;
@@ -266,6 +304,8 @@ impl Fenlune {
                 self.flow = Flow::Idle;
                 self.tabs.current_mut().editor.activate();
             }
+            // 键盘菜单沿用弹窗原有的焦点恢复，保留文件行与窄窗浮动侧栏。
+            ReturnTo::Sidebar => self.flow = Flow::Idle,
             ReturnTo::Trash => self.open_trash(ui),
         }
         ui.request_repaint();
@@ -442,7 +482,7 @@ impl Deletion {
     }
 }
 
-fn close_button(ui: &mut Ui<'_>, label: &'static str) -> bool {
+pub(super) fn close_button(ui: &mut Ui<'_>, label: &'static str) -> bool {
     Icon::X
         .small_button(ui, label)
         .absolute()

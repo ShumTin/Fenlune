@@ -43,6 +43,8 @@ cpui::actions! {
         PreviousTab = "previous_tab",
         NextTab = "next_tab",
         View = "switch_view",
+        Back = "go_back",
+        Forward = "go_forward",
         Undo = "undo",
         Redo = "redo",
         Cut = "cut",
@@ -99,6 +101,8 @@ impl Binding {
             Self::PreviousTab => (File, "上一个标签页", tab.ctrl().shift()),
             Self::NextTab => (File, "下一个标签页", tab.ctrl()),
             Self::View => (File, "切换视图", ctrl('e')),
+            Self::Back => (File, "后退", Shortcut::new(Key::Left).alt()),
+            Self::Forward => (File, "前进", Shortcut::new(Key::Right).alt()),
             Self::Undo => (Text, "撤销", ctrl('z')),
             Self::Redo => (Text, "重做", ctrl('y')),
             Self::Cut => (Text, "剪切", ctrl('x')),
@@ -229,6 +233,15 @@ impl Binding {
     fn shares_default(self, other: Self, key: Shortcut) -> bool {
         self.default_key() == key && other.default_key() == key
     }
+}
+
+// 只有焦点在文件行、用户没有把这组按键指定给其他命令时，才打开侧栏菜单。
+pub(crate) fn sidebar_menu_pressed(ui: &Ui<'_>) -> bool {
+    let menu = Shortcut::new(Key::F10).shift();
+    ui.shortcut_pressed(menu)
+        && !Binding::all()
+            .iter()
+            .any(|action| action.key(ui) == Some(menu))
 }
 
 fn keymap(entries: &[(Binding, Option<Shortcut>)]) -> Keymap {

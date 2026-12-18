@@ -5,6 +5,8 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::Path;
 #[cfg(windows)]
+use std::sync::atomic::AtomicBool;
+#[cfg(windows)]
 use std::thread;
 #[cfg(windows)]
 use std::time::{Duration, Instant};
@@ -81,8 +83,8 @@ fn remote_download_keeps_the_query_handles_redirects_and_does_not_send_cookies()
             }
         }
     });
-    let image =
-        super::download(&url).unwrap_or_else(|| panic!("{}", std::io::Error::last_os_error()));
+    let image = super::download(&url, &AtomicBool::new(false))
+        .unwrap_or_else(|| panic!("{}", std::io::Error::last_os_error()));
     assert_eq!(image.size(), (2, 1));
     task.join().unwrap();
 }
@@ -273,4 +275,25 @@ fn fit_keeps_the_native_size_and_clamps_only_the_display_width() {
     assert_eq!(fitted((1280, 720), None, 640.), (640., 360.));
     assert_eq!(fitted((200, 400), Some(320), 500.), (320., 640.));
     assert_eq!(fitted((200, 400), Some(320), 120.), (120., 240.));
+}
+
+#[test]
+fn preview_rejects_oversized_dimensions_and_damaged_files() {
+    let root = tempdir().unwrap();
+    let path = root.path().join("示例.png");
+    let mut png = shot().png().to_vec();
+    // 只修改头部尺寸，不在测试进程中分配大图的像素。
+    png[16..20].copy_from_slice(&8193u32.to_be_bytes());
+    png[20..24].copy_from_slice(&8193u32.to_be_bytes());
+    let error = Bitmap::from_png(&png).err().unwrap();
+    assert!(error.to_string().contains("too large"));
+    fs::write(&path, &png).unwrap();
+    assert!(load(&path).is_none());
+    for damaged in [&png[..12], b"\xff\xd8\xff", b"RIFF\0\0\0\0WEBP", b""] {
+        fs::write(&path, damaged).unwrap();
+        assert_eq!(
+            super::try_load(&path).err().unwrap().kind(),
+            std::io::ErrorKind::InvalidData
+        );
+    }
 }

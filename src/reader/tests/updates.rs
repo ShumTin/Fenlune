@@ -1,10 +1,37 @@
-use crate::reader::{Reader, outline};
+use crate::reader::{Body, Reader, code, outline};
+
+impl Reader {
+    pub(crate) fn assert_same_as_full(&self, source: &str) {
+        let full = Self::parse(source);
+        assert_eq!(self.blocks.len(), full.blocks.len());
+        for (i, (actual, expected)) in self.blocks.iter().zip(&full.blocks).enumerate() {
+            // 渲染过的代码块才有高亮缓存。对照稿独立计算同一块的高亮后，再逐项比较。
+            if let Body::Code { syntax, .. } = &actual.body
+                && syntax.get().is_some()
+                && let Body::Code {
+                    language,
+                    text,
+                    syntax,
+                    ..
+                } = &expected.body
+            {
+                syntax.get_or_init(|| {
+                    code::highlight(
+                        code::language_name(language),
+                        text.strip_suffix('\n').unwrap_or(text),
+                    )
+                });
+            }
+            assert_eq!(actual, expected, "第 {i} 个排版块不一致");
+        }
+    }
+}
 
 fn compare_insert(source: &str, at: usize, text: &str) -> bool {
     let mut reader = Reader::parse(source);
     let mut next = source.to_owned();
     next.insert_str(at, text);
-    let changed = reader.try_insert(&next, at..at + text.len());
+    let changed = reader.try_edit(&next, at..at + text.len(), 0);
     let expected = if changed { &next } else { source };
     assert_eq!(reader, Reader::parse(expected), "{source:?} {at} {text:?}");
     if let Some(headings) = reader.headings() {
@@ -88,7 +115,7 @@ fn mixed_edits_keep_ranges_consistent_and_fallback_without_mutation() {
         let mut next = source.clone();
         next.insert_str(at, text);
         let expected = Reader::parse(&next);
-        if reader.try_insert(&next, at..at + text.len()) {
+        if reader.try_edit(&next, at..at + text.len(), 0) {
             accepted += 1;
             assert_eq!(reader, expected, "{source:?} {at} {text:?}");
         } else {
@@ -113,4 +140,132 @@ fn reference_definitions_and_shared_lines_keep_complete_parsing() {
     ] {
         assert!(!compare_insert(&format!("{left}{right}"), left.len(), "。"));
     }
+}
+
+#[test]
+fn deleting_and_replacing_text_keeps_following_source_ranges_and_links() {
+    let suffix = "\n\n# 标题\n\n- [x] [说明](note.md) ![图](a.png)\n\n| 甲 | 乙 |\n|---|---|\n| `行` | 数 |\n\n~~~rust\nfn main() {}\n~~~";
+    let mut updates = 0;
+    for line in [
+        "甲 **月光** _星辰_ ~~夜空~~",
+        "甲**粗**，**乙**末段",
+        "未闭合 `代码、\\*和 *星",
+        "外部[链接](x.md)与![月](pic.png)",
+        "甲 `inline` | 管道",
+        " ***甲🌙乙***",
+        "a<pre>中",
+        "甲 # 标题",
+        "甲---",
+        "甲> 引用",
+        "甲~~~",
+        "最后一行",
+    ] {
+        let original = format!("开篇\n\n{line}{suffix}");
+        for (offset, ch) in line.char_indices() {
+            if ch.is_ascii_punctuation() {
+                continue;
+            }
+            let start = "开篇\n\n".len() + offset;
+            for replacement in ["", "。", "更长的文本", "🌙", "e\u{301}"] {
+                let mut reader = Reader::parse(&original);
+                let mut changed = original.clone();
+                changed.replace_range(start..start + ch.len_utf8(), replacement);
+                let range = start..start + replacement.len();
+                let updated = reader.try_edit(&changed, range, ch.len_utf8());
+                let expected = if updated { &changed } else { &original };
+                assert_eq!(
+                    reader,
+                    Reader::parse(expected),
+                    "{line:?} {offset} {replacement:?}"
+                );
+                if updated {
+                    updates += 1;
+                    assert_eq!(reader.headings(), Some(outline(expected)));
+                }
+            }
+        }
+    }
+    assert!(updates > 100);
+}
+
+#[test]
+fn seeded_inline_replacements_match_full_blocks_after_each_edit() {
+    let mut seed = 0x0a71_f519_u32;
+    let mut pick = |len: usize| {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        ((u64::from(seed) * len as u64) >> 32) as usize
+    };
+    let fragments = [
+        "", "中文", "！", "🌙", "e\u{301}", "1", "→", " ", "*", "~~", "[", "]", "|", "\\", "`",
+    ];
+    let mut accepted = 0;
+    for paragraph in [
+        "开头，**星号**、`代码` 与转义 \\*。末尾",
+        "还未 [闭合](文稿.md 与 **粗体**",
+        "段落 ==高亮== 和 图片 ![说明](pic.png)",
+        "文字 | 列 | 乙 | 与 ~~删除线~~",
+        "# 标题与中文标点",
+    ] {
+        let mut source = format!("文章开始\n\n{paragraph}\n\n# 结尾\n\n~~~\n未闭合的代码");
+        let mut reader = Reader::parse(&source);
+        for _ in 0..120 {
+            let start = "文章开始\n\n".len();
+            let end = source.find("\n\n# 结尾").unwrap();
+            let at = source.floor_char_boundary(start + pick(end - start + 1));
+            let mut removed = 0;
+            for ch in source[at..end].chars().take(pick(4)) {
+                if ch.is_ascii_punctuation() || ch.is_ascii_control() {
+                    break;
+                }
+                removed += ch.len_utf8();
+            }
+            let text = fragments[pick(fragments.len())];
+            let mut edited = source.clone();
+            edited.replace_range(at..at + removed, text);
+            let expected = Reader::parse(&edited);
+            if reader.try_edit(&edited, at..at + text.len(), removed) {
+                accepted += 1;
+                assert_eq!(reader, expected, "{source:?} {at} {removed} {text:?}");
+            } else {
+                assert_eq!(reader, Reader::parse(&source));
+                reader = expected;
+            }
+            source = edited;
+        }
+    }
+    assert!(accepted > 30 && accepted < 600);
+}
+
+#[test]
+fn reversing_a_heading_edit_reuses_only_unambiguous_text() {
+    for (before, after, reusable) in [
+        ("## 新春", "## 春", true),
+        ("## 中文，段落", "## 中文🌙段落", true),
+        ("## 标 题", "##  题", false),
+        ("## 标 题", "## 标 ", false),
+        ("## 标题", "## ", false),
+        ("## 标题", "## **标题**", false),
+    ] {
+        let old = format!("{before}\n\n[链接](note.md)\n\n## 以后");
+        let new = format!("{after}\n\n[链接](note.md)\n\n## 以后");
+        let mut reader = Reader::parse(&old);
+        let start = "## ".len();
+        let changed = reader.try_edit(&new, start..after.len(), before.len() - start);
+        assert_eq!(changed, reusable, "{before} 到 {after}");
+        assert_eq!(reader, Reader::parse(if changed { &new } else { &old }));
+    }
+}
+
+#[test]
+fn deleting_between_a_bracket_and_colon_can_define_links_elsewhere() {
+    let old = "[引文]\n\n[引文]甲: other.md\n\n末段";
+    let mut reader = Reader::parse(old);
+    let mut changed = old.to_owned();
+    let at = changed.find('甲').unwrap();
+    changed.remove(at);
+    assert!(!reader.try_edit(&changed, at..at, '甲'.len_utf8()));
+    assert_eq!(reader, Reader::parse(old));
+    let parsed = Reader::parse(&changed);
+    assert_ne!(parsed.blocks[0], reader.blocks[0]);
+    assert!(!compare_insert(&changed, changed.len(), "，"));
 }

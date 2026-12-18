@@ -7,19 +7,23 @@ use cpui::{FileDialog, FileDialogOutcome, Ui};
 use crate::app::Fenlune;
 use crate::app::shortcuts::Binding;
 use crate::chrome::TabInfo;
+use crate::document::SavePath;
 use crate::document::images::{TYPES as IMAGE_TYPES, address_from, is_image as is_image_file};
 use crate::editor::{ImageAction, ImagePreview, Link, LinkDecision, image_reference};
 use crate::file::FileError;
-use crate::reader::{Picture, html, pdf};
+use crate::reader::Picture;
+use crate::sidebar::Entry;
 use crate::style::Icon;
-use crate::tabs::Tab;
 
+pub(crate) use self::delivery::{Delivery, Format as ExportFormat};
 #[cfg(windows)]
 pub(crate) use self::dialog::owner as window_handle;
 #[cfg(windows)]
 pub(crate) use self::dialog::show as show_system_dialog;
 pub(crate) use self::explorer::Reveal;
+pub(crate) use self::files::ReturnTo as FileReturn;
 
+mod delivery;
 #[cfg(windows)]
 mod dialog;
 mod explorer;
@@ -35,11 +39,13 @@ pub(crate) enum Command {
     SaveAs,
     Close,
     Settings,
-    ExportPdf,
-    ExportHtml,
+    CheckDocument,
+    Export(ExportFormat),
     InsertImage,
     Find,
     Replace,
+    Back,
+    Forward,
     Reveal,
 }
 
@@ -71,14 +77,16 @@ pub(crate) enum Flow {
     SystemDialog(Picker, FileDialog),
     Unsaved(Save),
     Saving(Save),
-    Normalize(PathBuf, Save),
-    Conflict(String, Save),
+    Normalize(SavePath, Save),
+    Conflict(files::Conflict),
     Recover(Vec<String>),
     DiscardDrafts(Vec<String>),
+    SidebarMenu(Entry),
     Rename(files::Rename),
     Delete(files::Deletion),
     Trash(files::TrashDialog),
     FileTask(files::Pending),
+    Checked(delivery::Report),
     Link(Link),
     Preview(ImagePreview),
     Notice(String),
@@ -95,8 +103,7 @@ pub(crate) enum Picker {
     },
     Save(Save),
     Restore(Arc<files::Restore>),
-    ExportPdf(u64),
-    ExportHtml(u64),
+    Export(u64, ExportFormat),
 }
 
 #[derive(Clone)]
@@ -217,10 +224,12 @@ impl Fenlune {
             Command::SaveAs => self.pick(ui, Picker::Save(save)),
             Command::Close => self.close_tab(id),
             Command::Settings => self.open_settings(ui),
+            Command::Back => self.go_back(ui),
+            Command::Forward => self.go_forward(ui),
             Command::Find => self.tabs.current_mut().editor.open_find(),
             Command::Replace => self.tabs.current_mut().editor.open_replace(),
-            Command::ExportPdf => self.pick(ui, Picker::ExportPdf(id)),
-            Command::ExportHtml => self.pick(ui, Picker::ExportHtml(id)),
+            Command::CheckDocument => self.check_document(ui),
+            Command::Export(format) => self.choose_export(ui, format),
             Command::InsertImage => {
                 let tab = self.tabs.current();
                 let target = Picker::Image {
@@ -312,6 +321,10 @@ impl Fenlune {
     }
 
     pub(crate) fn request_close_all(&mut self, ui: &mut Ui<'_>, target: CloseTarget) {
+        if matches!(target, CloseTarget::Window) && self.delivery.busy() {
+            self.delivery_busy();
+            return;
+        }
         if let Some(task) = self.next_dirty(target) {
             self.flow = Flow::Unsaved(task);
         } else {
@@ -358,14 +371,10 @@ impl Fenlune {
                     ImagePlacement::Replace(_) => "替换图片",
                 })
                 .filter("图片", IMAGE_TYPES),
-            Picker::ExportPdf(_) => FileDialog::save_file()
-                .title("导出为 PDF")
-                .file_name(format!("{}.pdf", tab.title()))
-                .filter("PDF", &["pdf"]),
-            Picker::ExportHtml(_) => FileDialog::save_file()
-                .title("导出为 HTML")
-                .file_name(format!("{}.html", tab.title()))
-                .filter("HTML", &["html"]),
+            Picker::Export(_, format) => FileDialog::save_file()
+                .title(format.label())
+                .file_name(format!("{}.{}", tab.title(), format.extension()))
+                .filter(format.name(), &[format.extension()]),
             Picker::Save(_) => {
                 let name = if tab.document.path.is_none() {
                     format!("{}.md", tab.name())
@@ -449,18 +458,7 @@ impl Fenlune {
             (Picker::Save(task), Ok(Some(path))) => {
                 self.check_format(ui, path, task);
             }
-            (Picker::ExportPdf(id), Ok(Some(path))) => {
-                if let Err(message) = self.export_pdf(id, path) {
-                    self.flow = Flow::Notice(format!("导出 PDF 失败。\n{message}"));
-                }
-                self.tabs.current_mut().editor.activate();
-            }
-            (Picker::ExportHtml(id), Ok(Some(path))) => {
-                if let Err(message) = self.export_html(id, path) {
-                    self.flow = Flow::Notice(format!("导出 HTML 失败。\n{message}"));
-                }
-                self.tabs.current_mut().editor.activate();
-            }
+            (Picker::Export(id, format), Ok(Some(path))) => self.start_export(ui, id, format, path),
             (_, Ok(None)) => self.tabs.current_mut().editor.activate(),
             (_, Err(())) => self.flow = Flow::Notice("无法打开系统文件选择器，请重试。".into()),
         }
@@ -479,23 +477,6 @@ impl Fenlune {
             return Err(FileError::AlreadyOpen.to_string());
         }
         Ok(path)
-    }
-
-    fn export_pdf(&self, id: u64, path: PathBuf) -> Result<(), String> {
-        let tab = self.tabs.get(id).ok_or("原文稿已关闭。")?;
-        let path = self.export_path(path, "pdf")?;
-        pdf::export(&tab.document.source, tab.document.image_base(), &path)
-    }
-
-    fn export_html(&self, id: u64, path: PathBuf) -> Result<(), String> {
-        let tab = self.tabs.get(id).ok_or("原文稿已关闭。")?;
-        let path = self.export_path(path, "html")?;
-        html::export(
-            &tab.document.source,
-            tab.title(),
-            tab.document.image_base(),
-            &path,
-        )
     }
 
     // 每次只处理一篇，遇到选路径、确认或错误就暂停，成功的保存不会回滚。
@@ -518,15 +499,17 @@ impl Fenlune {
             return;
         };
         let document = &tab.document;
-        if document.mixed() && (document.dirty() || document.path.as_ref() != Some(&path)) {
-            self.flow = Flow::Normalize(path, task);
-        } else {
-            self.write(ui, path, task);
+        let normalize =
+            document.mixed() && (document.dirty() || document.path.as_ref() != Some(&path));
+        match self.tabs.prepare_save(task.id, &path) {
+            Ok(save) if normalize => self.flow = Flow::Normalize(save, task),
+            Ok(save) => self.write(ui, save, task),
+            Err(err) => self.save_failed(ui, path, task, err),
         }
     }
 
-    fn write(&mut self, ui: &mut Ui<'_>, path: PathBuf, task: Save) {
-        match self.tabs.save(task.id, &path) {
+    fn write(&mut self, ui: &mut Ui<'_>, save: SavePath, task: Save) {
+        match self.tabs.save_to(task.id, &save) {
             Ok(new_path) => {
                 if let Some(path) = new_path {
                     self.sidebar.saved_as(&path);
@@ -543,19 +526,23 @@ impl Fenlune {
                     }
                 }
             }
-            Err(err) if err.is_conflict() => {
-                let name = self.tabs.get(task.id).map_or("", Tab::name);
+            Err(err) => return self.save_failed(ui, save.path, task, err),
+        }
+        ui.request_repaint();
+    }
+
+    fn save_failed(&mut self, ui: &mut Ui<'_>, path: PathBuf, task: Save, error: FileError) {
+        match error {
+            err if err.is_conflict() => {
                 // 批量保存遇到外部改动时中止关闭，另存副本不继续写入其余文稿。
                 let mut copy = task;
                 if matches!(task.after, After::CloseAll(_)) && self.tabs.pages.len() > 1 {
                     copy.after = After::Stay;
                 }
-                self.flow = Flow::Conflict(format!("《{name}》\n{err}"), copy);
+                self.flow = Flow::Conflict(files::Conflict::new(path, copy));
             }
-            Err(FileError::AlreadyOpen) => {
-                self.flow = Flow::Notice(FileError::AlreadyOpen.to_string())
-            }
-            Err(err) => self.flow = Flow::Notice(format!("保存失败，当前内容已保留。\n{err}")),
+            FileError::AlreadyOpen => self.flow = Flow::Notice(FileError::AlreadyOpen.to_string()),
+            err => self.flow = Flow::Notice(format!("保存失败，当前内容已保留。\n{err}")),
         }
         ui.request_repaint();
     }
@@ -600,7 +587,6 @@ impl Fenlune {
                     "统一并保存",
                 )
             }
-            Flow::Conflict(reason, _) => ("已停止覆盖", reason.clone(), "另存为…"),
             Flow::Recover(names) => (
                 "恢复未保存的草稿？",
                 format!(
@@ -630,6 +616,10 @@ impl Fenlune {
     }
 
     pub(crate) fn prompt(&mut self, ui: &mut Ui<'_>) {
+        if matches!(self.flow, Flow::Checked(_)) {
+            self.inspection_prompt(ui);
+            return;
+        }
         if self.file_prompt(ui) {
             return;
         }
@@ -704,7 +694,6 @@ impl Fenlune {
             },
             (Flow::Unsaved(task), Choice::Accept) => self.flow = Flow::Saving(task),
             (Flow::Normalize(path, task), Choice::Accept) => self.write(ui, path, task),
-            (Flow::Conflict(_, task), Choice::Accept) => self.pick(ui, Picker::Save(task)),
             _ => self.tabs.current_mut().editor.activate(),
         }
         ui.request_repaint();

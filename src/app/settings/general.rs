@@ -2,10 +2,10 @@ use std::path::Path;
 
 use cpui::{Appearance, Theme, Ui};
 
-use crate::document::images::{Location, Settings};
+use crate::document::images::{Location, RemoteImages, Settings};
 use crate::editor::{EditorSettings, Indent, View};
 use crate::file::trash::{DeleteMethod, TrashSettings};
-use crate::style::{Icon, Palette};
+use crate::style::{BodyWidth, Icon, LineSpacing, Palette};
 use crate::tabs::Tabs;
 use crate::workflow::Reveal;
 
@@ -105,6 +105,23 @@ impl Panel {
                 divider(ui);
                 self.directory(ui, images, root);
             }
+            divider(ui);
+            self.setting(
+                ui,
+                Target::RemoteImages,
+                "网络图片",
+                "选择点击后加载时，打开文稿不会自动请求网络图片。已加载的图片仍可使用。",
+                |ui| {
+                    let modes = [
+                        (RemoteImages::Visible, "可见时自动加载"),
+                        (RemoteImages::Click, "点击后加载"),
+                    ];
+                    let width = (174. * ui.theme().text_scale).min(ui.available_width());
+                    ui.select(&mut images.remote, &modes)
+                        .w(width)
+                        .aria_label("网络图片");
+                },
+            );
         });
         ui.row().h(21);
         self.trash_settings(ui, trash, root);
@@ -262,6 +279,45 @@ impl Panel {
                     ui.switch(value, "").aria_label(title);
                 });
             }
+        });
+        heading(ui, "正文排版");
+        group(ui, |ui| {
+            self.setting(
+                ui,
+                Target::BodyWidth,
+                "正文宽度",
+                "设置最大宽度。窗口较窄时，正文会随可用空间折行。",
+                |ui| {
+                    let widths = [
+                        (BodyWidth::Narrow, "较窄"),
+                        (BodyWidth::Standard, "标准"),
+                        (BodyWidth::Wide, "较宽"),
+                        (BodyWidth::Window, "随窗口"),
+                    ];
+                    let width = (154. * ui.theme().text_scale).min(ui.available_width());
+                    ui.select(&mut editing.layout.width, &widths)
+                        .w(width)
+                        .aria_label("正文宽度");
+                },
+            );
+            divider(ui);
+            self.setting(
+                ui,
+                Target::LineSpacing,
+                "正文行距",
+                "调整即时模式的行间留白和阅读视图的行距。源码和代码块保持原行距。",
+                |ui| {
+                    let spacing = [
+                        (LineSpacing::Compact, "紧凑"),
+                        (LineSpacing::Standard, "标准"),
+                        (LineSpacing::Loose, "宽松"),
+                    ];
+                    let width = (154. * ui.theme().text_scale).min(ui.available_width());
+                    ui.select(&mut editing.layout.spacing, &spacing)
+                        .w(width)
+                        .aria_label("正文行距");
+                },
+            );
         });
         storage_hint(ui, root);
     }

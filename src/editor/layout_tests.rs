@@ -1109,3 +1109,70 @@ fn code_hit_mapping_keeps_empty_lines_between_fences() {
         "~~~rs\n一行\n二行\n末行\n~~~\n\n后文"
     );
 }
+
+#[test]
+fn page_width_limits_text_and_adapts_to_the_window_without_affecting_other_views() {
+    let mut h = draft("第一段。\n\n下一段。");
+    h.resize(1440, 720);
+    h.settle();
+    for (view, label) in [
+        (super::View::Live, "当前段落"),
+        (super::View::Source, "Markdown 源码"),
+    ] {
+        h.app.tabs.current_mut().editor.view = view;
+        h.settle();
+        let mut widths = Vec::new();
+        for width in [
+            style::BodyWidth::Narrow,
+            style::BodyWidth::Standard,
+            style::BodyWidth::Wide,
+            style::BodyWidth::Window,
+        ] {
+            h.app.tabs.editing.layout.width = width;
+            h.settle();
+            widths.push(h.get(Role::MultilineTextInput, label).rect().w);
+        }
+        assert!(
+            widths.windows(2).all(|w| w[0] < w[1]),
+            "{view:?} {widths:?}"
+        );
+        assert!((widths[1] - 700.).abs() < 1., "{view:?} {widths:?}");
+    }
+    h.app.tabs.current_mut().editor.view = super::View::Split;
+    h.resize(640, 480);
+    h.settle();
+    let field = h.get(Role::MultilineTextInput, "Markdown 源码").rect();
+    assert!(field.w > 0. && field.w < 320.);
+    assert_eq!(h.app.tabs.current().document.source, "第一段。\n\n下一段。");
+}
+
+#[test]
+fn changing_line_spacing_moves_successive_list_items_without_overlapping() {
+    for view in [super::View::Live, super::View::Read, super::View::Split] {
+        let mut h = draft(LISTS);
+        h.app.tabs.current_mut().editor.view = view;
+        h.settle();
+        let mut distances = Vec::new();
+        for spacing in [
+            style::LineSpacing::Compact,
+            style::LineSpacing::Standard,
+            style::LineSpacing::Loose,
+        ] {
+            h.app.tabs.editing.layout.spacing = spacing;
+            h.settle();
+            let rows = list_rows(&h);
+            for pair in rows.windows(2) {
+                assert!(
+                    pair[0].bottom() <= pair[1].y + 0.5,
+                    "{view:?} {spacing:?} {pair:?}"
+                );
+            }
+            distances.push(rows[1].y - rows[0].y);
+            assert_eq!(h.app.tabs.current().document.source, LISTS);
+        }
+        assert!(
+            distances.windows(2).all(|d| d[0] < d[1]),
+            "{view:?} {distances:?}"
+        );
+    }
+}

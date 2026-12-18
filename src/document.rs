@@ -3,6 +3,11 @@ use std::path::{Path, PathBuf, absolute};
 
 pub(crate) mod images;
 
+pub(crate) struct SavePath {
+    pub path: PathBuf,
+    copy: Option<file::Destination>,
+}
+
 pub(crate) struct Document {
     pub source: String,
     pub path: Option<PathBuf>,
@@ -81,19 +86,11 @@ impl Document {
     }
 
     pub fn encoding(&self) -> &'static str {
-        if self.format.bom {
-            "UTF-8 BOM"
-        } else {
-            "UTF-8"
-        }
+        self.format.encoding()
     }
 
     pub fn line_ending(&self) -> &'static str {
-        match self.format.ending {
-            file::Ending::Lf => "LF",
-            file::Ending::Crlf => "CRLF",
-            file::Ending::Mixed => "混合",
-        }
+        self.format.line_ending()
     }
 
     pub fn mixed(&self) -> bool {
@@ -108,25 +105,47 @@ impl Document {
         Ok(())
     }
 
-    // 混合换行由界面在调用前确认，成功保存后才更新文档基线。
-    pub fn save(&mut self, path: &Path) -> Result<(), FileError> {
+    pub fn prepare_save(&self, path: &Path) -> Result<SavePath, FileError> {
         let path = absolute(path)?;
-        let same_path = self.path.as_ref() == Some(&path);
-        if same_path && !path.try_exists()? {
-            return Err(FileError::Conflict);
-        }
-        let target = file::resolve(&path)?;
-        let current = self
-            .disk
-            .as_ref()
-            .filter(|disk| same_path || disk.target == target);
-        if current.is_some() && !self.dirty() {
-            return Ok(());
-        }
-        let bytes = self.format.encode(&self.source);
-        let disk = file::write(target, bytes, current)?;
+        let copy = if self.path.as_ref() == Some(&path) {
+            None
+        } else {
+            let target = file::resolve(&path)?;
+            if self.target() == Some(&target) {
+                None
+            } else {
+                Some(file::Destination::capture(target)?)
+            }
+        };
+        Ok(SavePath { path, copy })
+    }
+
+    #[cfg(test)]
+    pub fn save(&mut self, path: &Path) -> Result<(), FileError> {
+        self.save_to(&self.prepare_save(path)?)
+    }
+
+    // 混合换行由界面在调用前确认，成功保存后才更新文档基线。
+    pub fn save_to(&mut self, save: &SavePath) -> Result<(), FileError> {
+        let path = &save.path;
+        let disk = if let Some(copy) = &save.copy {
+            copy.write(path, self.format.encode(&self.source))?
+        } else {
+            if !path.try_exists()? {
+                return Err(FileError::Conflict);
+            }
+            if !self.dirty() {
+                return Ok(());
+            }
+            let current = self.disk.as_ref().ok_or(FileError::Conflict)?;
+            file::write(
+                file::resolve(path)?,
+                self.format.encode(&self.source),
+                Some(current),
+            )?
+        };
         self.disk = Some(disk);
-        self.path = Some(path);
+        self.path = Some(path.clone());
         self.origin = None;
         self.saved.get_or_insert_default().clone_from(&self.source);
         if self.mixed() {

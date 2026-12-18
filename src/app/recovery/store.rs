@@ -94,7 +94,7 @@ impl Slot {
     }
 
     pub fn write(&self, draft: Draft) -> bool {
-        file::write(self.path.clone(), draft.encode(), None).is_ok()
+        file::store(&self.path, &draft.encode()).is_ok()
     }
 
     pub fn clear(&self) -> io::Result<()> {

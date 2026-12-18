@@ -835,3 +835,96 @@ fn unavailable_history_storage_does_not_block_documents() {
     assert_eq!(fs::read_to_string(path).unwrap(), "新内容");
     assert_eq!(fs::read_to_string(blocked).unwrap(), "已有文件");
 }
+
+#[test]
+fn outline_filter_reaches_folded_descendants_and_remembers_each_document() {
+    let text = "# 大章\n\n## 小节\n\n### 月光 Moon\n\n## 星星\n\n# 尾声";
+    let mut h = Harness::new(Fenlune::with_draft());
+    h.resize(1060, 710);
+    h.type_text(text);
+    let id = h.app.tabs.current().id;
+    let revision = h.app.tabs.current().revision;
+    h.click(Role::Tab, "大纲");
+    h.settle();
+    h.click(Role::Button, "收起 小节 的子标题");
+    h.settle();
+    assert!(h.find(Role::Link, "月光 Moon").is_none());
+    h.click(Role::Button, "收起 大章 的子标题");
+    h.settle();
+    assert!(h.find(Role::Link, "星星").is_none());
+    h.get(Role::Link, "尾声");
+    h.click(Role::TextInput, "筛选标题");
+    h.compose("yue");
+    assert_eq!(h.app.tabs.current().document.source, text);
+    h.type_text("月光 moon");
+    h.settle();
+    h.get(Role::Link, "月光 Moon");
+    assert!(h.find(Role::Link, "尾声").is_none());
+    h.shortcut(Shortcut::command('n'));
+    h.settle();
+    h.type_text("# 第二篇");
+    h.settle();
+    h.get(Role::Link, "第二篇");
+    h.shortcut(Shortcut::command(Key::Tab));
+    h.settle();
+    assert_eq!(h.app.tabs.current().id, id);
+    h.get(Role::Link, "月光 Moon");
+    h.click(Role::Button, "清除筛选");
+    h.settle();
+    h.click(Role::Button, "展开 大章 的子标题");
+    h.settle();
+    h.get(Role::Link, "星星");
+    assert!(h.find(Role::Link, "月光 Moon").is_none());
+    assert_eq!(h.app.tabs.current().revision, revision);
+    h.click(Role::Button, "展开 小节 的子标题");
+    h.click(Role::TextInput, "筛选标题");
+    h.type_text("moon");
+    h.settle();
+    h.key(Key::Enter);
+    h.settle();
+    h.type_text("跳到");
+    assert_eq!(
+        h.app.tabs.current().document.source,
+        text.replace("###", "跳到###")
+    );
+}
+
+#[test]
+fn outline_navigation_restores_the_selection_after_inserting_text_before_it() {
+    let text = "第一行\n\n# 甲\n\n要返回的位置。\n\n# 乙\n\n末段";
+    let mut h = Harness::new(Fenlune::with_draft());
+    h.resize(960, 640);
+    h.type_text(text);
+    let at = text.find("返回").unwrap();
+    h.app
+        .tabs
+        .current_mut()
+        .editor
+        .reveal(at + "返回".len()..at);
+    h.settle();
+    h.click(Role::Tab, "大纲");
+    h.click(Role::Link, "乙");
+    h.settle();
+    h.shortcut(Shortcut::command(Key::Home));
+    h.type_text("插入🌙\n\n");
+    h.settle();
+    let revision = h.app.tabs.current().revision;
+    h.shortcut(Shortcut::new(Key::Left).alt());
+    h.settle();
+    assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("返回"));
+    h.click(Role::Button, "更多操作");
+    h.settle();
+    h.click(Role::Button, "前进");
+    h.settle();
+    assert_eq!(h.app.tabs.current().revision, revision);
+    h.type_text("首行");
+    assert_eq!(
+        h.app.tabs.current().document.source,
+        format!("插入🌙\n\n首行{text}")
+    );
+    h.key(Key::Undo);
+    assert_eq!(
+        h.app.tabs.current().document.source,
+        format!("插入🌙\n\n{text}")
+    );
+}

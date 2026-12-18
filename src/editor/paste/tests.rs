@@ -117,6 +117,37 @@ fn word_list_paragraphs_keep_markers_and_spacing_like_browser_lists() {
 }
 
 #[test]
+fn wingdings_bullets_from_word_use_markdown_list_markers() {
+    let input = r#"<p class=MsoListParagraphCxSpFirst style='mso-list:l0 level1 lfo1'><![if !supportLists]><span
+        lang=EN-US style='font-family:Wingdings;mso-bidi-font-family:Wingdings'><span
+        style='mso-list:Ignore'>l<span style='font:7.0pt "Times New Roman"'>&nbsp; </span></span></span><![endif]>准备资料</p>
+        <p style="mso-list:l0 level1 lfo1"><span style="FONT-FAMILY:'Wingdings',Arial; MSO-LIST:IGNORE">l&nbsp;</span><b>核对清单</b></p>"#;
+    assert_eq!(markdown(input), "- 准备资料\n- **核对清单**");
+    with_html(input, || {
+        let plain = "●\t准备资料\n●\t核对清单";
+        let mut h = draft("");
+        paste(&mut h, Shortcut::command('v').shift(), plain);
+        assert_eq!(h.app.tabs.current().document.source, plain);
+    });
+}
+
+#[test]
+fn a_letter_l_needs_a_leading_word_marker_and_the_matching_font() {
+    for input in [
+        "<p>l 原文</p>",
+        "<p><span style='font-family:Wingdings;mso-list:Ignore'>l </span>原文</p>",
+        "<p style='mso-list:l0 level1 lfo1'><span style='font-family:Wingdings'>l </span>原文</p>",
+        "<p style='mso-list:l0 level1 lfo1'><span style='mso-list:Ignore'>l </span>原文</p>",
+        "<p style='mso-list:l0 level1 lfo1'><span style='font-family:Arial,Wingdings;mso-list:Ignore'>l </span>原文</p>",
+        "<p style='mso-list:l0 level1 lfo1'><span style='font-family:Wingdings'><span style='font-family:Arial;mso-list:Ignore'>l </span></span>原文</p>",
+    ] {
+        assert_eq!(markdown(input), "l 原文", "{input}");
+    }
+    let middle = "<p style='mso-list:l0 level1 lfo1'>开头 <span style='font-family:Wingdings;mso-list:Ignore'>l </span>原文</p>";
+    assert_eq!(markdown(middle), "开头 l 原文");
+}
+
+#[test]
 fn word_list_boundaries_do_not_consume_paragraphs_or_change_plain_text() {
     let input = r#"<p style='mso-list:l0 level1 lfo1'><span style='mso-list:Ignore'>•&nbsp;</span>甲</p>
         <p style='mso-list:l0 level1 lfo2'><span style='mso-list:Ignore'>•&nbsp;</span>乙</p>

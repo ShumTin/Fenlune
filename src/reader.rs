@@ -8,7 +8,7 @@ use pulldown_cmark::{
     CodeBlockKind, Event, HeadingLevel, LinkType, OffsetIter, Options, Parser, Tag, TagEnd,
 };
 
-use crate::style::Icon;
+use crate::style::{Icon, LineSpacing};
 
 pub(crate) use self::picture::Picture;
 
@@ -30,6 +30,7 @@ mod tests;
 #[cfg_attr(test, derive(Debug, PartialEq))]
 pub(crate) struct Reader {
     pub(crate) blocks: Vec<Block>,
+    has_reference_marker: bool,
 }
 
 #[cfg_attr(test, derive(Debug, PartialEq))]
@@ -353,7 +354,7 @@ impl Heading {
     }
 }
 
-fn events(source: &str) -> Peekable<OffsetIter<'_>> {
+pub(crate) fn events(source: &str) -> Peekable<OffsetIter<'_>> {
     let options = Options::ENABLE_TABLES
         | Options::ENABLE_MATH
         | Options::ENABLE_STRIKETHROUGH
@@ -441,10 +442,14 @@ impl Reader {
     }
 
     pub(crate) fn parse(source: &str) -> Self {
+        let has_reference_marker = source.contains("]:");
         if let Some(blocks) = Self::parse_blocks(source)
             && !blocks.is_empty()
         {
-            return Self { blocks };
+            return Self {
+                blocks,
+                has_reference_marker,
+            };
         }
         // 偏移不可信时整篇显示原文，禁止即时视图用不完整的范围替换源码。
         let body = if source.trim().is_empty() {
@@ -453,6 +458,7 @@ impl Reader {
             Body::Literal(source.to_owned())
         };
         Self {
+            has_reference_marker,
             blocks: vec![Block {
                 range: 0..source.len(),
                 bullet: None,
@@ -925,6 +931,22 @@ impl Block {
         matches!(self.body, Body::Code { .. })
     }
 
+    pub(crate) fn copy_code_item(&self, ui: &mut Ui<'_>) -> bool {
+        let Body::Code { text, .. } = &self.body else {
+            return false;
+        };
+        if Icon::COPY
+            .menu(ui, "复制代码内容")
+            .disabled(text.is_empty())
+            .clicked()
+        {
+            // 解析器已经剥离围栏和语言名，保留原有缩进、空行和末尾换行。
+            ui.copy_text(text);
+            return true;
+        }
+        false
+    }
+
     pub(crate) fn ordered_item(&self) -> bool {
         self.marker
             .as_deref()
@@ -981,6 +1003,7 @@ impl Block {
     pub(crate) fn show(
         &self,
         ui: &mut Ui<'_>,
+        spacing: LineSpacing,
         mut image: impl FnMut(&mut Ui<'_>, &Picture),
     ) -> Option<String> {
         if let Some(row) = self.table_row() {
@@ -988,15 +1011,16 @@ impl Block {
         }
         let mut clicked = None;
         let mut draw = |ui: &mut Ui<'_>| {
-            self.layout(ui, &[], |ui, heading, runs| {
+            self.layout(ui, spacing, &[], |ui, heading, runs| {
                 if self.pictures.is_empty() {
-                    clicked = show_prose(ui, heading, runs);
+                    clicked = show_prose(ui, spacing, heading, runs);
                 } else {
                     ui.column().w_fill().gap(8).children(|ui| {
                         for part in self.parts(runs) {
                             match part {
                                 picture::Part::Text(runs) => {
-                                    clicked = show_prose(ui, heading, runs).or(clicked.take());
+                                    clicked =
+                                        show_prose(ui, spacing, heading, runs).or(clicked.take());
                                 }
                                 picture::Part::Image(picture) => image(ui, picture),
                             }
@@ -1010,7 +1034,15 @@ impl Block {
         if self.is_code() {
             let theme = ui.theme();
             let size = self.live_size(theme.font_size / theme.text_scale);
-            ui.with_theme(theme.with_font_size(size), draw);
+            // 代码画布让出指针事件给即时编辑。阅读时由外层接收整块的右击。
+            let (_, area) = ui
+                .column()
+                .w_fill()
+                .children_with_response(|ui| ui.with_theme(theme.with_font_size(size), draw));
+            ui.with_theme(theme.with_font_size(13.), |ui| {
+                ui.context_menu(&area)
+                    .children(|ui| self.copy_code_item(ui))
+            });
         } else {
             draw(ui);
         }
@@ -1086,7 +1118,7 @@ impl Block {
         {
             render(ui, *heading, runs)
         } else {
-            self.layout(ui, highlights, render)
+            self.layout(ui, LineSpacing::Standard, highlights, render)
         }
     }
 
@@ -1125,10 +1157,10 @@ impl Block {
         result
     }
 
-    fn marker(&self, ui: &mut Ui<'_>, text: &str) {
+    fn marker(&self, ui: &mut Ui<'_>, spacing: LineSpacing, text: &str) {
         let theme = ui.theme();
         let size = theme.font_size / theme.text_scale;
-        let line = prose_line_height(size) * theme.text_scale;
+        let line = spacing.reading(size) * theme.text_scale;
         if text == "•" {
             Bullet::draw(ui, line);
             return;
@@ -1202,10 +1234,11 @@ impl Block {
     fn layout(
         &self,
         ui: &mut Ui<'_>,
+        spacing: LineSpacing,
         highlights: &[TextHighlight],
         render: impl FnOnce(&mut Ui<'_>, Option<HeadingLevel>, &[Run]) -> Option<Response>,
     ) -> Option<Response> {
-        let marker = |ui: &mut Ui<'_>, text: &str| self.marker(ui, text);
+        let marker = |ui: &mut Ui<'_>, text: &str| self.marker(ui, spacing, text);
         self.frame(ui, marker, |ui| {
             let theme = ui.theme();
             let size = theme.font_size / theme.text_scale;
@@ -1260,16 +1293,17 @@ pub(crate) fn heading_metrics(base: f32, level: HeadingLevel) -> (f32, f32) {
     (size, size + 12.)
 }
 
-fn prose_line_height(size: f32) -> f32 {
-    (size * 1.9).round()
-}
-
-fn show_prose(ui: &mut Ui<'_>, heading: Option<HeadingLevel>, runs: &[Run]) -> Option<String> {
+fn show_prose(
+    ui: &mut Ui<'_>,
+    spacing: LineSpacing,
+    heading: Option<HeadingLevel>,
+    runs: &[Run],
+) -> Option<String> {
     let theme = ui.theme();
     let base = theme.font_size / theme.text_scale;
     let metrics = match heading {
         Some(level) => heading_metrics(base, level),
-        None => (base, prose_line_height(base)),
+        None => (base, spacing.reading(base)),
     };
     reading_text(ui, heading, runs, metrics, Align::Start)
 }

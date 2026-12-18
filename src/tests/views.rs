@@ -132,8 +132,10 @@ fn document_menu_fits_the_smallest_window_and_toggles_each_view() {
         (Role::MenuItemCheckBox, "阅读视图"),
         (Role::MenuItemCheckBox, "源码视图"),
         (Role::MenuItemCheckBox, "分栏模式"),
+        (Role::MenuItem, "检查当前文稿"),
         (Role::MenuItem, "导出为 PDF"),
         (Role::MenuItem, "导出为 HTML"),
+        (Role::MenuItem, "导出为离线 HTML"),
         (Role::MenuItem, "查找"),
         (Role::MenuItem, "替换"),
         (Role::MenuItem, REVEAL),
@@ -179,6 +181,16 @@ fn keyboard_and_primary_button_share_the_same_cycle_after_source() {
     }
 }
 
+fn wait_for_delivery(h: &mut Harness<Fenlune>) {
+    let limit = Instant::now() + Duration::from_secs(10);
+    while h.app.delivery.busy() {
+        assert!(Instant::now() < limit, "等待文稿任务超时");
+        h.frame();
+        std::thread::yield_now();
+    }
+    h.settle();
+}
+
 fn export_dialog(h: &mut Harness<Fenlune>) {
     h.click(Role::Button, "更多操作");
     h.click(Role::MenuItem, "导出为 PDF");
@@ -206,7 +218,7 @@ fn html_menu_exports_the_current_buffer_without_saving_or_overwriting_an_unconfi
     let target = dir.path().join("阅读版");
     pick(&mut h);
     choose_path(&mut h, vec![target.clone()]);
-    h.settle();
+    wait_for_delivery(&mut h);
     let page = fs::read_to_string(target.with_extension("html")).unwrap();
     assert!(page.contains("<title>原稿.第二版</title>"));
     assert!(page.contains("原文<strong>补充</strong>"));
@@ -243,7 +255,7 @@ fn pdf_picker_cancels_or_exports_without_saving_the_markdown() {
     export_dialog(&mut h);
     let target = dir.path().join("导出 副本");
     choose_path(&mut h, vec![target.clone()]);
-    h.settle();
+    wait_for_delivery(&mut h);
     assert!(matches!(h.app.flow, Flow::Idle));
     let bytes = fs::read(target.with_extension("pdf")).unwrap();
     assert!(bytes.starts_with(b"%PDF-"));

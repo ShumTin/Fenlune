@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -8,7 +9,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use cpui::{Bitmap, Ui, Waker};
 
-use crate::document::images;
+use crate::document::images::{self, RemoteImages};
 
 const BUDGET: usize = 72 * 1024 * 1024;
 const MAX_ENTRIES: usize = 64;
@@ -19,6 +20,7 @@ type Stamp = (SystemTime, u64);
 pub(super) enum Preview {
     #[default]
     Loading,
+    Deferred,
     Missing,
     Ready(Bitmap),
 }
@@ -39,6 +41,7 @@ pub(super) enum Source {
 }
 
 struct Job {
+    cancelled: Arc<AtomicBool>,
     source: Source,
     stamp: Option<Stamp>,
 }
@@ -55,11 +58,13 @@ impl Job {
                 (stamp, changed)
             }
             Source::Remote(url) => {
-                let picture = images::download(url).map_or(Preview::Missing, Preview::Ready);
+                let picture =
+                    images::download(url, &self.cancelled).map_or(Preview::Missing, Preview::Ready);
                 (None, Some(picture))
             }
         };
         Loaded {
+            cancelled: self.cancelled,
             source: self.source,
             stamp,
             changed,
@@ -68,12 +73,14 @@ impl Job {
 }
 
 struct Loaded {
+    cancelled: Arc<AtomicBool>,
     source: Source,
     stamp: Option<Stamp>,
     changed: Option<Preview>,
 }
 
 struct Worker {
+    cancelled: Arc<AtomicBool>,
     jobs: SyncSender<Job>,
     results: Receiver<Loaded>,
 }
@@ -94,6 +101,9 @@ impl Worker {
                         // 只在取任务时加锁，下载、解码和等待界面接收结果互不阻塞。
                         let next = queue.lock().unwrap().recv();
                         let Ok(job) = next else { break };
+                        if job.cancelled.load(Ordering::Acquire) {
+                            continue;
+                        }
                         if done.send(job.load()).is_err() {
                             break;
                         }
@@ -102,7 +112,23 @@ impl Worker {
                 })
                 .ok()?;
         }
-        Some(Self { jobs, results })
+        Some(Self {
+            jobs,
+            results,
+            cancelled: Arc::default(),
+        })
+    }
+
+    fn cancel_pending(&mut self) {
+        // 后续的手动请求继续复用原工作线程，旧任务和已排队的结果共享同一枚取消标记。
+        self.cancelled.store(true, Ordering::Release);
+        self.cancelled = Arc::default();
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Release);
     }
 }
 
@@ -110,21 +136,56 @@ struct Entry {
     picture: Preview,
     stamp: Option<Stamp>,
     checked: Instant,
-    used: Instant,
+    last_frame: u64,
     busy: bool,
+}
+
+impl Entry {
+    fn loading() -> Self {
+        Self {
+            picture: Preview::Loading,
+            stamp: None,
+            checked: Instant::now(),
+            last_frame: 0,
+            busy: false,
+        }
+    }
 }
 
 #[derive(Default)]
 pub(crate) struct Cache {
+    mode: RemoteImages,
     local: Option<Worker>,
     remote: Option<Worker>,
     entries: HashMap<Source, Entry>,
     bytes: usize,
+    frame: u64,
 }
 
 impl Cache {
+    pub(crate) fn set_remote(&mut self, mode: RemoteImages) {
+        if self.mode == mode {
+            return;
+        }
+        self.mode = mode;
+        if mode == RemoteImages::Click {
+            if let Some(worker) = &mut self.remote {
+                worker.cancel_pending();
+            }
+            self.entries.retain(|source, entry| {
+                matches!(source, Source::Local(_)) || matches!(entry.picture, Preview::Ready(_))
+            });
+        }
+    }
+
     // 仅在可见行首次遇到图片时启动解码线程，离开视口后按最近使用顺序淘汰。
     pub(super) fn get(&mut self, ui: &mut Ui<'_>, source: Source) -> Preview {
+        if self.mode == RemoteImages::Click
+            && matches!(source, Source::Remote(_))
+            && !self.entries.contains_key(&source)
+        {
+            return Preview::Deferred;
+        }
         let (pool, threads) = match &source {
             Source::Local(_) => (&mut self.local, 1),
             Source::Remote(_) => (&mut self.remote, 2),
@@ -135,20 +196,17 @@ impl Cache {
         let Some(worker) = pool else {
             return Preview::Missing;
         };
-        let now = Instant::now();
-        let entry = self.entries.entry(source.clone()).or_insert_with(|| Entry {
-            picture: Preview::Loading,
-            stamp: None,
-            checked: now,
-            used: now,
-            busy: false,
-        });
-        entry.used = now;
+        let entry = self
+            .entries
+            .entry(source.clone())
+            .or_insert_with(Entry::loading);
+        entry.last_frame = self.frame;
         let recheck = matches!(source, Source::Local(_)) && entry.checked.elapsed() >= RECHECK;
         if !entry.busy && (matches!(entry.picture, Preview::Loading) || recheck) {
             entry.busy = worker
                 .jobs
                 .try_send(Job {
+                    cancelled: Arc::clone(&worker.cancelled),
                     source,
                     stamp: entry.stamp,
                 })
@@ -160,11 +218,11 @@ impl Cache {
         entry.picture.clone()
     }
 
-    pub(super) fn retry(&mut self, url: &str) {
+    pub(super) fn request(&mut self, url: &str) {
         let key = Source::Remote(url.to_owned());
-        if let Some(entry) = self.entries.get_mut(&key)
-            && matches!(entry.picture, Preview::Missing)
-        {
+        let entry = self.entries.entry(key).or_insert_with(Entry::loading);
+        entry.last_frame = self.frame;
+        if matches!(entry.picture, Preview::Missing) {
             entry.picture = Preview::Loading;
         }
     }
@@ -172,6 +230,9 @@ impl Cache {
     pub(crate) fn poll(&mut self) {
         let workers = self.local.iter().chain(&self.remote);
         for loaded in workers.flat_map(|worker| worker.results.try_iter()) {
+            if loaded.cancelled.load(Ordering::Acquire) {
+                continue;
+            }
             let Some(entry) = self.entries.get_mut(&loaded.source) else {
                 continue;
             };
@@ -184,13 +245,19 @@ impl Cache {
                 entry.picture = picture;
             }
         }
+    }
+
+    // 绘制结束才知道哪些图片仍可见。超额时立即淘汰离屏旧图，避免停下滚动后还要等下一次输入。
+    pub(crate) fn finish_frame(&mut self) {
+        let visible = self.frame;
+        self.frame += 1;
         // 同屏图片合计超出预算时先保留可见项，防止在两张大图之间循环解码。
         while self.bytes > BUDGET || self.entries.len() > MAX_ENTRIES {
             let Some(path) = self
                 .entries
                 .iter()
-                .filter(|(_, e)| !e.busy && e.used.elapsed() > Duration::from_secs(1))
-                .min_by_key(|(_, e)| e.used)
+                .filter(|(_, e)| !e.busy && e.last_frame != visible)
+                .min_by_key(|(_, e)| e.last_frame)
                 .map(|(p, _)| p.clone())
             else {
                 break;
@@ -199,5 +266,55 @@ impl Cache {
                 self.bytes -= old.picture.bytes();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use cpui::Bitmap;
+
+    use super::{BUDGET, Cache, Entry, MAX_ENTRIES, Preview, Source};
+
+    #[test]
+    fn eviction_protects_visible_and_pending_images_without_waiting_for_a_timer() {
+        let mut cache = Cache::default();
+        let image = Bitmap::from_rgba(2048, 1024, vec![255; 2048 * 1024 * 4]).unwrap();
+        let count = BUDGET / image.rgba().len() + 1;
+        let key = |i: usize| Source::Remote(format!("https://example.test/{i}"));
+        for i in 0..count {
+            let mut entry = Entry::loading();
+            entry.picture = Preview::Ready(image.clone());
+            cache.bytes += entry.picture.bytes();
+            cache.entries.insert(key(i), entry);
+        }
+        cache.finish_frame();
+        assert!(cache.bytes > BUDGET);
+        assert_eq!(cache.entries.len(), count);
+        cache.entries.get_mut(&key(0)).unwrap().busy = true;
+        for i in 2..count {
+            cache.request(&format!("https://example.test/{i}"));
+        }
+        cache.finish_frame();
+        assert_eq!(cache.bytes, BUDGET);
+        assert!(cache.entries.contains_key(&key(0)));
+        assert!(!cache.entries.contains_key(&key(1)));
+        for i in 2..count {
+            assert!(cache.entries.contains_key(&key(i)));
+        }
+    }
+
+    #[test]
+    fn many_small_entries_drop_in_order_of_last_use() {
+        let mut cache = Cache::default();
+        for i in 0..MAX_ENTRIES {
+            cache.request(&i.to_string());
+            cache.finish_frame();
+        }
+        cache.request("0");
+        cache.request("新图");
+        cache.finish_frame();
+        assert_eq!(cache.entries.len(), MAX_ENTRIES);
+        assert!(cache.entries.contains_key(&Source::Remote("0".into())));
+        assert!(!cache.entries.contains_key(&Source::Remote("1".into())));
     }
 }

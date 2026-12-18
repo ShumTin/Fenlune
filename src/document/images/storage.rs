@@ -18,9 +18,17 @@ pub(crate) enum Location {
     Assets,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum RemoteImages {
+    #[default]
+    Visible,
+    Click,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Settings {
     pub location: Location,
+    pub remote: RemoteImages,
     shared: Option<PathBuf>,
     staging: Option<PathBuf>,
 }
@@ -42,6 +50,8 @@ impl Settings {
                     continue;
                 };
                 match (key.trim(), value.trim()) {
+                    ("remote", "click") => settings.remote = RemoteImages::Click,
+                    ("remote", "visible") => settings.remote = RemoteImages::Visible,
                     ("location", "assets") => settings.location = Location::Assets,
                     ("location", "shared") => settings.location = Location::Shared,
                     ("directory", dir) if !dir.is_empty() => {

@@ -212,7 +212,11 @@ fn wrong_extension_and_missing_glyph_leave_original_intact() {
     assert_eq!(fs::read_to_string(&source).unwrap(), "未修改的正文");
     let path = dir.path().join("文稿.pdf");
     fs::write(&path, "旧文件").unwrap();
-    assert!(export("\u{10ffff}", None, &path).is_err());
+    let message = export("第一段\n\n\u{10ffff}", None, &path).unwrap_err();
+    assert!(
+        message.contains("第 3 行") && message.contains("U+10FFFF"),
+        "{message}"
+    );
     assert_eq!(fs::read_to_string(&path).unwrap(), "旧文件");
     export("A", None, &path).unwrap();
     assert!(fs::read(&path).unwrap().starts_with(b"%PDF-"));

@@ -26,6 +26,7 @@ const WIDTH: f32 = 595.;
 const HEIGHT: f32 = 842.;
 const MARGIN: f32 = 54.;
 
+#[cfg(test)]
 pub(crate) fn export(source: &str, note: Option<&Path>, path: &Path) -> Result<(), String> {
     file::export(path, "pdf", || render(source, note))
 }
@@ -150,23 +151,42 @@ fn segments<'a>(block: &Block, pictures: &'a Pictures, note: Option<&Path>) -> V
     items
 }
 
+#[cfg(test)]
 fn render(source: &str, note: Option<&Path>) -> Result<Vec<u8>, String> {
+    generate(source, note, &file::Control::default()).map(|rendered| rendered.bytes)
+}
+
+pub(crate) fn generate(
+    source: &str,
+    note: Option<&Path>,
+    control: &file::Control,
+) -> Result<file::Rendered, String> {
+    control.check()?;
     let reader = Reader::parse(source);
     let mut pdf = Pdf::new();
     let mut next = Ref::new(1);
     let catalog = next.bump();
     let tree = next.bump();
     pdf.catalog(catalog).pages(tree);
-    let pictures = Pictures::load(&reader, note, &mut pdf, &mut next);
+    let pictures = Pictures::load(&reader, note, &mut pdf, &mut next, control)?;
+    let mut missing_image = None;
     let mut chars = BTreeSet::new();
     for block in &reader.blocks {
+        control.check()?;
+        if missing_image.is_none() {
+            missing_image = block
+                .pictures
+                .iter()
+                .find(|image| pictures.get(note, image).is_none())
+                .map(|image| image.span.start);
+        }
         for item in segments(block, &pictures, note) {
             if let Segment::Text(text) = item {
                 chars.extend(text.into_iter().map(|l| l.ch).filter(|&ch| ch != '\n'));
             }
         }
     }
-    let fonts = Fonts::load(&mut pdf, &mut next, chars)?;
+    let fonts = Fonts::load(&mut pdf, &mut next, chars, source)?;
     let mut layout = Layout {
         pdf,
         next,
@@ -177,6 +197,7 @@ fn render(source: &str, note: Option<&Path>) -> Result<Vec<u8>, String> {
         y: HEIGHT - MARGIN,
     };
     for (index, block) in reader.blocks.iter().enumerate() {
+        control.check()?;
         if let Some(row) = block.table_row() {
             if row.index == 0 {
                 layout.table(&reader.blocks[index..]);
@@ -185,7 +206,10 @@ fn render(source: &str, note: Option<&Path>) -> Result<Vec<u8>, String> {
             layout.block(block, segments(block, &pictures, note));
         }
     }
-    Ok(layout.finish(&pictures))
+    Ok(file::Rendered {
+        bytes: layout.finish(&pictures),
+        missing_image,
+    })
 }
 
 struct Layout<'a> {

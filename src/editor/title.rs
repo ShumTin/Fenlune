@@ -3,7 +3,6 @@ use pulldown_cmark::HeadingLevel;
 
 use crate::reader::{Fragment, Weight, draw_fragments, heading_metrics};
 
-use super::MAX_TEXT_WIDTH;
 use super::menu::title_menu;
 
 fn title_metrics(theme: Theme) -> (f32, f32) {
@@ -37,23 +36,28 @@ impl FileTitle {
         }
     }
 
-    pub(super) fn show(&mut self, ui: &mut Ui<'_>) {
+    pub(super) fn show(&mut self, ui: &mut Ui<'_>, limit: f32) {
         let base = ui.theme();
         let (size, _) = title_metrics(base);
-        self.draw(ui, Font::ui(base.with_font_size(size).font_size), 0.);
+        self.draw(ui, Font::ui(base.with_font_size(size).font_size), 0., limit);
     }
 
-    pub(super) fn show_reading(&mut self, ui: &mut Ui<'_>) {
+    pub(super) fn show_reading(&mut self, ui: &mut Ui<'_>, limit: f32) {
         // 阅读和分栏预览的富文本分别缩放字号和行高，输入框在同一行高中居中。
         let base = ui.theme();
         let (size, height) = title_metrics(base);
         let face = Font::ui(base.text_size(size));
         let metrics = ui.font_system().metrics(face);
         let line = (metrics.ascent + metrics.descent).ceil();
-        self.draw(ui, face.bold(), (height * base.text_scale - line) / 2.);
+        self.draw(
+            ui,
+            face.bold(),
+            (height * base.text_scale - line) / 2.,
+            limit,
+        );
     }
 
-    fn draw(&mut self, ui: &mut Ui<'_>, face: Font, inset: f32) {
+    fn draw(&mut self, ui: &mut Ui<'_>, face: Font, inset: f32, limit: f32) {
         let theme = Theme {
             font_size: face.size,
             ..ui.theme()
@@ -61,7 +65,7 @@ impl FileTitle {
         let field = ui
             .stack()
             .w_fill()
-            .max_w(MAX_TEXT_WIDTH)
+            .max_w(limit)
             .mt(inset)
             .mb(14. + inset)
             .overflow_hidden()

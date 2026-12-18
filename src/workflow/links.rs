@@ -13,13 +13,20 @@ use super::{Flow, Reveal};
 mod tests;
 
 #[derive(Debug, PartialEq)]
-enum Destination {
+pub(super) enum Destination {
     External(String),
     Document(PathBuf, Option<String>),
     Heading(String),
 }
 
-fn destination(address: &str, note: Option<&Path>) -> Result<Destination, &'static str> {
+pub(super) fn document_path(path: &Path) -> bool {
+    is_markdown(path)
+        || path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("txt"))
+}
+
+pub(super) fn destination(address: &str, note: Option<&Path>) -> Result<Destination, &'static str> {
     let address = address.trim();
     if links::external(address) {
         return Ok(Destination::External(address.to_owned()));
@@ -34,11 +41,7 @@ fn destination(address: &str, note: Option<&Path>) -> Result<Destination, &'stat
     #[cfg(windows)]
     let target = target.strip_prefix("file:///").unwrap_or(target);
     let path = images::resolve(note, target).ok_or("无法识别链接。相对路径需要先保存文稿。")?;
-    if !is_markdown(&path)
-        && !path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("txt"))
-    {
+    if !document_path(&path) {
         return Err("仅支持网页、邮件、电话、文稿和标题链接。");
     }
     Ok(Destination::Document(path, section))
@@ -59,31 +62,35 @@ impl Fenlune {
                 }
             }
             Ok(Destination::Document(path, section)) => {
+                let from = self.location(ui);
                 self.open(path);
-                if matches!(self.flow, Flow::Idle)
-                    && let Some(section) = section
-                {
-                    self.jump_to_heading(&section);
+                let offset = section
+                    .filter(|_| matches!(self.flow, Flow::Idle))
+                    .and_then(|section| self.heading_offset(&section));
+                self.follow(from, offset);
+            }
+            Ok(Destination::Heading(section)) => {
+                if let Some(at) = self.heading_offset(&section) {
+                    self.follow(self.location(ui), Some(at));
                 }
             }
-            Ok(Destination::Heading(section)) => self.jump_to_heading(&section),
             Err(message) => self.flow = Flow::Notice(message.into()),
         }
     }
 
-    fn jump_to_heading(&mut self, section: &str) {
-        let tab = self.tabs.current_mut();
+    fn heading_offset(&mut self, section: &str) -> Option<usize> {
+        let tab = self.tabs.current();
         if section.is_empty() {
-            tab.editor.jump(0);
-            return;
+            return Some(0);
         }
         let headings = tab.editor.outline(&tab.document.source);
         if let Some(fragment) = links::fragment(section)
             && let Some((offset, _)) = links::anchors(&headings).find(|(_, id)| *id == fragment)
         {
-            tab.editor.jump(offset);
+            Some(offset)
         } else {
             self.flow = Flow::Notice("未找到链接指向的标题。".into());
+            None
         }
     }
 }

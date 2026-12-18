@@ -701,3 +701,81 @@ fn editor_shortcuts_are_inactive_outside_body_input() {
         }
     }
 }
+
+#[test]
+fn copying_code_keeps_whitespace_without_fences_or_language_in_each_view() {
+    let code = "  first()\n\n\treturn \"星光\"\n\n";
+    let source = format!("段首\n\n~~~python extra\n{code}~~~\n\n末段");
+    for view in ["即时视图", "阅读视图", "源码视图", "分栏模式"] {
+        let mut h = draft(&source);
+        h.ctx.set_locale(style::locale());
+        if view != "即时视图" {
+            select_view(&mut h, view);
+        }
+        let revision = h.app.tabs.current().revision;
+        if matches!(view, "源码视图" | "分栏模式") {
+            h.app
+                .tabs
+                .current_mut()
+                .editor
+                .jump(source.find("first").unwrap());
+            h.settle();
+            let caret = h.output().ime_area.unwrap();
+            h.key(Key::SelectAll);
+            h.settle();
+            h.secondary_click_at((caret.x + 4., caret.y + 4.));
+        } else {
+            h.secondary_click(Role::Label, code.strip_suffix('\n').unwrap());
+        }
+        h.settle();
+        assert!(
+            h.find(Role::MenuItem, "复制代码内容").is_some(),
+            "代码块菜单未打开 {view}"
+        );
+        assert_eq!(
+            h.click(Role::MenuItem, "复制代码内容").clipboard.as_deref(),
+            Some(code),
+            "{view}"
+        );
+        h.settle();
+        assert!(h.all(Role::Menu).is_empty());
+        assert_eq!(text(&h), source);
+        assert_eq!(h.app.tabs.current().revision, revision);
+        if matches!(view, "源码视图" | "分栏模式") {
+            assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some(source.as_str()));
+        }
+    }
+}
+
+#[test]
+fn copying_code_targets_the_clicked_block_including_an_unclosed_fence() {
+    let source = "普通段落\n\n~~~\n~~~\n\n~~~ts\n  const f = 42";
+    let mut h = draft(source);
+    select_view(&mut h, "源码视图");
+    for (label, expected) in [
+        ("普通", None),
+        ("~~~\n", Some("")),
+        ("const", Some("  const f = 42")),
+    ] {
+        h.app
+            .tabs
+            .current_mut()
+            .editor
+            .jump(source.find(label).unwrap());
+        h.settle();
+        let caret = h.output().ime_area.unwrap();
+        h.secondary_click_at((caret.x + 3., caret.y + 3.));
+        h.settle();
+        match expected {
+            None => assert!(h.find(Role::MenuItem, "复制代码内容").is_none()),
+            Some("") => assert!(h.get(Role::MenuItem, "复制代码内容").node.is_disabled()),
+            Some(value) => assert_eq!(
+                h.click(Role::MenuItem, "复制代码内容").clipboard.as_deref(),
+                Some(value)
+            ),
+        }
+        h.key(Key::Escape);
+        h.settle();
+        assert_eq!(text(&h), source);
+    }
+}

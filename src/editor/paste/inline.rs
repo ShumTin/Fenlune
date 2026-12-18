@@ -31,6 +31,12 @@ pub(super) fn image(tag: &StartTag<()>) -> String {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum MarkerFont {
+    Wingdings,
+    Other,
+}
+
 #[derive(Default)]
 pub(super) struct Style {
     bold: bool,
@@ -38,6 +44,8 @@ pub(super) struct Style {
     strike: bool,
     highlight: bool,
     pub word_list: Option<u32>,
+    pub word_marker: bool,
+    pub marker_font: Option<MarkerFont>,
 }
 
 impl Style {
@@ -48,7 +56,7 @@ impl Style {
             italic: matches!(name, b"em" | b"i"),
             strike: matches!(name, b"s" | b"del" | b"strike"),
             highlight: name == b"mark",
-            word_list: None,
+            ..Self::default()
         };
         // 浏览器和办公软件也会把行内格式直接写在 span 的样式中。
         let css = attr(tag, "style").unwrap_or_default().to_ascii_lowercase();
@@ -64,6 +72,14 @@ impl Style {
                 }
                 "font-style" => style.italic = matches!(value, "italic" | "oblique"),
                 "mso-highlight" => style.highlight = !matches!(value, "" | "none" | "auto"),
+                "font-family" => {
+                    let first = value.split(',').next().unwrap_or_default().trim();
+                    style.marker_font = Some(match first.trim_matches(['\'', '"']) {
+                        "wingdings" => MarkerFont::Wingdings,
+                        _ => MarkerFont::Other,
+                    });
+                }
+                "mso-list" if name == b"span" => style.word_marker = value == "ignore",
                 "mso-list" if name == b"p" => {
                     // Word 以 lfo 后的编号区分列表，编号所在的 span 只有 Ignore 样式。
                     style.word_list = value

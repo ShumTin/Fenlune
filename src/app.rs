@@ -10,6 +10,8 @@ use crate::style::{Icon, Palette};
 use crate::tabs::{Tab, Tabs};
 use crate::workflow::{self, CloseTarget, Flow};
 
+pub(crate) use self::navigation::Directions;
+use self::navigation::Navigation;
 use self::recovery::Recovery;
 use self::settings::Preferences;
 use self::shortcuts::Binding;
@@ -17,6 +19,7 @@ use self::window::WindowState;
 
 #[cfg(windows)]
 mod icon;
+mod navigation;
 mod recovery;
 mod settings;
 pub(crate) mod shortcuts;
@@ -53,8 +56,10 @@ pub(crate) struct Fenlune {
     pub(crate) tabs: Tabs,
     pub(crate) flow: Flow,
     pub(crate) reveal: Option<workflow::Reveal>,
+    pub(crate) delivery: workflow::Delivery,
     pub(crate) sidebar: Sidebar,
     recovery: Option<Recovery>,
+    navigation: Navigation,
     images: ImageCache,
     sidebar_width: Splitter,
     pub(crate) window: WindowState,
@@ -73,8 +78,10 @@ impl Default for Fenlune {
             tabs: Tabs::default(),
             flow: Flow::Idle,
             reveal: None,
+            delivery: workflow::Delivery::default(),
             sidebar: Sidebar::default(),
             recovery: None,
+            navigation: Navigation::default(),
             images: ImageCache::default(),
             sidebar_width: Splitter::new(210.),
             window: WindowState::default(),
@@ -143,11 +150,16 @@ impl Fenlune {
         }
     }
 
-    fn sidebar_action(&mut self, ui: &mut Ui<'_>, action: SideAction) {
-        self.floating = false;
+    pub(crate) fn sidebar_action(&mut self, ui: &mut Ui<'_>, action: SideAction) {
+        if !matches!(action, SideAction::Menu(_)) {
+            self.floating = false;
+        }
         match action {
+            SideAction::Menu(entry) => self.flow = Flow::SidebarMenu(entry),
             SideAction::Open(path) => self.open(path),
-            SideAction::File(path, command) => self.file_action(ui, path, command),
+            SideAction::File(path, command) => {
+                self.file_action(ui, path, command, workflow::FileReturn::Editor)
+            }
             SideAction::Trash => self.open_trash(ui),
             SideAction::OpenFolder => self.command(ui, workflow::Command::Folder),
             SideAction::Create(folder) => match self.tabs.create_in(&folder) {
@@ -158,7 +170,7 @@ impl Fenlune {
                 }
                 Err(err) => self.flow = Flow::Notice(format!("无法在该文件夹中新建文件。\n{err}")),
             },
-            SideAction::Jump(offset) => self.tabs.current_mut().editor.jump(offset),
+            SideAction::Jump(offset) => self.follow(self.location(ui), Some(offset)),
             SideAction::Error(message) => self.flow = Flow::Notice(message),
         }
     }
@@ -225,10 +237,15 @@ impl Fenlune {
         let docked = self.docked(ui);
         let colors = Palette::get(ui);
         let width = ui.available_width();
+        let height = if self.delivery.busy() {
+            (ui.theme().control_height_sm + 6.).max(31.)
+        } else {
+            31.
+        };
         ui.row().w_fill().h(1).bg(colors.line);
         ui.row()
             .w_fill()
-            .h(31)
+            .h(height)
             .px(12)
             .gap(10)
             .items_center()
@@ -254,6 +271,12 @@ impl Fenlune {
                 } else {
                     ui.text("已保存");
                 }
+                if self.delivery.visible() {
+                    if self.delivery.status(ui) && !tab.is_start() {
+                        self.tabs.current_mut().editor.activate();
+                    }
+                    return;
+                }
                 ui.spacer();
                 ui.text(format_args!("{} 字", tab.characters));
                 if width >= 475. {
@@ -269,8 +292,9 @@ impl Fenlune {
         let blocked = self.blocked();
         let line = Palette::get(ui).line;
         ui.column().w_fill().h(44).disabled(blocked).children(|ui| {
+            let directions = self.navigation.directions(&self.tabs);
             let tab = self.tabs.current_mut();
-            if let Some(command) = tab.editor.toolbar(ui, &tab.document) {
+            if let Some(command) = tab.editor.toolbar(ui, &tab.document, directions) {
                 self.pending = Some(DocumentAction::Title(TitleAction::File(command)));
             }
             if tab.editor.view != previous && editing(ui) {
@@ -311,14 +335,15 @@ impl Fenlune {
                                     let (source, base) = tab.document.editor_parts();
                                     let mut gallery =
                                         Gallery::new(&mut self.images, base, tab.editor.view);
-                                    if tab.editor.show(
+                                    if let Some(change) = tab.editor.show(
                                         ui,
                                         source,
                                         previous,
                                         &mut self.title,
                                         &mut gallery,
                                     ) {
-                                        tab.edited();
+                                        self.navigation.edited(tab, &change);
+                                        tab.apply_edit(change);
                                     }
                                 } else {
                                     tab.editor.inactive(ui, &mut tab.document.source);
@@ -328,10 +353,10 @@ impl Fenlune {
                     });
                 })
         });
-        if !start {
-            if !self.blocked() && !self.floating {
-                self.preferences.wheel_zoom(ui, &page);
-            }
+        if !start && !self.blocked() && !self.floating {
+            self.preferences.wheel_zoom(ui, &page);
+        }
+        if !start || self.delivery.visible() {
             self.status(ui);
         }
     }
@@ -366,11 +391,17 @@ impl Fenlune {
         if self.blocked() {
             return;
         }
-        if self.pending.is_none()
-            && self.title.state == TitleState::Idle
-            && let Some(command) = self.tabs.current().editor.take_input_shortcut(ui)
-        {
-            self.pending = Some(DocumentAction::Edit(command));
+        if self.pending.is_none() && self.title.state == TitleState::Idle {
+            self.pending = self
+                .take_navigation_shortcut(ui)
+                .map(|command| DocumentAction::Title(TitleAction::File(command)))
+                .or_else(|| {
+                    self.tabs
+                        .current()
+                        .editor
+                        .take_input_shortcut(ui)
+                        .map(DocumentAction::Edit)
+                });
         }
         if self.pending.is_none() && !self.tabs.current().is_start() && Binding::View.pressed(ui) {
             self.pending = Some(DocumentAction::View(self.tabs.current().editor.view.next()));
@@ -563,12 +594,15 @@ impl App for Fenlune {
                 recovery.checkpoint(&self.tabs);
             }
             self.preferences.show(ui, &mut self.tabs);
+            // 设置窗提交成功才更新主窗下载队列，切到手动时立即撤回尚未发出的请求。
+            self.images.set_remote(self.tabs.images.remote);
             return;
         }
         self.window.observe(ui);
         if self.tabs.pages.iter().all(Tab::is_start) {
             self.images = ImageCache::default();
         } else {
+            self.images.set_remote(self.tabs.images.remote);
             self.images.poll();
         }
         if let Some(recovery) = &mut self.recovery {
@@ -590,6 +624,7 @@ impl App for Fenlune {
         // 原图可以铺满窗口。先截住退出键，避免同时收起下面的查找栏或图片标记。
         let escape = viewing && ui.take_key(Key::Escape);
         ui.column().fill().children(|ui| self.workspace(ui));
+        self.images.finish_frame();
         if let Flow::Preview(preview) = &mut self.flow
             && (escape || ui.key("image-preview", |ui| preview.show(ui)))
         {
@@ -608,6 +643,9 @@ impl App for Fenlune {
             if let Err(message) = result {
                 self.flow = Flow::Notice(message);
             }
+        }
+        if !self.blocked() {
+            self.poll_delivery(ui);
         }
         self.prompt(ui);
         self.save_pending(ui);

@@ -1,9 +1,11 @@
 use cpui::{Align, Theme, Ui};
 
+use crate::app::Directions;
 use crate::app::shortcuts::Binding;
 use crate::document::Document;
-use crate::style::{Icon, Palette, menu_row};
-use crate::workflow::Command;
+use crate::reader::html::Html;
+use crate::style::{Icon, Palette, menu_row, tooltip};
+use crate::workflow::{Command, ExportFormat};
 
 use super::format::{HEADINGS, Mark};
 use super::insert::Insert;
@@ -51,7 +53,12 @@ impl View {
 }
 
 impl Editor {
-    pub fn toolbar(&mut self, ui: &mut Ui<'_>, document: &Document) -> Option<Command> {
+    pub fn toolbar(
+        &mut self,
+        ui: &mut Ui<'_>,
+        document: &Document,
+        directions: Directions,
+    ) -> Option<Command> {
         let colors = Palette::get(ui);
         let theme = Theme {
             foreground: colors.muted,
@@ -82,14 +89,18 @@ impl Editor {
                     ui.popover(&more)
                         .align(Align::End)
                         .children(|ui| {
-                            // 给三条分隔线和弹层边缘留出空间，小窗口优先收紧行间距。
                             let mut menu = ui.theme();
-                            let room = ((ui.window_size().1 - 56.) / 8.).floor();
+                            let extra = if directions.back || directions.forward {
+                                38.
+                            } else {
+                                0.
+                            };
+                            let room = ((ui.window_size().1 - 56. - extra) / 10.).floor();
                             menu.row_height = menu.row_height.min(room.max(menu.font_size + 6.));
                             ui.with_theme(menu, |ui| {
                                 ui.column()
                                     .min_w(184)
-                                    .children(|ui| self.document_menu(ui, document))
+                                    .children(|ui| self.document_menu(ui, document, directions))
                             })
                         })
                         .flatten()
@@ -176,7 +187,41 @@ impl Editor {
         }
     }
 
-    fn document_menu(&mut self, ui: &mut Ui<'_>, document: &Document) -> Option<Command> {
+    fn document_menu(
+        &mut self,
+        ui: &mut Ui<'_>,
+        document: &Document,
+        directions: Directions,
+    ) -> Option<Command> {
+        let mut action = None;
+        if directions.back || directions.forward {
+            ui.row().w_fill().items_center().gap(4).children(|ui| {
+                for (command, binding, label, enabled) in [
+                    (Command::Back, Binding::Back, "后退", directions.back),
+                    (
+                        Command::Forward,
+                        Binding::Forward,
+                        "前进",
+                        directions.forward,
+                    ),
+                ] {
+                    let hint = binding.hint(ui, label);
+                    if ui
+                        .button(label)
+                        .small()
+                        .ghost()
+                        .w_fill()
+                        .tooltip(hint)
+                        .disabled(!enabled)
+                        .clicked()
+                    {
+                        action = Some(command);
+                        ui.close_popover();
+                    }
+                }
+            });
+            ui.menu_separator();
+        }
         for view in [View::Read, View::Source, View::Split] {
             let selected = self.view == view;
             if menu_row(ui, selected.then_some(Icon::CHECK), |ui| {
@@ -190,12 +235,29 @@ impl Editor {
             }
         }
         ui.menu_separator();
-        let mut action = None;
-        if Icon::FILE_DOWN.menu(ui, "导出为 PDF").clicked() {
-            action = Some(Command::ExportPdf);
+        if Icon::SQUARE_CHECK.menu(ui, "检查当前文稿").clicked() {
+            action = Some(Command::CheckDocument);
         }
-        if Icon::FILE_DOWN.menu(ui, "导出为 HTML").clicked() {
-            action = Some(Command::ExportHtml);
+        for format in [
+            ExportFormat::Pdf,
+            ExportFormat::Html(Html::Standard),
+            ExportFormat::Html(Html::Offline),
+        ] {
+            let hint = match format {
+                ExportFormat::Html(Html::Standard) => Some("打开页面时浏览器可能加载网络图片"),
+                ExportFormat::Html(Html::Offline) => Some("嵌入本地图片，网络图片保留为链接"),
+                ExportFormat::Pdf => None,
+            };
+            let button = Icon::FILE_DOWN
+                .menu(ui, format.label())
+                .when_some(hint, |item, hint| item.aria_description(hint))
+                .response();
+            if let Some(hint) = hint {
+                tooltip(ui, &button, hint);
+            }
+            if button.clicked() {
+                action = Some(Command::Export(format));
+            }
         }
         ui.menu_separator();
         for (cmd, label, icon, binding) in [

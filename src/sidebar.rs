@@ -10,11 +10,15 @@ use crate::file::is_markdown;
 use crate::reader::Heading;
 use crate::style::{Icon, Palette, tooltip};
 
+pub(crate) use self::menu::FILE_MENU;
+use self::outline::Outline;
 use self::recent::Recent;
 use self::session::FolderSession;
 pub(crate) use self::splitter::Splitter;
 
 mod expansion;
+mod menu;
+mod outline;
 mod recent;
 mod session;
 mod splitter;
@@ -48,6 +52,7 @@ impl Default for FileGroups {
 }
 
 pub(crate) enum SideAction {
+    Menu(Entry),
     Open(PathBuf),
     File(PathBuf, FileAction),
     Trash,
@@ -82,13 +87,15 @@ enum EntryKind {
 }
 
 enum ItemAction {
+    Menu,
     Open,
     Create,
     CloseFolder,
     File(FileAction),
 }
 
-struct Entry {
+#[derive(Clone)]
+pub(crate) struct Entry {
     path: PathBuf,
     depth: usize,
     kind: EntryKind,
@@ -140,8 +147,7 @@ pub(crate) struct Sidebar {
     recent: Recent,
     session: FolderSession,
     entries: Vec<Entry>,
-    version: Option<(u64, u64)>,
-    headings: Vec<Heading>,
+    outline: Outline,
 }
 
 impl Sidebar {
@@ -296,54 +302,11 @@ impl Sidebar {
             ui.column().fill().children(|ui| match self.section {
                 Section::Files => ui.key("files", |ui| self.files(ui, tabs, active)),
                 Section::Outline => ui.key(("outline", active), |ui| {
-                    if self.version != Some((active, revision)) {
-                        self.headings = outline();
-                        self.version = Some((active, revision));
-                    }
-                    ui.column()
-                        .fill()
-                        .pt(12)
-                        .children(|ui| self.outline(ui, caret))
+                    self.outline
+                        .show(ui, tabs, (active, revision), caret, outline)
                 }),
             })
         })
-    }
-
-    fn outline(&self, ui: &mut Ui<'_>, caret: usize) -> Option<SideAction> {
-        if self.headings.is_empty() {
-            ui.column().px(20).py(6).children(|ui| {
-                ui.text("暂无标题").muted();
-            });
-            return None;
-        }
-        let current = self
-            .headings
-            .partition_point(|h| h.offset <= caret)
-            .checked_sub(1);
-        let mut action = None;
-        ui.list(self.headings.len())
-            .h_fill()
-            .row_height(OUTLINE_ROW)
-            .show(|ui, index| {
-                let heading = &self.headings[index];
-                let title = if heading.title.trim().is_empty() {
-                    "无标题"
-                } else {
-                    &heading.title
-                };
-                let item = Item {
-                    label: title,
-                    path: None,
-                    indent: 14 * (heading.level - 1),
-                    kind: None,
-                    selected: Some(index) == current,
-                    dirty: false,
-                };
-                if item.show(ui).is_some() {
-                    action = Some(SideAction::Jump(heading.offset));
-                }
-            });
-        action
     }
 
     fn files(&mut self, ui: &mut Ui<'_>, tabs: &[TabInfo<'_>], active: u64) -> Option<SideAction> {
@@ -429,6 +392,13 @@ impl Sidebar {
             .show(|ui, row| {
                 let path = &self.recent.paths[row];
                 match show_path(ui, path, 0, EntryKind::Recent, tabs, active) {
+                    Some(ItemAction::Menu) => {
+                        action = Some(SideAction::Menu(Entry {
+                            path: path.clone(),
+                            kind: EntryKind::Recent,
+                            depth: 0,
+                        }))
+                    }
                     Some(ItemAction::Open) => action = Some(SideAction::Open(path.clone())),
                     Some(ItemAction::File(command)) => {
                         action = Some(SideAction::File(path.clone(), command))
@@ -462,6 +432,7 @@ impl Sidebar {
                     show_path(ui, &entry.path, indent, entry.kind, tabs, active)
                 });
                 match clicked {
+                    Some(ItemAction::Menu) => action = Some(SideAction::Menu(entry.clone())),
                     Some(ItemAction::CloseFolder) => close = Some(index),
                     Some(ItemAction::File(command)) => {
                         action = Some(SideAction::File(entry.path.clone(), command))
@@ -639,16 +610,17 @@ impl Item<'_> {
                 }
                 ui.with_theme(theme, |ui| self.link(ui))
             });
-        if !composing
-            && (folder && self.indent == 0
-                || matches!(self.kind, Some(EntryKind::File | EntryKind::Recent)))
-        {
-            let theme = ui.theme().with_font_size(13.);
-            if let Some(menu) = ui.with_theme(theme, |ui| {
-                ui.context_menu(&link)
-                    .children(|ui| self.context_menu(ui))
-                    .or_else(|| ui.context_menu(&row).children(|ui| self.context_menu(ui)))
-            }) {
+        if !composing && let Some(kind) = self.kind {
+            if link.focused() && crate::app::shortcuts::sidebar_menu_pressed(ui) {
+                return Some(ItemAction::Menu);
+            }
+            if (!folder || self.indent == 0)
+                && let Some(menu) = ui.with_theme(ui.theme().with_font_size(13.), |ui| {
+                    ui.context_menu(&link)
+                        .children(|ui| kind.context_menu(ui))
+                        .or_else(|| ui.context_menu(&row).children(|ui| kind.context_menu(ui)))
+                })
+            {
                 return menu;
             }
         }
@@ -661,37 +633,6 @@ impl Item<'_> {
         }
         (link.clicked() || link.changed() || ui.key_pressed_on(&link, Key::Enter) || row.clicked())
             .then_some(ItemAction::Open)
-    }
-
-    fn context_menu(&self, ui: &mut Ui<'_>) -> Option<ItemAction> {
-        if !matches!(self.kind, Some(EntryKind::File | EntryKind::Recent)) {
-            return Icon::X
-                .menu(ui, "关闭文件夹")
-                .clicked()
-                .then_some(ItemAction::CloseFolder);
-        }
-        if Icon::FILE.menu(ui, "打开").clicked() {
-            return Some(ItemAction::Open);
-        }
-        if Icon::PENCIL.menu(ui, "重命名").clicked() {
-            return Some(ItemAction::File(FileAction::Rename));
-        }
-        if Icon::COPY.menu(ui, "复制路径").clicked() {
-            return Some(ItemAction::File(FileAction::CopyPath));
-        }
-        if Icon::FOLDER_OPEN.menu(ui, "在资源管理器中显示").clicked() {
-            return Some(ItemAction::File(FileAction::Reveal));
-        }
-        ui.menu_separator();
-        if self.kind == Some(EntryKind::Recent) && Icon::X.menu(ui, "从最近打开移除").clicked()
-        {
-            return Some(ItemAction::File(FileAction::Forget));
-        }
-        Icon::TRASH_2
-            .menu(ui, "删除")
-            .danger()
-            .clicked()
-            .then_some(ItemAction::File(FileAction::Delete))
     }
 
     fn create_button(&self, ui: &mut Ui<'_>) -> bool {

@@ -3,12 +3,17 @@ use std::fs;
 use std::io::{self, Write};
 #[cfg(windows)]
 use std::os::windows::ffi::OsStrExt;
-use std::path::{Path, PathBuf, absolute};
+use std::path::{Path, PathBuf};
 use tempfile::NamedTempFile;
 #[cfg(windows)]
 use windows_sys::Win32::Storage::FileSystem::MoveFileW;
 
+mod export;
+mod local;
 pub(crate) mod trash;
+
+pub(crate) use export::{Control, Export, Rendered, StagedExport};
+pub(crate) use local::local_reference;
 
 pub(crate) fn local_path(path: &Path) -> bool {
     path.is_absolute()
@@ -92,6 +97,18 @@ pub(crate) struct Format {
 }
 
 impl Format {
+    pub fn encoding(&self) -> &'static str {
+        if self.bom { "UTF-8 BOM" } else { "UTF-8" }
+    }
+
+    pub fn line_ending(&self) -> &'static str {
+        match self.ending {
+            Ending::Lf => "LF",
+            Ending::Crlf => "CRLF",
+            Ending::Mixed => "混合",
+        }
+    }
+
     pub fn encode(&self, source: &str) -> Vec<u8> {
         let mut text = String::with_capacity(source.len());
         if self.bom {
@@ -208,37 +225,65 @@ fn verify(target: &Path, original: &Snapshot) -> Result<(), FileError> {
     }
 }
 
-// 先检查用户选择的文件名和解析后的真实目标，生成期间再以快照保护已有文件。
+#[cfg(test)]
 pub(crate) fn export(
     path: &Path,
     extension: &str,
     render: impl FnOnce() -> Result<Vec<u8>, String>,
 ) -> Result<(), String> {
-    let path = absolute(path).map_err(|e| e.to_string())?;
-    let target = resolve(&path).map_err(|e| e.to_string())?;
-    for name in [&path, &target] {
-        if !name
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
-            || name
-                .file_name()
-                .is_some_and(|name| name.as_encoded_bytes().contains(&b':'))
-        {
-            return Err(format!("请选择扩展名为 .{extension} 的文件。"));
+    Export::prepare(path, extension)?
+        .stage(&render()?)?
+        .commit()
+}
+
+// 保留用户选定目标时的状态，等待确认或渲染期间出现的文件也不能被覆盖。
+pub(crate) struct Destination {
+    target: PathBuf,
+    original: Option<Snapshot>,
+}
+
+impl Destination {
+    pub fn capture(target: PathBuf) -> io::Result<Self> {
+        let original = match Snapshot::read(&target) {
+            Ok(snapshot) => Some(snapshot),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
+        Ok(Self { target, original })
+    }
+
+    pub fn write(&self, path: &Path, bytes: Vec<u8>) -> Result<Snapshot, FileError> {
+        if resolve(path)? != self.target {
+            return Err(FileError::Conflict);
         }
+        write(self.target.clone(), bytes, self.original.as_ref())
     }
-    let original = match Snapshot::read(&target) {
-        Ok(snapshot) => Some(snapshot),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-        Err(e) => return Err(e.to_string()),
-    };
-    let bytes = render()?;
-    if original.is_none() && target.try_exists().map_err(|e| e.to_string())? {
-        return Err("导出期间已创建同名文件，请选择其他路径。".into());
+}
+
+fn stage(
+    target: &Path,
+    fill: impl FnOnce(&mut fs::File) -> io::Result<()>,
+) -> io::Result<NamedTempFile> {
+    let dir = target
+        .parent()
+        .ok_or(io::Error::from(io::ErrorKind::InvalidInput))?;
+    let mut temp = NamedTempFile::new_in(dir)?;
+    fill(temp.as_file_mut())?;
+    temp.as_file().sync_all()?;
+    Ok(temp)
+}
+
+// 窗口、会话及自动恢复数据由程序管理，不在重写前读取整个旧副本。
+pub(crate) fn store(target: &Path, bytes: &[u8]) -> io::Result<()> {
+    let exists = target.try_exists()?;
+    let temp = stage(target, |file| file.write_all(bytes))?;
+    if exists {
+        temp.persist(target).map_err(|error| error.error)?;
+    } else {
+        temp.persist_noclobber(target)
+            .map_err(|error| error.error)?;
     }
-    write(target, bytes, original.as_ref())
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+    Ok(())
 }
 
 pub(crate) fn write(
@@ -246,25 +291,26 @@ pub(crate) fn write(
     bytes: Vec<u8>,
     original: Option<&Snapshot>,
 ) -> Result<Snapshot, FileError> {
-    let dir = target
-        .parent()
-        .ok_or(io::Error::from(io::ErrorKind::InvalidInput))?;
-    let exists = original.is_some() || target.try_exists()?;
-    let mut temp = NamedTempFile::new_in(dir)?;
-    temp.write_all(&bytes)?;
-    temp.as_file().sync_all()?;
-
-    // 在替换前最后一次比对，另存为全新文件时也不能覆盖并发创建的文件。
-    if let Some(original) = original {
-        verify(&target, original)?;
-    }
-    if exists {
-        temp.persist(&target).map_err(|error| error.error)?;
-    } else {
-        temp.persist_noclobber(&target)
-            .map_err(|error| error.error)?;
-    }
+    let temp = stage(&target, |file| file.write_all(&bytes))?;
+    commit(temp, &target, original)?;
     Ok(Snapshot { target, bytes })
+}
+
+fn commit(
+    temp: NamedTempFile,
+    target: &Path,
+    original: Option<&Snapshot>,
+) -> Result<(), FileError> {
+    if let Some(original) = original {
+        verify(target, original)?;
+        temp.persist(target).map_err(|error| error.error)?;
+    } else if let Err(error) = temp.persist_noclobber(target) {
+        if error.error.kind() == io::ErrorKind::AlreadyExists || target.try_exists()? {
+            return Err(FileError::Conflict);
+        }
+        return Err(error.error.into());
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -65,7 +65,7 @@ impl WindowState {
             return;
         }
         let text = format!("{} {} {} {} {}\n", r.x, r.y, r.w, r.h, self.maximized);
-        let _ = file::write(path.clone(), text.into_bytes(), None);
+        let _ = file::store(path, text.as_bytes());
     }
 
     fn restore_bounds(&self, ui: &Ui<'_>) -> Option<Rect> {

@@ -29,7 +29,12 @@ pub(super) struct Fonts {
 }
 
 impl Fonts {
-    pub fn load(pdf: &mut Pdf, next: &mut Ref, mut needed: BTreeSet<char>) -> Result<Self, String> {
+    pub fn load(
+        pdf: &mut Pdf,
+        next: &mut Ref,
+        mut needed: BTreeSet<char>,
+        source: &str,
+    ) -> Result<Self, String> {
         let dir = env::var_os("WINDIR")
             .map(PathBuf::from)
             .ok_or("未找到 Windows 系统目录。")?
@@ -93,8 +98,15 @@ impl Fonts {
             }
         }
         if let Some(ch) = needed.first() {
+            let position = source
+                .find(*ch)
+                .map(|at| {
+                    let line = source[..at].bytes().filter(|&b| b == b'\n').count() + 1;
+                    format!("第 {line} 行，")
+                })
+                .unwrap_or_default();
             return Err(format!(
-                "本机没有可嵌入的字体来显示字符“{ch}”（U+{:04X}）。",
+                "{position}本机没有可嵌入的字体来显示字符“{ch}”（U+{:04X}）。",
                 *ch as u32
             ));
         }

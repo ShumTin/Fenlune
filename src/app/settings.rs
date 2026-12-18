@@ -71,10 +71,13 @@ enum Target {
     WheelZoom,
     Location,
     Directory,
+    RemoteImages,
     DeleteMethod,
     ConfirmDelete,
     TrashDirectory,
     DefaultView,
+    BodyWidth,
+    LineSpacing,
     AutoPair,
     ContinueLists,
     Indent,
@@ -90,10 +93,16 @@ impl Target {
             | Self::WheelZoom
             | Self::Location
             | Self::Directory
+            | Self::RemoteImages
             | Self::DeleteMethod
             | Self::ConfirmDelete
             | Self::TrashDirectory => Page::General,
-            Self::DefaultView | Self::AutoPair | Self::ContinueLists | Self::Indent => Page::Editor,
+            Self::DefaultView
+            | Self::BodyWidth
+            | Self::LineSpacing
+            | Self::AutoPair
+            | Self::ContinueLists
+            | Self::Indent => Page::Editor,
             Self::Binding(..) => Page::Keys,
             Self::About => Page::About,
         }
@@ -543,6 +552,11 @@ impl Panel {
                 Target::Directory,
             ),
             (
+                "网络图片",
+                "常规 图片与截图 联网 隐私 远程 可见时自动加载 点击后加载 手动下载",
+                Target::RemoteImages,
+            ),
+            (
                 "删除方式",
                 "常规 文件与回收站 默认删除方式 系统回收站 fenlune 永久删除 delete trash",
                 Target::DeleteMethod,
@@ -561,6 +575,16 @@ impl Panel {
                 "默认打开视图",
                 "编辑器 即时模式 源码视图 阅读视图 分栏模式 view",
                 Target::DefaultView,
+            ),
+            (
+                "正文宽度",
+                "编辑器 排版 列宽 较窄 标准 较宽 随窗口 width",
+                Target::BodyWidth,
+            ),
+            (
+                "正文行距",
+                "编辑器 排版 行高 紧凑 标准 宽松 spacing",
+                Target::LineSpacing,
             ),
             ("缩进宽度", "编辑器 空格 2 4 tab indent", Target::Indent),
             (

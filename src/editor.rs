@@ -5,10 +5,11 @@ use cpui::{CursorIcon, Element, Key, Rect, Response, Shortcut, TextInput, Ui};
 
 use crate::app::shortcuts::Binding;
 use crate::reader::{Reader, hit};
-use crate::style::Palette;
+use crate::style::{PageLayout, Palette};
 
 use self::format::Edit;
 use self::history::History;
+pub(crate) use self::history::TextUpdate;
 pub(crate) use self::link::image_reference;
 pub(crate) use self::link::{Decision as LinkDecision, Link};
 use self::live::Paragraph;
@@ -51,10 +52,11 @@ mod shortcut_tests;
 mod split_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod update_tests;
 
 const BLOCK_PADDING: f32 = 8.;
 const PAGE_PADDING_X: f32 = 24.;
-const MAX_TEXT_WIDTH: f32 = 700.;
 
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum View {
@@ -92,6 +94,7 @@ pub(crate) struct EditorSettings {
     pub auto_pair: bool,
     pub continue_lists: bool,
     pub indent: Indent,
+    pub layout: PageLayout,
 }
 
 impl Default for EditorSettings {
@@ -101,6 +104,7 @@ impl Default for EditorSettings {
             auto_pair: true,
             continue_lists: true,
             indent: Indent::default(),
+            layout: PageLayout::default(),
         }
     }
 }
@@ -125,6 +129,7 @@ pub(crate) struct Editor {
     scroll: Option<f32>,
     page_scroll: Option<(usize, f32)>,
     page_font_size: f32,
+    page_layout: PageLayout,
     active: Option<live::ActiveParagraph>,
     drag: Option<live::Drag>,
     focus_pending: bool,
@@ -159,11 +164,22 @@ impl Editor {
         self.reveal(offset..offset);
     }
 
-    fn reveal(&mut self, selection: Range<usize>) {
+    pub(crate) fn reveal(&mut self, selection: Range<usize>) {
         self.activate();
         self.jump_to = Some(selection);
         self.scroll = None;
         self.page_scroll = None;
+    }
+
+    pub(crate) fn location(&self, ui: &Ui<'_>) -> Range<usize> {
+        if self.view == View::Read
+            && let Some((row, _)) = self.page_scroll
+            && let Some(block) = self.reader.as_ref().and_then(|r| r.blocks.get(row))
+        {
+            let at = block.range.start;
+            return at..at;
+        }
+        self.selection(ui)
     }
 
     pub fn caret(&self, ui: &Ui<'_>) -> usize {
@@ -338,6 +354,7 @@ impl Editor {
             self.scroll = Some(ui.scroll_offset(&input));
         }
         let width = ui.window_size().0;
+        let limit = self.settings.layout.width.limit(ui);
         // 保留控件标识和原宽度，后台文稿不接收输入，也无需重新折行。
         ui.row()
             .absolute()
@@ -346,7 +363,7 @@ impl Editor {
             .overflow_hidden()
             .children(|ui| {
                 ui.column().fill().children(|ui| {
-                    source_area(ui, |ui| {
+                    source_area(ui, limit, |ui| {
                         hidden_input(ui.textarea(source).unframed().h_fill().read_only());
                     })
                 });
@@ -357,10 +374,8 @@ impl Editor {
             });
     }
 
-    fn replay(&mut self, ui: &mut Ui<'_>, source: &mut String) -> bool {
-        let Some(input) = self.input else {
-            return false;
-        };
+    fn replay(&mut self, ui: &mut Ui<'_>, source: &mut String) -> Option<TextUpdate> {
+        let input = self.input?;
         let field = self.editing_field();
         for (key, command) in [
             (Key::Undo, HistoryAction::Undo),
@@ -371,37 +386,57 @@ impl Editor {
             }
             ui.take_key(key);
         }
-        let Some(command) = self.history_action.take() else {
-            return false;
-        };
+        let command = self.history_action.take()?;
         if self.view == View::Read || !ui.input().preedit.is_empty() {
-            return false;
+            return None;
         }
-        let selected = match command {
+        let (range, change) = match command {
             HistoryAction::Undo => self.history.undo(source),
             HistoryAction::Redo => self.history.redo(source),
-        };
-        let Some(range) = selected else { return false };
+        }?;
         ui.select_text(&input, range);
-        self.snapshot = None;
-        self.reader = None;
+        // 撤销和重做时只将本次差量同步到旧稿，避免复制整篇长文。
+        if let (
+            Some(old),
+            TextUpdate::Line {
+                inserted,
+                removed_bytes,
+                ..
+            },
+        ) = (&mut self.snapshot, &change)
+        {
+            old.replace_range(
+                inserted.start..inserted.start + removed_bytes,
+                &source[inserted.clone()],
+            );
+        } else {
+            self.snapshot = None;
+        }
         self.activate();
-        true
+        Some(change)
     }
 
-    fn record(&mut self, ui: &Ui<'_>, source: &str, before: Range<usize>) {
+    fn record(&mut self, ui: &Ui<'_>, source: &str, before: Range<usize>) -> TextUpdate {
         let after = self.selection(ui);
-        let insertion = self
-            .snapshot
-            .as_mut()
-            .and_then(|old| self.history.record(old, source, before, after));
-        if let Some(range) = insertion
+        self.snapshot.as_mut().map_or(TextUpdate::Rebuild, |old| {
+            self.history.record(old, source, before, after)
+        })
+    }
+
+    fn update_reader(&mut self, source: &str, change: &TextUpdate) {
+        if let TextUpdate::Line {
+            inserted,
+            removed_bytes,
+            ..
+        } = change
             && let Some(reader) = self.reader.as_mut()
-            && reader.try_insert(source, range)
+            && reader.try_edit(source, inserted.clone(), *removed_bytes)
         {
+            live::shift_rows(&mut self.live_rows, inserted, *removed_bytes);
             return;
         }
         self.reader = None;
+        self.live_rows.clear();
     }
 
     pub fn show(
@@ -411,13 +446,14 @@ impl Editor {
         previous: View,
         title: &mut title::FileTitle,
         gallery: &mut Gallery<'_>,
-    ) -> bool {
+    ) -> Option<TextUpdate> {
         let naming = title.state == title::TitleState::Blur;
         // 点击导航控件可能早于本帧文字写回，保留组词或刚上屏时的输入目标。
         if !naming
             && !self.search.focused
             && let Some(input) = self.editing_field()
-            && (!ui.input().preedit.is_empty() || !ui.input().text.is_empty() && input.focused())
+            && input.focused()
+            && (!ui.input().preedit.is_empty() || !ui.input().text.is_empty())
         {
             ui.focus(&input);
         }
@@ -438,7 +474,11 @@ impl Editor {
             }
         }
         self.document_boundary(ui, source.len());
-        let replayed = !naming && self.replay(ui, source);
+        let replayed = if naming {
+            None
+        } else {
+            self.replay(ui, source)
+        };
         let jump = self.jump_to.take();
         if let (Some(selection), Some(input)) = (&jump, self.input) {
             ui.select_text(&input, selection.clone());
@@ -477,13 +517,21 @@ impl Editor {
             if focus && self.view == View::Live {
                 ui.focus(&input);
             }
-            if input.changed() {
-                self.record(ui, source, before);
-            }
-            let changed = input.changed() || replayed;
+            let change = if input.changed() {
+                let edit = self.record(ui, source, before);
+                // 同一帧既撤销又输入，后一处偏移针对的是中间版本。
+                Some(if replayed.is_some() {
+                    TextUpdate::Rebuild
+                } else {
+                    edit
+                })
+            } else {
+                replayed
+            };
+            let changed = change.is_some();
             let rows_before = self.live_rows.len();
-            if changed {
-                self.live_rows.clear();
+            if let Some(edit) = &change {
+                self.update_reader(source, edit);
                 self.search.invalidate();
             }
             if self.view.shows_source() {
@@ -499,7 +547,7 @@ impl Editor {
                     }
                 }
                 if self.view == View::Source {
-                    return changed;
+                    return change;
                 }
                 let line = ui.theme().border;
                 ui.column().w(1).h_fill().bg(line);
@@ -509,16 +557,18 @@ impl Editor {
             }
             // CPUI 首次创建输入框时光标在文末，待定位生效后再判断首段能否即时编辑。
             if opening && self.view == View::Live {
-                return changed;
+                return change;
             }
             let positioning = self.active.is_some_and(|p| p.positioning);
             let Some((list, index)) = self.preview(ui, source, &input, title, gallery) else {
-                return changed;
+                return change;
             };
             let moved = (self.view == View::Split || input.focused() || self.search.focused)
                 && caret != self.caret(ui);
             let font_size = ui.theme().font_size;
-            let resized = self.page_font_size != font_size;
+            let resized =
+                self.page_font_size != font_size || self.page_layout != self.settings.layout;
+            self.page_layout = self.settings.layout;
             self.page_font_size = font_size;
             if jump.as_ref().is_some_and(|range| range.end == source.len()) {
                 ui.scroll_to_end(&list);
@@ -553,7 +603,7 @@ impl Editor {
                 ui.set_top_row(&list, row, offset);
             }
             self.page_scroll = Some(ui.top_row(&list));
-            changed
+            change
         })
     }
 
@@ -589,17 +639,19 @@ impl Editor {
             selection.range()
         };
         // 用同栏正文输入框的实际宽度限幅，避免上一帧大图反过来撑大预览区。
-        gallery.viewport = input.rect().w.clamp(1., MAX_TEXT_WIDTH);
+        let limit = self.settings.layout.width.limit(ui);
+        gallery.viewport = input.rect().w.clamp(1., limit);
         let reader = self.reader.get_or_insert_with(|| Reader::parse(source));
         if matches!(self.view, View::Read | View::Split) {
             let index = reader.block_at(selection.caret);
-            let list = page(ui, reader, |ui, row| {
+            let list = page(ui, reader, limit, |ui, row| {
                 if row == 0 && self.view == View::Read {
-                    title.show_reading(ui);
+                    title.show_reading(ui, limit);
                 }
-                let link = reader.blocks[row].show(ui, |ui, picture| {
-                    gallery.show(ui, picture);
-                });
+                let link =
+                    reader.blocks[row].show(ui, self.settings.layout.spacing, |ui, picture| {
+                        gallery.show(ui, picture);
+                    });
                 if let Some(address) = link {
                     self.open_link = Some(address);
                 }
@@ -663,6 +715,7 @@ impl Editor {
         title: &mut title::FileTitle,
     ) -> Response {
         let width = ui.window_size().0;
+        let limit = self.settings.layout.width.limit(ui);
         let pane = ui.column().fill();
         let pane = if self.view.shows_source() {
             pane
@@ -670,10 +723,10 @@ impl Editor {
             pane.absolute().inset(0).offset(-width, 0)
         };
         let (input, area) = pane.children_with_response(|ui| {
-            source_area(ui, |ui| {
+            source_area(ui, limit, |ui| {
                 match self.view {
-                    View::Source => title.show(ui),
-                    View::Split => title.show_reading(ui),
+                    View::Source => title.show(ui, limit),
+                    View::Split => title.show_reading(ui, limit),
                     View::Live | View::Read => {}
                 }
                 let len = source.len();
@@ -737,18 +790,23 @@ fn source_bounds(ui: &Ui<'_>, input: &Response) -> Rect {
     bounds
 }
 
-fn source_area<T>(ui: &mut Ui<'_>, build: impl FnOnce(&mut Ui<'_>) -> T) -> T {
+fn source_area<T>(ui: &mut Ui<'_>, limit: f32, build: impl FnOnce(&mut Ui<'_>) -> T) -> T {
     ui.column()
         .fill()
         .self_center()
-        .max_w(MAX_TEXT_WIDTH + 2. * PAGE_PADDING_X)
+        .max_w(limit + 2. * PAGE_PADDING_X)
         .px(PAGE_PADDING_X)
         .pt(28)
         .pb(18)
         .children(build)
 }
 
-fn page(ui: &mut Ui<'_>, reader: &Reader, mut show: impl FnMut(&mut Ui<'_>, usize)) -> Response {
+fn page(
+    ui: &mut Ui<'_>,
+    reader: &Reader,
+    limit: f32,
+    mut show: impl FnMut(&mut Ui<'_>, usize),
+) -> Response {
     // 连续列表项共用正文行距，原文的空行仍保留段间距。
     let padding_after = |row: usize| match reader.blocks.get(row..row + 2) {
         Some([a, b]) if b.follows_list_item(a) || b.table_row().is_some_and(|r| r.index > 0) => 0.,
@@ -771,7 +829,7 @@ fn page(ui: &mut Ui<'_>, reader: &Reader, mut show: impl FnMut(&mut Ui<'_>, usiz
                 })
                 .pb(padding_after(row))
                 .children(|ui| {
-                    ui.column().w_fill().max_w(MAX_TEXT_WIDTH).children(|ui| {
+                    ui.column().w_fill().max_w(limit).children(|ui| {
                         if let Some(grid) = reader.blocks[row].table_row() {
                             tables.show(ui, row, grid, None, |ui| show(ui, row));
                         } else {

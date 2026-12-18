@@ -25,7 +25,7 @@ fn inserting_plain_text_keeps_every_source_range_equal_to_a_full_parse() {
         let pos = source.find(left).unwrap() + left.len();
         source.insert_str(pos, text);
         assert!(
-            reader.try_insert(&source, pos..pos + text.len()),
+            reader.try_edit(&source, pos..pos + text.len(), 0),
             "{source}"
         );
         assert_eq!(reader, Reader::parse(&source));
@@ -54,7 +54,7 @@ fn uncertain_edits_leave_the_old_parse_untouched() {
         let new = format!("{left}{insertion}{right}");
         let mut reader = Reader::parse(&old);
         assert!(
-            !reader.try_insert(&new, left.len()..left.len() + insertion.len()),
+            !reader.try_edit(&new, left.len()..left.len() + insertion.len(), 0),
             "{old}"
         );
         assert_eq!(reader, Reader::parse(&old));
@@ -422,7 +422,7 @@ impl App for Reader {
     fn ui(&mut self, ui: &mut Ui<'_>) {
         ui.column().fill().children(|ui| {
             for block in &self.blocks {
-                block.show(ui, |ui, picture| {
+                block.show(ui, Default::default(), |ui, picture| {
                     ui.text(format_args!("{}（{}）", picture.alt, picture.target));
                 });
             }

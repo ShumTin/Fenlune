@@ -5,10 +5,11 @@ use std::path::Path;
 use cpui::{Action, Appearance, Keymap, Shortcut};
 
 use crate::app::shortcuts::{self, Binding};
-use crate::document::images::{Location, Settings};
+use crate::document::images::{Location, RemoteImages, Settings};
 use crate::editor::{EditorSettings, Indent, View};
 use crate::file::trash::{DeleteMethod, TrashSettings};
 use crate::file::{self, FileError, Snapshot};
+use crate::style::{BodyWidth, LineSpacing};
 
 use super::general::General;
 
@@ -61,6 +62,13 @@ pub(super) fn load(root: &Path) -> (Look, EditorSettings, TrashSettings) {
             ("continue_lists", value) => {
                 editor.continue_lists = value.parse().unwrap_or(editor.continue_lists)
             }
+            ("body_width", "narrow") => editor.layout.width = BodyWidth::Narrow,
+            ("body_width", "standard") => editor.layout.width = BodyWidth::Standard,
+            ("body_width", "wide") => editor.layout.width = BodyWidth::Wide,
+            ("body_width", "window") => editor.layout.width = BodyWidth::Window,
+            ("line_spacing", "compact") => editor.layout.spacing = LineSpacing::Compact,
+            ("line_spacing", "standard") => editor.layout.spacing = LineSpacing::Standard,
+            ("line_spacing", "loose") => editor.layout.spacing = LineSpacing::Loose,
             ("indent_width", "2") => editor.indent = Indent::Two,
             ("indent_width", "4") => editor.indent = Indent::Four,
             ("delete_method", "fenlune") => trash.method = DeleteMethod::Fenlune,
@@ -98,7 +106,10 @@ pub(super) fn reset_general(
         None
     };
     let images = if current.images != defaults.images {
-        Reset::prepare(&root.join("images.ini"), &["location", "directory"])?
+        Reset::prepare(
+            &root.join("images.ini"),
+            &["location", "directory", "remote"],
+        )?
     } else {
         None
     };
@@ -226,6 +237,23 @@ pub(super) fn save_editor(
             fields.push((key, Some(if current { "true" } else { "false" })));
         }
     }
+    if settings.layout.width != previous.layout.width {
+        let width = match settings.layout.width {
+            BodyWidth::Narrow => "narrow",
+            BodyWidth::Standard => "standard",
+            BodyWidth::Wide => "wide",
+            BodyWidth::Window => "window",
+        };
+        fields.push(("body_width", Some(width)));
+    }
+    if settings.layout.spacing != previous.layout.spacing {
+        let spacing = match settings.layout.spacing {
+            LineSpacing::Compact => "compact",
+            LineSpacing::Standard => "standard",
+            LineSpacing::Loose => "loose",
+        };
+        fields.push(("line_spacing", Some(spacing)));
+    }
     if settings.indent != previous.indent {
         let width = match settings.indent {
             Indent::Two => "2",
@@ -242,6 +270,13 @@ pub(super) fn save_images(
     previous: &Settings,
 ) -> Result<(), FileError> {
     let mut fields = Vec::new();
+    if settings.remote != previous.remote {
+        let value = match settings.remote {
+            RemoteImages::Visible => "visible",
+            RemoteImages::Click => "click",
+        };
+        fields.push(("remote", Some(value)));
+    }
     if settings.location != previous.location {
         let value = match settings.location {
             Location::Shared => "shared",
