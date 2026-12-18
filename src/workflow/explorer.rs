@@ -31,7 +31,7 @@ impl Reveal {
         Self::start(waker, move || reveal(&path))
     }
 
-    pub(super) fn url(waker: Waker, address: String) -> Result<Self, String> {
+    pub(crate) fn url(waker: Waker, address: String) -> Result<Self, String> {
         Self::start(waker, move || open_url(&address))
     }
 

@@ -1,8 +1,16 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(windows)]
+use std::ptr::null_mut;
 use std::{env, path::PathBuf};
 
 use cpui::Options;
+#[cfg(windows)]
+use fenlune::integration::update;
+#[cfg(windows)]
+use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONWARNING, MB_OK, MessageBoxW};
+#[cfg(windows)]
+use windows_sys::core::w;
 
 use crate::app::Fenlune;
 use crate::data::DataRoot;
@@ -64,8 +72,32 @@ fn window_options(app: &Fenlune) -> Options {
     }
 }
 
+#[cfg(windows)]
+fn update_warning(message: &str) {
+    let text: Vec<_> = message.encode_utf16().chain([0]).collect();
+    // 仅辅助进程没有主窗口，直接显示失败原因。
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            text.as_ptr(),
+            w!("Fenlune 更新未完成"),
+            MB_OK | MB_ICONWARNING,
+        );
+    }
+}
+
 fn main() -> Result<(), cpui::Error> {
-    let path = env::args_os().nth(1).map(PathBuf::from);
+    let mut args = env::args_os().skip(1);
+    let path = args.next().map(PathBuf::from);
+    #[cfg(windows)]
+    if path.as_deref().and_then(|p| p.to_str()) == Some("--fenlune-apply") {
+        if let Err(err) = update::apply(&args.collect::<Vec<_>>()) {
+            update_warning(&err.to_string());
+        }
+        return Ok(());
+    }
     let app = launch_with_data(path, DataRoot::current());
+    #[cfg(windows)]
+    let app = app.enable_updates();
     cpui::run(window_options(&app), app)
 }

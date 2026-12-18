@@ -28,6 +28,8 @@ mod keys;
 mod store;
 #[cfg(test)]
 mod tests;
+#[cfg(windows)]
+mod updates;
 
 const SIZE: (f32, f32) = (960., 680.);
 const MIN: (f32, f32) = (660., 400.);
@@ -95,6 +97,8 @@ enum Target {
     Binding(Binding),
     #[cfg(windows)]
     Association,
+    #[cfg(windows)]
+    Update,
     About,
 }
 
@@ -119,7 +123,7 @@ impl Target {
             | Self::Indent => Page::Editor,
             Self::Binding(..) => Page::Keys,
             #[cfg(windows)]
-            Self::Association => Page::About,
+            Self::Association | Self::Update => Page::About,
             Self::About => Page::About,
         }
     }
@@ -143,6 +147,8 @@ struct Panel {
     opening: Option<workflow::Reveal>,
     #[cfg(windows)]
     association: Option<Result<fenlune::integration::Status, String>>,
+    #[cfg(windows)]
+    updates: updates::Updates,
     #[cfg(windows)]
     picker: Option<(&'static str, FileDialog)>,
     #[cfg(windows)]
@@ -170,13 +176,24 @@ impl Default for Preferences {
 impl Preferences {
     pub(super) fn load(&mut self, dir: &Path, tabs: &mut Tabs) {
         self.root = Some(dir.to_owned());
-        (self.look, tabs.editing, tabs.trash) = store::load(dir);
+        let automatic;
+        (self.look, tabs.editing, tabs.trash, automatic) = store::load(dir);
+        #[cfg(windows)]
+        {
+            self.panel.updates.automatic = automatic;
+        }
+        #[cfg(not(windows))]
+        let _ = automatic;
         self.keymap = store::load_keys(dir);
         tabs.images = Settings::load(dir);
     }
 
     pub(super) fn closed(&mut self) {
-        self.panel = Panel::default();
+        self.panel = Panel {
+            #[cfg(windows)]
+            updates: std::mem::take(&mut self.panel.updates),
+            ..Panel::default()
+        };
     }
 
     #[cfg(windows)]
@@ -464,6 +481,8 @@ impl Panel {
                         about(ui);
                         #[cfg(windows)]
                         self.association_row(ui, data.map(|(_, edition)| edition));
+                        #[cfg(windows)]
+                        self.update_row(ui, data);
                     }
                 }
             });
@@ -647,6 +666,12 @@ impl Panel {
                 "Markdown 文件关联",
                 "关于 .md markdown 文档图标 打开方式 默认应用 重新登记 取消登记",
                 Target::Association,
+            ),
+            #[cfg(windows)]
+            (
+                "自动更新",
+                "关于 检查更新 下载 版本 稳定版 github update",
+                Target::Update,
             ),
             ("关于 Fenlune", "版本 平台 框架 界面图标", Target::About),
         ] {

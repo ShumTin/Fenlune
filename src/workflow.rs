@@ -348,6 +348,12 @@ impl Fenlune {
     }
 
     fn exit(&mut self, ui: &mut Ui<'_>) {
+        #[cfg(windows)]
+        if let Err(message) = self.start_pending_update() {
+            self.flow = Flow::Notice(message);
+            ui.request_repaint();
+            return;
+        }
         self.finish_recovery();
         ui.close_window();
     }

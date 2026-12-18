@@ -1,7 +1,8 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use self::files::{Files, writable};
+use self::files::Files;
+pub(super) use self::files::writable;
 use super::association::{Association, notify_shell};
 use super::registry::{Changes, Entry, Registry};
 use super::{INSTALL, executable, read_record, same_path};

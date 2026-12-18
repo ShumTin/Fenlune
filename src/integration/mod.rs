@@ -12,10 +12,13 @@ pub use self::association::{Association, Status};
 use self::registry::Registry;
 
 mod association;
+mod crypto;
+pub mod http;
 mod registry;
 pub mod setup;
 #[cfg(test)]
 mod tests;
+pub mod update;
 
 const INSTALL: &str = r"Software\Fenlune\Install";
 

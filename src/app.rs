@@ -24,6 +24,8 @@ mod navigation;
 mod recovery;
 mod settings;
 pub(crate) mod shortcuts;
+#[cfg(windows)]
+mod update;
 mod welcome;
 mod window;
 
@@ -607,6 +609,8 @@ impl App for Fenlune {
             self.images.set_remote(self.tabs.images.remote);
             return;
         }
+        #[cfg(windows)]
+        self.preferences.poll_update(ui, self.edition);
         if let Some(reason) = self.data_warning.take() {
             ui.toast("本机数据读写已暂停，请手动保存文稿")
                 .description(reason)

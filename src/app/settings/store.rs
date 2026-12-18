@@ -33,12 +33,15 @@ impl Default for Look {
     }
 }
 
-pub(super) fn load(root: &Path) -> (Look, EditorSettings, TrashSettings) {
+pub(super) fn load(root: &Path) -> (Look, EditorSettings, TrashSettings, bool) {
     let mut look = Look::default();
     let mut editor = EditorSettings::default();
     let mut trash = TrashSettings::for_root(root);
-    let Ok(text) = fs::read_to_string(root.join("settings.ini")) else {
-        return (look, editor, trash);
+    let mut automatic = true;
+    let text = match fs::read_to_string(root.join("settings.ini")) {
+        Ok(text) => text,
+        // 已有设置无法读取时，不能假定用户允许联网。
+        Err(err) => return (look, editor, trash, err.kind() == io::ErrorKind::NotFound),
     };
     for line in text.trim_start_matches('\u{feff}').lines() {
         let Some((key, value)) = line.split_once('=') else {
@@ -54,6 +57,7 @@ pub(super) fn load(root: &Path) -> (Look, EditorSettings, TrashSettings) {
                 }
             }
             ("wheel_zoom", value) => look.wheel_zoom = value.parse().unwrap_or(look.wheel_zoom),
+            ("auto_update", value) => automatic = value == "true",
             ("default_view", "live") => editor.default_view = View::Live,
             ("default_view", "source") => editor.default_view = View::Source,
             ("default_view", "read") => editor.default_view = View::Read,
@@ -81,7 +85,13 @@ pub(super) fn load(root: &Path) -> (Look, EditorSettings, TrashSettings) {
             _ => {}
         }
     }
-    (look, editor, trash)
+    (look, editor, trash, automatic)
+}
+
+#[cfg(windows)]
+pub(super) fn save_update(root: &Path, automatic: bool) -> Result<(), FileError> {
+    let value = if automatic { "true" } else { "false" };
+    update(root, "settings.ini", &[("auto_update", Some(value))])
 }
 
 pub(super) fn reset_general(

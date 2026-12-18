@@ -1,17 +1,15 @@
-use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, Write};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::ptr::null;
 
 use tempfile::{NamedTempFile, TempDir, tempdir_in};
-use windows_sys::Win32::Security::Cryptography::{BCRYPT_SHA256_ALGORITHM, CryptHashCertificate2};
 use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
+use crate::integration::crypto::digest;
 use crate::integration::rename_file;
 
-pub(super) fn writable(path: &Path) -> io::Result<()> {
+pub(in crate::integration) fn writable(path: &Path) -> io::Result<()> {
     fs::create_dir_all(path)?;
     let metadata = fs::symlink_metadata(path)?;
     if !metadata.is_dir() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
@@ -20,30 +18,6 @@ pub(super) fn writable(path: &Path) -> io::Result<()> {
     let mut probe = NamedTempFile::new_in(path)?;
     probe.write_all(b"Fenlune")?;
     probe.close()
-}
-
-fn digest(bytes: &[u8]) -> io::Result<String> {
-    let mut hash = [0u8; 32];
-    let mut size = hash.len() as u32;
-    let ok = unsafe {
-        CryptHashCertificate2(
-            BCRYPT_SHA256_ALGORITHM,
-            0,
-            null(),
-            bytes.as_ptr(),
-            bytes.len() as u32,
-            hash.as_mut_ptr(),
-            &mut size,
-        )
-    };
-    if ok == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let mut hex = String::with_capacity(64);
-    for byte in hash {
-        write!(&mut hex, "{byte:02x}").unwrap();
-    }
-    Ok(hex)
 }
 
 fn matches(path: &Path, expected: &str) -> io::Result<bool> {

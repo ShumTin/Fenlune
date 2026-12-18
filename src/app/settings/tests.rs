@@ -22,6 +22,8 @@ mod association;
 mod reset;
 mod shortcuts;
 mod trash;
+#[cfg(windows)]
+mod updates;
 
 fn panel(root: &Path) -> Harness<Fenlune> {
     panel_at_scale(root, 1.)
@@ -882,7 +884,7 @@ fn page_layout_controls_survive_restart_reset_together_and_revert_if_blocked() {
     next.settle();
     next.click(Role::Button, "恢复编辑器默认值");
     next.settle();
-    let (look, edit, _) = super::store::load(dir.path());
+    let (look, edit, _, _) = super::store::load(dir.path());
     assert_eq!(look.theme, Appearance::Dark);
     assert_eq!(edit.layout, PageLayout::default());
 

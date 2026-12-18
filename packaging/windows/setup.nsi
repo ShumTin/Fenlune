@@ -55,6 +55,7 @@ VIAddVersionKey "LegalCopyright" "Fenlune"
 SetFont "Microsoft YaHei UI" 9
 
 Var Previous
+Var Upgrade
 Var Markdown
 Var EngineCode
 Var ErrorText
@@ -140,6 +141,17 @@ Function .onInit
   SetShellVarContext current
   SetRegView 64
   ReadRegStr $Previous HKCU "${RECORD}" "Executable"
+  ${GetParameters} $0
+  ${GetOptions} $0 "/FENLUNEUPDATE=" $Upgrade
+  ${IfNot} ${Errors}
+    ${If} $Upgrade != "${VERSION}"
+    ${OrIf} $Previous == ""
+      SetErrorLevel 1
+      Abort
+    ${EndIf}
+  ${Else}
+    ClearErrors
+  ${EndIf}
   ${If} $Previous != ""
     ${GetParent} "$Previous" $INSTDIR
     ReadRegStr $0 HKCU "${RECORD}" "StartHash"
