@@ -325,7 +325,7 @@ impl Panel {
         storage_hint(ui, root);
     }
 
-    fn setting(
+    pub(super) fn setting(
         &mut self,
         ui: &mut Ui<'_>,
         target: Target,
@@ -420,7 +420,7 @@ impl Panel {
             |dir| dir.display().to_string(),
         );
         let mut open = false;
-        let opening = self.opening_folder.is_some();
+        let opening = self.opening.is_some();
         self.setting(ui, target, title, &hint, |ui| {
             ui.row().gap(6).items_center().children(|ui| {
                 open = Icon::FOLDER_OPEN
@@ -439,7 +439,7 @@ impl Panel {
         });
         if open && let Some(dir) = path {
             match Reveal::folder(ui.waker(), dir.to_owned()) {
-                Ok(task) => self.opening_folder = Some(task),
+                Ok(task) => self.opening = Some(task),
                 Err(message) => {
                     ui.toast(message).warning();
                 }

@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 100 100">
+  <title>Fenlune Markdown</title>
+  <defs>
+    <linearGradient id="paper" x1=".3" y1="0" x2=".65" y2="1">
+      <stop stop-color="#fff"/>
+      <stop offset=".55" stop-color="#f4f7ff"/>
+      <stop offset="1" stop-color="#d4dff7"/>
+    </linearGradient>
+    <linearGradient id="edge" x1=".25" y1="0" x2=".6" y2="1">
+      <stop stop-color="#8397be"/>
+      <stop offset="1" stop-color="#50658e"/>
+    </linearGradient>
+    <linearGradient id="fold" x1=".3" y1=".7" x2=".75" y2=".25">
+      <stop stop-color="#e8eeff"/>
+      <stop offset="1" stop-color="#a4b9e2"/>
+    </linearGradient>
+    <linearGradient id="night" x1=".35" y1="0" x2=".68" y2="1">
+      <stop stop-color="#3c4864"/>
+      <stop offset=".58" stop-color="#202a46"/>
+      <stop offset="1" stop-color="#10182e"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1=".9" x2=".9" y2=".3">
+      <stop stop-color="#6071aa"/>
+      <stop offset=".57" stop-color="#9bb7ff"/>
+      <stop offset="1" stop-color="#687cbd"/>
+    </linearGradient>
+  </defs>
+  <path d="M14 78V14Q14 5 23 5H58Q61 5 64 8L84 28Q87 31 87 35V89Q87 98 78 98H23Q14 98 14 89Z" fill="#0e1a39" opacity=".22"/>
+  <path id="sheet" d="M13 12Q13 4 21 4H58Q61 4 63 6L85 28Q87 30 87 33V87Q87 95 79 95H21Q13 95 13 87Z" fill="url(#paper)" stroke="url(#edge)" stroke-width="1.8"/>
+  <path d="M16 65V12Q16 7 21 7H57" fill="none" stroke="#fff" stroke-width="1.8"/>
+  <path d="M60 6V24Q60 32 68 33L86 36V32Z" fill="#3f568b" opacity=".15"/>
+  <path d="M60 5V22Q60 30 68 30H86Q86 29 84 27L63 6Q61 4 60 5Z" fill="url(#fold)" stroke="#7a90bc" stroke-width="1.6" stroke-linejoin="round"/>
+  <g id="moon">
+    <path d="M49 19C40 30 41 44 51 50C59 55 68 53 74 47C71 60 59 68 46 65C34 63 25 52 26 40C27 29 36 20 49 19Z" fill="url(#night)"/>
+    <path d="M29 54C39 66 61 66 74 47C71 60 59 68 46 65Q35 63 29 54Z" fill="url(#rim)"/>
+    <path d="M55 31C55.5 38 57.5 40 64 41C57 42 55.5 44 54 51C54 44.5 51.5 42 45 41C52 40 54 37 55 31Z" fill="#415a98"/>
+  </g>
+  <g id="markdown" fill="#212e4c">
+    <path d="M30 85V72H34L39 78L44 72H48V85H44V78L39 84L34 78V85Z"/>
+    <path d="M58 72H63V78H68L60.5 86L53 78H58Z"/>
+  </g>
+</svg>

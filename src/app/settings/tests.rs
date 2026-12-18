@@ -17,6 +17,8 @@ use crate::workflow::Flow;
 use super::store::{Look, MAX_FONT, MIN_FONT};
 use super::{Group, MIN, Page, SIZE, Target, window_id};
 
+#[cfg(windows)]
+mod association;
 mod reset;
 mod shortcuts;
 mod trash;

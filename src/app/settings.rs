@@ -20,6 +20,8 @@ use super::shortcuts::{self, Binding, Group};
 use super::window::initial_bounds;
 
 #[cfg(windows)]
+mod association;
+#[cfg(windows)]
 mod caption;
 mod general;
 mod keys;
@@ -91,6 +93,8 @@ enum Target {
     ContinueLists,
     Indent,
     Binding(Binding),
+    #[cfg(windows)]
+    Association,
     About,
 }
 
@@ -114,6 +118,8 @@ impl Target {
             | Self::ContinueLists
             | Self::Indent => Page::Editor,
             Self::Binding(..) => Page::Keys,
+            #[cfg(windows)]
+            Self::Association => Page::About,
             Self::About => Page::About,
         }
     }
@@ -134,7 +140,9 @@ struct Panel {
     capture: Option<Capture>,
     key_error: Option<(Binding, String)>,
     key_click: Option<KeyClick>,
-    opening_folder: Option<workflow::Reveal>,
+    opening: Option<workflow::Reveal>,
+    #[cfg(windows)]
+    association: Option<Result<fenlune::integration::Status, String>>,
     #[cfg(windows)]
     picker: Option<(&'static str, FileDialog)>,
     #[cfg(windows)]
@@ -250,13 +258,8 @@ impl Preferences {
     }
 
     pub(super) fn show(&mut self, ui: &mut Ui<'_>, tabs: &mut Tabs, edition: Edition) {
-        if let Some(result) = self
-            .panel
-            .opening_folder
-            .as_ref()
-            .and_then(|task| task.poll(ui))
-        {
-            self.panel.opening_folder = None;
+        if let Some(result) = self.panel.opening.as_ref().and_then(|task| task.poll(ui)) {
+            self.panel.opening = None;
             if let Err(message) = result {
                 ui.toast(message).warning();
             }
@@ -393,7 +396,7 @@ impl Panel {
                 ui.request_repaint_after(mark.until - ui.elapsed());
             }
         }
-        ui.column().fill().bg(colors.paper).children(|ui| {
+        let reset = ui.column().fill().bg(colors.paper).children(|ui| {
             title_bar(ui);
             ui.with_theme(theme, |ui| {
                 ui.row().fill().children(|ui| {
@@ -414,7 +417,16 @@ impl Panel {
                         .children(|ui| self.page_content(ui, general, editing, data))
                 })
             })
-        })
+        });
+        #[cfg(windows)]
+        if self.page == Page::About {
+            if let Some((_, edition)) = data {
+                self.association_prompt(ui, edition);
+            }
+        } else {
+            self.association = None;
+        }
+        reset
     }
 
     fn page_content(
@@ -448,7 +460,11 @@ impl Panel {
                     Page::General => self.general(ui, general, data),
                     Page::Editor => self.editor(ui, editing, root),
                     Page::Keys => self.shortcuts(ui),
-                    Page::About => about(ui),
+                    Page::About => {
+                        about(ui);
+                        #[cfg(windows)]
+                        self.association_row(ui, data.map(|(_, edition)| edition));
+                    }
                 }
             });
         });
@@ -459,6 +475,8 @@ impl Panel {
         let colors = Palette::get(ui);
         let composing = !ui.input().preedit.is_empty();
         let navigating = !composing && self.capture.is_none();
+        #[cfg(windows)]
+        let navigating = navigating && !ui.is_dialog_open(association::PROMPT);
         let find = navigating && ui.shortcut_pressed(Shortcut::command('f'));
         let escape = navigating && ui.key_pressed(Key::Escape);
         let search = Icon::SEARCH.bitmap(ui, colors.muted);
@@ -624,6 +642,12 @@ impl Panel {
                 "编辑器 自动续写 任务列表 有序列表 无序列表 enter",
                 Target::ContinueLists,
             ),
+            #[cfg(windows)]
+            (
+                "Markdown 文件关联",
+                "关于 .md markdown 文档图标 打开方式 默认应用 重新登记 取消登记",
+                Target::Association,
+            ),
             ("关于 Fenlune", "版本 平台 框架 界面图标", Target::About),
         ] {
             if !label.to_lowercase().contains(&term) && !words.contains(&term) {
@@ -673,7 +697,7 @@ impl Panel {
         }
         for (name, target) in matches {
             let hint = match target {
-                Target::About => "关于".to_owned(),
+                _ if target.page() == Page::About => "关于".to_owned(),
                 Target::Binding(binding) => binding
                     .key(ui)
                     .map_or_else(|| "未设置".to_owned(), |key| key.to_string()),

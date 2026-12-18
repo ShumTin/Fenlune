@@ -1,0 +1,226 @@
+use std::io;
+use std::path::{Path, PathBuf};
+
+use self::files::{Files, writable};
+use super::association::{Association, notify_shell};
+use super::registry::{Changes, Entry, Registry};
+use super::{INSTALL, executable, read_record, same_path};
+
+mod files;
+#[cfg(test)]
+mod tests;
+
+const UNINSTALL: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Fenlune";
+const APP: &str = "fenlune.exe";
+const REMOVER: &str = "Uninstall Fenlune.exe";
+
+pub struct Locations {
+    pub folder: PathBuf,
+    pub programs: PathBuf,
+    pub desktop: PathBuf,
+}
+
+pub enum Markdown {
+    Register,
+    Omit,
+}
+
+struct Item {
+    target: PathBuf,
+    source: &'static str,
+    receipt: &'static str,
+}
+
+impl Locations {
+    fn items(&self) -> [Item; 4] {
+        [
+            Item {
+                target: self.folder.join(APP),
+                source: APP,
+                receipt: "ProgramHash",
+            },
+            Item {
+                target: self.folder.join(REMOVER),
+                source: REMOVER,
+                receipt: "UninstallerHash",
+            },
+            Item {
+                target: self.programs.join("Fenlune.lnk"),
+                source: "start.lnk",
+                receipt: "StartHash",
+            },
+            Item {
+                target: self.desktop.join("Fenlune.lnk"),
+                source: "desktop.lnk",
+                receipt: "DesktopHash",
+            },
+        ]
+    }
+
+    fn records(&self, version: &str) -> Vec<Entry> {
+        let exe = self.folder.join(APP);
+        let uninstall = self.folder.join(REMOVER);
+        vec![
+            Entry::new(INSTALL, "Executable", exe.display().to_string()),
+            Entry::new(INSTALL, "Version", version),
+            Entry::new(UNINSTALL, "DisplayName", "Fenlune"),
+            Entry::new(UNINSTALL, "DisplayVersion", version),
+            Entry::new(
+                UNINSTALL,
+                "DisplayIcon",
+                format!(r#""{}",0"#, exe.display()),
+            ),
+            Entry::new(
+                UNINSTALL,
+                "InstallLocation",
+                self.folder.display().to_string(),
+            ),
+            Entry::new(
+                UNINSTALL,
+                "UninstallString",
+                format!(r#""{}""#, uninstall.display()),
+            ),
+        ]
+    }
+
+    fn previous(&self, user: Registry) -> io::Result<Option<String>> {
+        if !self.programs.is_absolute() || !self.desktop.is_absolute() {
+            return Err(io::Error::other("无法确定当前用户的快捷方式目录。"));
+        }
+        let path = self.folder.join(APP);
+        let actual = executable(&path).map_err(io::Error::other)?;
+        if self.folder.parent().is_none() || !same_path(&path, &actual)? {
+            return Err(io::Error::other("请选择本机磁盘中的独立安装文件夹。"));
+        }
+        let Some(registered) = read_record(&user)? else {
+            return Ok(None);
+        };
+        if !same_path(&actual, &registered)? {
+            return Err(io::Error::other(format!(
+                "已登记其他安装位置，请先检查 {}。",
+                registered.display()
+            )));
+        }
+        let version = user
+            .read(INSTALL, "Version")?
+            .ok_or_else(|| io::Error::other("安装记录不完整。"))?;
+        Ok(Some(version))
+    }
+
+    fn check_records(&self, user: Registry, previous: Option<&str>) -> io::Result<()> {
+        for entry in self.records(previous.unwrap_or_default()) {
+            if let Some(value) = user.read(&entry.key, &entry.name)?
+                && (previous.is_none() || value != entry.value)
+            {
+                return Err(io::Error::other("已有其他安装或卸载记录，已保留原值。"));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn install(&self, media: &Path, markdown: Markdown) -> io::Result<()> {
+        self.deploy(
+            Registry::current(),
+            media,
+            markdown,
+            env!("CARGO_PKG_VERSION"),
+        )?;
+        notify_shell();
+        Ok(())
+    }
+
+    fn deploy(
+        &self,
+        user: Registry,
+        media: &Path,
+        markdown: Markdown,
+        version: &str,
+    ) -> io::Result<()> {
+        let previous = self.previous(user)?;
+        self.check_records(user, previous.as_deref())?;
+        let data = self.folder.join("data");
+        for path in [&self.folder, &data] {
+            writable(path).map_err(|err| {
+                io::Error::other(format!(
+                    "无法写入 {}，请改选可写的安装位置。{err}",
+                    path.display()
+                ))
+            })?;
+        }
+        let association = Association::installed(self.folder.join(APP));
+        let mut files = Files::default();
+        let mut changes = Changes::new(user);
+        for item in self.items() {
+            let source = media.join(item.source);
+            let owner = user.read(INSTALL, item.receipt)?;
+            if previous.is_none() && owner.is_some() {
+                return Err(io::Error::other("发现未完成的安装记录，已停止写入。"));
+            }
+            if item.source.ends_with(".lnk") && !source.try_exists()? {
+                if let Some(hash) = owner {
+                    files.retire(&item.target, &hash)?;
+                    changes.remove_matching(Entry::new(INSTALL, item.receipt, hash))?;
+                }
+                continue;
+            }
+            let hash = files
+                .replace(&item.target, &source, owner.as_deref())
+                .map_err(|err| {
+                    io::Error::other(format!("无法安装 {}。{err}", item.target.display()))
+                })?;
+            changes.put(Entry::new(INSTALL, item.receipt, hash))?;
+        }
+        let removed = match markdown {
+            Markdown::Register => {
+                association.add(user, &mut changes)?;
+                false
+            }
+            Markdown::Omit => association.remove(user, &mut changes)?,
+        };
+        for entry in self.records(version) {
+            changes.put(entry)?;
+        }
+        changes.commit();
+        files.commit();
+        if removed {
+            association.prune(user);
+        }
+        Ok(())
+    }
+
+    pub fn uninstall(&self) -> io::Result<()> {
+        self.remove(Registry::current())?;
+        notify_shell();
+        Ok(())
+    }
+
+    fn remove(&self, user: Registry) -> io::Result<()> {
+        let version = self
+            .previous(user)?
+            .ok_or_else(|| io::Error::other("此位置没有安装记录。"))?;
+        let mut files = Files::default();
+        let mut changes = Changes::new(user);
+        for item in self.items() {
+            if let Some(hash) = user.read(INSTALL, item.receipt)? {
+                files.retire(&item.target, &hash).map_err(|err| {
+                    io::Error::other(format!("无法卸载 {}。{err}", item.target.display()))
+                })?;
+                changes.remove_matching(Entry::new(INSTALL, item.receipt, hash))?;
+            }
+        }
+        let association = Association::installed(self.folder.join(APP));
+        let removed = association.remove(user, &mut changes)?;
+        for entry in self.records(&version) {
+            changes.remove_matching(entry)?;
+        }
+        changes.commit();
+        files.commit();
+        if removed {
+            association.prune(user);
+        }
+        user.prune(INSTALL);
+        user.prune(UNINSTALL);
+        user.prune(r"Software\Fenlune");
+        Ok(())
+    }
+}

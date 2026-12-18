@@ -1,28 +1,18 @@
+#[cfg(windows)]
+use fenlune::integration::rename_file;
 use std::fmt;
 use std::fs;
 use std::io::{self, Write};
-#[cfg(windows)]
-use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use tempfile::NamedTempFile;
-#[cfg(windows)]
-use windows_sys::Win32::Storage::FileSystem::MoveFileW;
 
 mod export;
 mod local;
 pub(crate) mod trash;
 
 pub(crate) use export::{Control, Export, Rendered, StagedExport};
+pub(crate) use fenlune::local_path;
 pub(crate) use local::local_reference;
-
-pub(crate) fn local_path(path: &Path) -> bool {
-    path.is_absolute()
-        && !(cfg!(windows)
-            && matches!(
-                path.as_os_str().as_encoded_bytes().first(),
-                Some(b'\\' | b'/')
-            ))
-}
 
 pub(crate) fn check_directory(dir: &Path) -> Result<(), &'static str> {
     if !local_path(dir) || !dir.is_dir() {
@@ -179,17 +169,6 @@ impl Snapshot {
         };
         Ok((source, Format { bom, ending }))
     }
-}
-
-#[cfg(windows)]
-fn rename_file(from: &Path, to: &Path) -> io::Result<()> {
-    let from: Vec<_> = from.as_os_str().encode_wide().chain([0]).collect();
-    let to: Vec<_> = to.as_os_str().encode_wide().chain([0]).collect();
-    // 两个路径均以零结尾，调用期间保持有效。由系统保证重命名不会替换已有文件。
-    if unsafe { MoveFileW(from.as_ptr(), to.as_ptr()) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
 }
 
 #[cfg(not(windows))]

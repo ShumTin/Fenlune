@@ -1,0 +1,221 @@
+use std::fs;
+use std::os::windows::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+
+use tempfile::tempdir;
+
+use crate::Edition;
+use crate::integration::Status;
+use crate::integration::tests::Hive;
+
+use super::{
+    APP, Association, Changes, Entry, INSTALL, Locations, Markdown, REMOVER, Registry, UNINSTALL,
+    read_record,
+};
+
+fn paths(root: &Path) -> Locations {
+    let layout = Locations {
+        folder: root.join("自选 路径 🌙").join("Fenlune"),
+        programs: root.join("开始菜单"),
+        desktop: root.join("桌面"),
+    };
+    fs::create_dir(&layout.programs).unwrap();
+    fs::create_dir(&layout.desktop).unwrap();
+    layout
+}
+
+fn media(root: &Path, version: &str) -> PathBuf {
+    let package = root.join(version);
+    fs::create_dir(&package).unwrap();
+    for name in [APP, REMOVER, "start.lnk"] {
+        fs::write(package.join(name), format!("{name}/{version}")).unwrap();
+    }
+    package
+}
+
+#[test]
+fn upgrade_and_removal_preserve_notes_custom_files_and_the_other_edition() {
+    let root = tempdir().unwrap();
+    let hive = Hive::new(&root.path().join("test.dat"));
+    let user = Registry(hive.0);
+    let locations = paths(root.path());
+    let first = media(root.path(), "old");
+    let second = media(root.path(), "new");
+    fs::write(first.join("desktop.lnk"), b"desktop").unwrap();
+    let portable = Association {
+        edition: Edition::Portable,
+        exe: root.path().join("独立便携.exe"),
+    };
+    let mut changes = Changes::new(user);
+    portable.add(user, &mut changes).unwrap();
+    changes.commit();
+
+    let app = locations.folder.join(APP);
+    let uninstaller = locations.folder.join(REMOVER);
+    let installed = Association::installed(app.clone());
+    locations
+        .deploy(user, &first, Markdown::Register, "old")
+        .unwrap();
+    assert_eq!(read_record(&user).unwrap(), Some(app.clone()));
+    assert_eq!(installed.inspect(user).unwrap(), Status::Registered);
+    assert_eq!(portable.inspect(user).unwrap(), Status::Registered);
+    assert_eq!(
+        user.read(UNINSTALL, "UninstallString").unwrap().unwrap(),
+        format!("\"{}\"", uninstaller.display())
+    );
+    assert_eq!(
+        user.read(UNINSTALL, "DisplayVersion").unwrap().as_deref(),
+        Some("old")
+    );
+    let start = locations.programs.join("Fenlune.lnk");
+    let desktop = locations.desktop.join("Fenlune.lnk");
+    assert_eq!(fs::read(&desktop).unwrap(), b"desktop");
+    let notes = [
+        "data/settings.ini",
+        "data/recovery/saved.draft",
+        "data/trash/旧文.md",
+        "文稿.md",
+        "assets/图.png",
+    ];
+    for note in notes {
+        let path = locations.folder.join(note);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, note.as_bytes()).unwrap();
+    }
+    locations
+        .deploy(user, &second, Markdown::Register, "new")
+        .unwrap();
+    assert!(!desktop.exists());
+    assert_eq!(fs::read(&app).unwrap(), b"fenlune.exe/new");
+    assert_eq!(fs::read(&start).unwrap(), b"start.lnk/new");
+    assert_eq!(
+        user.read(UNINSTALL, "DisplayVersion").unwrap().as_deref(),
+        Some("new")
+    );
+    assert_eq!(installed.inspect(user).unwrap(), Status::Registered);
+    fs::write(&start, "用户创建的快捷方式").unwrap();
+    let mut extra = Changes::new(user);
+    extra
+        .put(Entry::new(UNINSTALL, "Unrelated", "keep"))
+        .unwrap();
+    extra.commit();
+    locations.remove(user).unwrap();
+    assert!(!app.exists() && !uninstaller.exists());
+    assert_eq!(fs::read_to_string(start).unwrap(), "用户创建的快捷方式");
+    assert_eq!(
+        user.read(UNINSTALL, "Unrelated").unwrap().as_deref(),
+        Some("keep")
+    );
+    assert!(user.read(UNINSTALL, "UninstallString").unwrap().is_none());
+    assert!(read_record(&user).unwrap().is_none());
+    assert_eq!(installed.inspect(user).unwrap(), Status::Available);
+    assert_eq!(portable.inspect(user).unwrap(), Status::Registered);
+    for note in notes {
+        assert_eq!(
+            fs::read(locations.folder.join(note)).unwrap(),
+            note.as_bytes()
+        );
+    }
+}
+
+#[test]
+fn failed_install_and_upgrade_restore_program_shortcuts_and_registry() {
+    let root = tempdir().unwrap();
+    let hive = Hive::new(&root.path().join("test.dat"));
+    let user = Registry(hive.0);
+    let locations = paths(root.path());
+    let old = media(root.path(), "old");
+    let new = media(root.path(), "new");
+    let app = locations.folder.join(APP);
+    let start = locations.programs.join("Fenlune.lnk");
+    let desktop = locations.desktop.join("Fenlune.lnk");
+    fs::write(new.join("desktop.lnk"), b"link").unwrap();
+    fs::write(&desktop, b"foreign").unwrap();
+    assert!(
+        locations
+            .deploy(user, &new, Markdown::Register, "new")
+            .is_err()
+    );
+    assert_eq!(fs::read(&desktop).unwrap(), b"foreign");
+    assert!(!app.exists() && !start.exists());
+    assert!(read_record(&user).unwrap().is_none());
+    assert!(user.read(INSTALL, "ProgramHash").unwrap().is_none());
+    locations.deploy(user, &old, Markdown::Omit, "old").unwrap();
+    let hash = user.read(INSTALL, "ProgramHash").unwrap();
+    assert!(
+        locations
+            .deploy(user, &new, Markdown::Register, "new")
+            .is_err()
+    );
+    assert_eq!(fs::read(&app).unwrap(), b"fenlune.exe/old");
+    assert_eq!(fs::read(&start).unwrap(), b"start.lnk/old");
+    assert_eq!(user.read(INSTALL, "ProgramHash").unwrap(), hash);
+    assert_eq!(
+        user.read(UNINSTALL, "DisplayVersion").unwrap().as_deref(),
+        Some("old")
+    );
+    assert_eq!(
+        Association::installed(app.clone()).inspect(user).unwrap(),
+        Status::Available
+    );
+    let locked = fs::File::options()
+        .read(true)
+        .share_mode(0)
+        .open(&app)
+        .unwrap();
+    assert!(locations.remove(user).is_err());
+    assert_eq!(read_record(&user).unwrap().as_ref(), Some(&app));
+    drop(locked);
+    assert_eq!(fs::read(&app).unwrap(), b"fenlune.exe/old");
+}
+
+#[test]
+fn blocked_data_or_a_different_installation_stops_before_any_replacement() {
+    let root = tempdir().unwrap();
+    let hive = Hive::new(&root.path().join("test.dat"));
+    let user = Registry(hive.0);
+    let mut locations = paths(root.path());
+    let old = media(root.path(), "old");
+    let data = locations.folder.join("data");
+    fs::create_dir_all(&locations.folder).unwrap();
+    fs::write(&data, b"occupied").unwrap();
+    assert!(
+        locations
+            .deploy(user, &old, Markdown::Register, "old")
+            .is_err()
+    );
+    assert_eq!(fs::read(data).unwrap(), b"occupied");
+    assert!(!locations.folder.join(APP).exists());
+    assert!(read_record(&user).unwrap().is_none());
+    locations.folder = root.path().join("合法位置");
+    locations.deploy(user, &old, Markdown::Omit, "old").unwrap();
+    let app = locations.folder.join(APP);
+    locations.folder = root.path().join("其他位置");
+    assert!(
+        locations
+            .deploy(user, &old, Markdown::Register, "new")
+            .is_err()
+    );
+    assert!(locations.remove(user).is_err());
+    assert!(!locations.folder.exists());
+    assert_eq!(read_record(&user).unwrap().as_ref(), Some(&app));
+    assert_eq!(fs::read(app).unwrap(), b"fenlune.exe/old");
+}
+
+#[test]
+fn uninstall_keeps_registration_that_was_reassigned_to_a_different_program() {
+    let root = tempdir().unwrap();
+    let hive = Hive::new(&root.path().join("test.dat"));
+    let user = Registry(hive.0);
+    let locations = paths(root.path());
+    let old = media(root.path(), "old");
+    locations.deploy(user, &old, Markdown::Omit, "old").unwrap();
+    let other = Association::installed(root.path().join("另一安装位置").join(APP));
+    let mut changes = Changes::new(user);
+    other.add(user, &mut changes).unwrap();
+    changes.commit();
+    locations.remove(user).unwrap();
+    assert_eq!(other.inspect(user).unwrap(), Status::Registered);
+    assert!(!locations.folder.join(APP).exists());
+    assert!(user.read(UNINSTALL, "DisplayName").unwrap().is_none());
+}

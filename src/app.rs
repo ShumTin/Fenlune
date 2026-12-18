@@ -16,6 +16,7 @@ use self::recovery::Recovery;
 use self::settings::Preferences;
 use self::shortcuts::Binding;
 use self::window::WindowState;
+pub(crate) use fenlune::Edition;
 
 #[cfg(windows)]
 mod icon;
@@ -30,13 +31,6 @@ const NARROW: f32 = 700.0;
 pub(crate) const INITIAL_SIZE: (f32, f32) = (1100., 780.);
 pub(crate) const MIN_WINDOW_WIDTH: f32 = 440.;
 pub(crate) const MIN_WINDOW_HEIGHT: f32 = 300.;
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum Edition {
-    #[default]
-    Portable,
-    Installed,
-}
 
 enum DocumentAction {
     Edit(EditCommand),

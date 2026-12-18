@@ -35,6 +35,14 @@ impl Reveal {
         Self::start(waker, move || open_url(&address))
     }
 
+    #[cfg(windows)]
+    pub(crate) fn defaults(waker: Waker, edition: fenlune::Edition) -> Result<Self, String> {
+        Self::start(waker, move || {
+            open_target(edition.defaults_uri().as_ref())
+                .map_err(|_| "请在 Windows 设置的「默认应用」中搜索 .md。".into())
+        })
+    }
+
     pub(crate) fn folder(waker: Waker, path: PathBuf) -> Result<Self, String> {
         Self::start(waker, move || {
             crate::file::check_directory(&path)
