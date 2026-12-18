@@ -59,15 +59,7 @@ impl Settings {
     }
 
     pub(crate) fn choose_directory(&mut self, dir: PathBuf) -> Result<(), &'static str> {
-        if !local_path(&dir) || !dir.is_dir() {
-            return Err("请选择本机上可用的文件夹。");
-        }
-        let Some(text) = dir.to_str() else {
-            return Err("文件夹名称无法写入 UTF-8 配置。");
-        };
-        if text.trim() != text || text.contains(['\r', '\n']) {
-            return Err("文件夹路径不能以空白结尾或包含换行符。");
-        }
+        crate::file::check_directory(&dir)?;
         self.shared = Some(dir);
         Ok(())
     }

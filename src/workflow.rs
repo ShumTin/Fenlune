@@ -22,6 +22,7 @@ pub(crate) use self::explorer::Reveal;
 #[cfg(windows)]
 mod dialog;
 mod explorer;
+mod files;
 mod links;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -73,6 +74,10 @@ pub(crate) enum Flow {
     Conflict(String, Save),
     Recover(Vec<String>),
     DiscardDrafts(Vec<String>),
+    Rename(files::Rename),
+    Delete(files::Deletion),
+    Permanent(files::Deletion),
+    Deleting(files::Pending),
     Link(Link),
     Preview(ImagePreview),
     Notice(String),
@@ -611,6 +616,14 @@ impl Fenlune {
                 ),
                 "确认丢弃",
             ),
+            Flow::Permanent(deletion) => (
+                "永久删除文件？",
+                format!(
+                    "此操作无法撤销，文件不会进入任何回收站。\n\n{}",
+                    deletion.file.path.display()
+                ),
+                "确认永久删除",
+            ),
             Flow::Notice(message) => ("提示", message.clone(), "知道了"),
             _ => return None,
         };
@@ -618,6 +631,9 @@ impl Fenlune {
     }
 
     pub(crate) fn prompt(&mut self, ui: &mut Ui<'_>) {
+        if self.file_prompt(ui) {
+            return;
+        }
         if let Flow::Link(link) = &mut self.flow {
             if let Some(choice) = link.prompt(ui) {
                 let tab = self.tabs.current_mut();
@@ -661,8 +677,10 @@ impl Fenlune {
                     {
                         return Some(Choice::Discard);
                     }
+                    let permanent = matches!(self.flow, Flow::Permanent(_));
                     ui.button(confirm)
-                        .primary()
+                        .when(permanent, |button| button.danger())
+                        .when(!permanent, |button| button.primary())
                         .clicked()
                         .then_some(Choice::Accept)
                 })
@@ -678,6 +696,7 @@ impl Fenlune {
         let Some(choice) = choice else { return };
         ui.close_dialog(PROMPT);
         match (std::mem::take(&mut self.flow), choice) {
+            (Flow::Permanent(deletion), Choice::Accept) => self.start_deletion(ui, deletion),
             (Flow::Recover(_), Choice::Accept) => self.restore_drafts(ui),
             (Flow::Recover(_), Choice::Cancel) => self.postpone_recovery(),
             (Flow::Recover(names), Choice::Discard) => self.flow = Flow::DiscardDrafts(names),

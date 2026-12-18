@@ -6,6 +6,7 @@ use crate::chrome::TabInfo;
 use crate::document::Document;
 use crate::document::images::Settings;
 use crate::editor::{Editor, EditorSettings, View};
+use crate::file::trash::{SelectedFile, TrashSettings};
 use crate::file::{self, FileError};
 
 pub(crate) const NEW_TAB: &str = "新标签页";
@@ -38,6 +39,20 @@ fn valid_stem(name: &str) -> bool {
             base.as_bytes(),
             [b'C', b'O', b'M', b'1'..=b'9'] | [b'L', b'P', b'T', b'1'..=b'9']
         )
+}
+
+fn new_stem<'a>(text: &'a str, extension: Option<&str>) -> Result<&'a str, FileError> {
+    let text = text.trim();
+    // 粘贴带原后缀的文件名时，避免再追加一次后缀。
+    let name = match text.rsplit_once('.') {
+        Some((stem, ext)) if extension.is_some_and(|suffix| suffix.eq_ignore_ascii_case(ext)) => {
+            stem.trim_end()
+        }
+        _ => text,
+    };
+    valid_stem(name)
+        .then_some(name)
+        .ok_or(FileError::InvalidName)
 }
 
 pub(crate) struct Tab {
@@ -129,6 +144,7 @@ impl Tab {
 pub(crate) struct Tabs {
     pub pages: Vec<Tab>,
     pub images: Settings,
+    pub trash: TrashSettings,
     pub editing: EditorSettings,
     active: u64,
     serial: u64,
@@ -139,6 +155,7 @@ impl Default for Tabs {
         Self {
             pages: vec![Tab::new(1, Document::default())],
             images: Settings::default(),
+            trash: TrashSettings::default(),
             editing: EditorSettings::default(),
             active: 1,
             serial: 1,
@@ -272,46 +289,77 @@ impl Tabs {
         if tab.is_start() || text == tab.title() {
             return Ok(());
         }
-        let extension = match &tab.document.path {
-            Some(path) => path.extension().and_then(|suffix| suffix.to_str()),
-            None => Some("md"),
-        };
-        // 粘贴带原后缀的文件名时，避免再追加一次后缀。
-        let name = match text.rsplit_once('.') {
-            Some((stem, ext))
-                if extension.is_some_and(|suffix| suffix.eq_ignore_ascii_case(ext)) =>
-            {
-                stem.trim_end()
+        if let Some(path) = &tab.document.path {
+            let to = self.rename_target(path, text, Some(tab.id))?;
+            if &to != path {
+                self.current_mut().document.rename(to)?;
             }
-            _ => text,
-        };
-        if !valid_stem(name) {
-            return Err(FileError::InvalidName);
-        }
-        if name == tab.title() {
             return Ok(());
         }
-        let Some(path) = &tab.document.path else {
-            if self.pages.iter().any(|other| {
-                other.id != tab.id
-                    && other.draft.is_some()
-                    && other.document.path.is_none()
-                    && other.name().eq_ignore_ascii_case(name)
-            }) {
-                return Err(FileError::NameTaken);
-            }
-            self.current_mut().draft = Some(name.to_owned());
-            return Ok(());
-        };
+        let name = new_stem(text, Some("md"))?;
+        if self.pages.iter().any(|other| {
+            other.id != tab.id
+                && other.draft.is_some()
+                && other.document.path.is_none()
+                && other.name().eq_ignore_ascii_case(name)
+        }) {
+            return Err(FileError::NameTaken);
+        }
+        self.current_mut().draft = Some(name.to_owned());
+        Ok(())
+    }
+
+    fn rename_target(
+        &self,
+        path: &Path,
+        text: &str,
+        owner: Option<u64>,
+    ) -> Result<PathBuf, FileError> {
+        if path.file_stem().and_then(|stem| stem.to_str()) == Some(text.trim()) {
+            return Ok(path.to_owned());
+        }
+        let extension = path.extension().and_then(|suffix| suffix.to_str());
+        let name = new_stem(text, extension)?;
         let file = match extension {
             Some(ext) => format!("{name}.{ext}"),
             None => name.to_owned(),
         };
         let to = path.with_file_name(file);
-        if self.owner(&to).is_some_and(|id| id != tab.id) {
+        if self.owner(&to).is_some_and(|id| Some(id) != owner) {
             return Err(FileError::AlreadyOpen);
         }
-        self.current_mut().document.rename(to)
+        Ok(to)
+    }
+
+    pub fn selected_tab(&self, file: &SelectedFile) -> Result<Option<&Tab>, FileError> {
+        let Some(id) = self.owner(&file.path) else {
+            return Ok(None);
+        };
+        let tab = &self.pages[self.index(id)];
+        if tab.document.path.as_ref() != Some(&file.path)
+            || !tab.document.matches_disk(&file.snapshot)
+        {
+            return Err(FileError::Conflict);
+        }
+        Ok(Some(tab))
+    }
+
+    pub fn rename_file(
+        &mut self,
+        file: &mut SelectedFile,
+        text: &str,
+    ) -> Result<PathBuf, FileError> {
+        let owner = self.selected_tab(file)?.map(|tab| tab.id);
+        let to = self.rename_target(&file.path, text, owner)?;
+        if to != file.path {
+            if let Some(id) = owner {
+                let index = self.index(id);
+                self.pages[index].document.rename(to.clone())?;
+            } else {
+                file.snapshot.rename(&file.path, &to)?;
+            }
+        }
+        Ok(to)
     }
 
     pub(crate) fn owner(&self, path: &Path) -> Option<u64> {

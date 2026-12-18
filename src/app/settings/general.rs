@@ -4,7 +4,9 @@ use cpui::{Appearance, Theme, Ui};
 
 use crate::document::images::{Location, Settings};
 use crate::editor::{EditorSettings, Indent, View};
+use crate::file::trash::{DeleteMethod, TrashSettings};
 use crate::style::{Icon, Palette};
+use crate::workflow::Reveal;
 
 use super::store::{Look, MAX_FONT, MIN_FONT};
 use super::{HINT_SIZE, OPTION_SIZE, Panel, Target, divider, group, reset_heading, segment_theme};
@@ -15,6 +17,7 @@ impl Panel {
         ui: &mut Ui<'_>,
         look: &mut Look,
         images: &mut Settings,
+        trash: &mut TrashSettings,
         root: Option<&Path>,
     ) {
         let defaults = Look::default();
@@ -62,7 +65,102 @@ impl Panel {
                 self.directory(ui, images, &defaults, root);
             }
         });
+        ui.row().h(21);
+        self.trash_settings(ui, trash, root);
         storage_hint(ui, root);
+    }
+
+    fn trash_settings(&mut self, ui: &mut Ui<'_>, trash: &mut TrashSettings, root: Option<&Path>) {
+        let default = root.map(|dir| dir.join("trash"));
+        let custom = trash.directory != default;
+        let mut reset = false;
+        let changed = custom || trash.method != DeleteMethod::System;
+        reset_heading(ui, "文件与回收站", changed.then_some(|| reset = true));
+        let mut browse = false;
+        let mut open = false;
+        let opening = self.opening_folder.is_some();
+        let mut restore = reset;
+        group(ui, |ui| {
+            self.setting(
+                ui,
+                Target::DeleteMethod,
+                "默认删除方式",
+                "每次删除时仍可改选，永久删除须再次确认。",
+                |ui| {
+                    let width = (202. * ui.theme().text_scale).min(ui.available_width());
+                    ui.select(&mut trash.method, &DeleteMethod::OPTIONS)
+                        .w(width)
+                        .aria_label("默认删除方式");
+                },
+            );
+            divider(ui);
+            let hint = match &trash.directory {
+                None => "目录不可用，请重新选择本机文件夹。".to_owned(),
+                Some(_) if cfg!(windows) && !custom => r"%LOCALAPPDATA%\Fenlune\trash".to_owned(),
+                Some(dir) => dir.display().to_string(),
+            };
+            self.setting(
+                ui,
+                Target::TrashDirectory,
+                "Fenlune 回收站目录",
+                &hint,
+                |ui| {
+                    ui.row().gap(6).items_center().children(|ui| {
+                        open = Icon::FOLDER_OPEN
+                            .small_button(ui, "打开回收站目录")
+                            .disabled(trash.directory.is_none() || opening)
+                            .clicked();
+                        if let Some(dir) = &trash.directory
+                            && Icon::COPY.small_button(ui, "复制回收站路径").clicked()
+                        {
+                            ui.copy_text(dir.to_string_lossy());
+                        }
+                        if custom
+                            && root.is_some()
+                            && Icon::ROTATE_CCW
+                                .small_button(ui, "恢复默认回收站目录")
+                                .clicked()
+                        {
+                            restore = true;
+                        }
+                        browse = ui.button("更改目录…").outline().clicked();
+                    });
+                },
+            );
+        });
+        let muted = Palette::get(ui).muted;
+        ui.text("更改目录只影响之后移入的文件，原目录中的文件会保留。")
+            .text_size(HINT_SIZE)
+            .text_color(muted)
+            .w_fill();
+        if open && let Some(dir) = &trash.directory {
+            match Reveal::folder(ui.waker(), dir.clone()) {
+                Ok(task) => self.opening_folder = Some(task),
+                Err(message) => {
+                    ui.toast(message).warning();
+                }
+            }
+        }
+        if browse {
+            self.pick_directory(
+                ui,
+                super::TRASH_PICKER,
+                "选择 Fenlune 回收站目录",
+                trash.directory.as_deref(),
+            );
+        }
+        if restore
+            && let Some(root) = root
+            && let Err(err) = trash.reset_directory(root)
+        {
+            ui.toast("无法创建默认回收站目录")
+                .description(err)
+                .warning();
+            return;
+        }
+        if reset {
+            trash.method = DeleteMethod::System;
+        }
     }
 
     pub(super) fn editor(
@@ -207,7 +305,7 @@ impl Panel {
             });
         });
         if browse {
-            self.pick_directory(ui, images);
+            self.pick_directory(ui, super::PICKER, "选择截图目录", images.shared());
         }
     }
 }

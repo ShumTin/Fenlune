@@ -11,6 +11,8 @@ use crate::launch;
 use crate::style;
 use crate::tests::{choose_path, folder_link};
 
+mod files;
+
 #[test]
 fn file_tips_follow_the_appearance_and_keep_normal_size_over_compact_rows() {
     let path = "notes/Fenlune/README.md";

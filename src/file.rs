@@ -8,6 +8,30 @@ use tempfile::NamedTempFile;
 #[cfg(windows)]
 use windows_sys::Win32::Storage::FileSystem::MoveFileW;
 
+pub(crate) mod trash;
+
+pub(crate) fn local_path(path: &Path) -> bool {
+    path.is_absolute()
+        && !(cfg!(windows)
+            && matches!(
+                path.as_os_str().as_encoded_bytes().first(),
+                Some(b'\\' | b'/')
+            ))
+}
+
+pub(crate) fn check_directory(dir: &Path) -> Result<(), &'static str> {
+    if !local_path(dir) || !dir.is_dir() {
+        return Err("请选择本机上可用的文件夹。");
+    }
+    let Some(text) = dir.to_str() else {
+        return Err("文件夹名称无法写入 UTF-8 配置。");
+    };
+    if text.trim() != text || text.contains(['\r', '\n']) {
+        return Err("文件夹路径不能以空白结尾或包含换行符。");
+    }
+    Ok(())
+}
+
 pub(crate) fn is_markdown(path: &Path) -> bool {
     path.extension().is_some_and(|ext| {
         ["md", "markdown", "mdown"]
@@ -83,6 +107,7 @@ impl Format {
 }
 
 // 磁盘基线保留原始字节，能发现仅有 BOM 或换行方式不同的外部改动。
+#[derive(PartialEq)]
 pub(crate) struct Snapshot {
     pub target: PathBuf,
     bytes: Vec<u8>,

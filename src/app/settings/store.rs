@@ -7,6 +7,7 @@ use cpui::{Action, Appearance, Keymap, Shortcut};
 use crate::app::shortcuts::{self, Binding};
 use crate::document::images::{Location, Settings};
 use crate::editor::{EditorSettings, Indent, View};
+use crate::file::trash::{DeleteMethod, TrashSettings};
 use crate::file::{self, FileError, Snapshot};
 
 pub(super) const MIN_FONT: i32 = 12;
@@ -29,11 +30,14 @@ impl Default for Look {
     }
 }
 
-pub(super) fn load(root: &Path) -> (Look, EditorSettings) {
+pub(super) fn load(root: &Path) -> (Look, EditorSettings, TrashSettings) {
     let mut look = Look::default();
     let mut editor = EditorSettings::default();
+    let mut trash = TrashSettings::default();
+    // 数据目录不可写时仍允许启动和选择其他目录，不把其他文件夹当作回收站。
+    let _ = trash.reset_directory(root);
     let Ok(text) = fs::read_to_string(root.join("settings.ini")) else {
-        return (look, editor);
+        return (look, editor, trash);
     };
     for line in text.trim_start_matches('\u{feff}').lines() {
         let Some((key, value)) = line.split_once('=') else {
@@ -59,10 +63,40 @@ pub(super) fn load(root: &Path) -> (Look, EditorSettings) {
             }
             ("indent_width", "2") => editor.indent = Indent::Two,
             ("indent_width", "4") => editor.indent = Indent::Four,
+            ("delete_method", "fenlune") => trash.method = DeleteMethod::Fenlune,
+            ("delete_method", "permanent") => trash.method = DeleteMethod::Permanent,
+            ("delete_method", _) => trash.method = DeleteMethod::System,
+            ("trash_directory", dir) => {
+                trash.directory = file::local_path(Path::new(dir)).then(|| dir.into());
+            }
             _ => {}
         }
     }
-    (look, editor)
+    (look, editor, trash)
+}
+
+pub(super) fn save_trash(
+    root: &Path,
+    settings: &TrashSettings,
+    previous: &TrashSettings,
+) -> Result<(), FileError> {
+    let mut fields = Vec::new();
+    if settings.method != previous.method {
+        let value = match settings.method {
+            DeleteMethod::System => None,
+            DeleteMethod::Fenlune => Some("fenlune"),
+            DeleteMethod::Permanent => Some("permanent"),
+        };
+        fields.push(("delete_method", value));
+    }
+    if settings.directory != previous.directory {
+        let custom = settings
+            .directory
+            .as_deref()
+            .filter(|dir| *dir != root.join("trash"));
+        fields.push(("trash_directory", custom.and_then(Path::to_str)));
+    }
+    update(root, "settings.ini", &fields)
 }
 
 impl Look {

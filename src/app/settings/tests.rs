@@ -18,6 +18,7 @@ use super::store::{Look, MAX_FONT, MIN_FONT};
 use super::{Group, MIN, Page, SIZE, Target, window_id};
 
 mod shortcuts;
+mod trash;
 
 fn panel(root: &Path) -> Harness<Fenlune> {
     panel_at_scale(root, 1.)
@@ -395,7 +396,15 @@ fn search_navigates_by_name_and_shortcut_and_escape_first_clears_the_query() {
     assert!(h.key(Key::Escape).request_close);
     assert!(h.app.close_requested(window_id()));
     assert!(h.app.preferences.panel.page == Page::General);
-    assert!(dir.path().read_dir().unwrap().next().is_none());
+    assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+    assert!(
+        dir.path()
+            .join("trash")
+            .read_dir()
+            .unwrap()
+            .next()
+            .is_none()
+    );
 }
 
 #[test]

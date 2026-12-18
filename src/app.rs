@@ -140,6 +140,7 @@ impl Fenlune {
         self.floating = false;
         match action {
             SideAction::Open(path) => self.open(path),
+            SideAction::File(path, command) => self.file_action(ui, path, command),
             SideAction::OpenFolder => self.command(ui, workflow::Command::Folder),
             SideAction::Create(folder) => match self.tabs.create_in(&folder) {
                 Ok(path) => {

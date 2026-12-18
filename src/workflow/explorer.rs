@@ -35,6 +35,13 @@ impl Reveal {
         Self::start(waker, move || open_url(&address))
     }
 
+    pub(crate) fn folder(waker: Waker, path: PathBuf) -> Result<Self, String> {
+        Self::start(waker, move || {
+            crate::file::check_directory(&path)?;
+            open_target(path.as_os_str()).map_err(|_| "无法打开回收站目录。".into())
+        })
+    }
+
     fn start(
         waker: Waker,
         work: impl FnOnce() -> Result<(), String> + Send + 'static,
@@ -71,16 +78,20 @@ impl Reveal {
     }
 }
 
-#[cfg(windows)]
 fn open_url(address: &str) -> Result<(), String> {
     if !crate::reader::links::external(address) {
         return Err("不支持此链接类型。".into());
     }
-    let target: Vec<u16> = address.encode_utf16().chain([0]).collect();
-    // 只将允许的地址传给默认应用，不使用命令行解析链接。
+    open_target(address.as_ref()).map_err(|_| "无法打开链接，请检查地址和系统默认应用。".into())
+}
+
+#[cfg(windows)]
+fn open_target(address: &std::ffi::OsStr) -> Result<(), ()> {
+    let target: Vec<u16> = address.encode_wide().chain([0]).collect();
+    // 只将已验证的地址或目录传给默认应用，不使用命令行解析。
     let status = unsafe {
         if CoInitialize(null()) < 0 {
-            return Err("无法初始化系统链接服务。".into());
+            return Err(());
         }
         let result = ShellExecuteW(
             null_mut(),
@@ -94,14 +105,14 @@ fn open_url(address: &str) -> Result<(), String> {
         result as isize
     };
     if status <= 32 {
-        return Err("无法打开链接，请检查地址和系统默认应用。".into());
+        return Err(());
     }
     Ok(())
 }
 
 #[cfg(not(windows))]
-fn open_url(_: &str) -> Result<(), String> {
-    Err("此操作仅在 Windows 上可用。".into())
+fn open_target(_: &std::ffi::OsStr) -> Result<(), ()> {
+    Err(())
 }
 
 #[cfg(windows)]

@@ -76,6 +76,10 @@ impl Document {
         self.disk.as_ref().map(|disk| disk.target.as_path())
     }
 
+    pub(crate) fn matches_disk(&self, snapshot: &Snapshot) -> bool {
+        self.disk.as_ref() == Some(snapshot)
+    }
+
     pub fn encoding(&self) -> &'static str {
         if self.format.bom {
             "UTF-8 BOM"

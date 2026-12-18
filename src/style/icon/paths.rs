@@ -324,6 +324,13 @@ impl Icon {
         "M9 14 4 9l5-5",
         "M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1 -5.5 5.5H11",
     ]);
+    pub(crate) const TRASH_2: Self = Self(&[
+        "M3 6h18",
+        "M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6",
+        "M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2",
+        "M10 11v6",
+        "M14 11v6",
+    ]);
     pub(crate) const X: Self = Self(&["M18 6 6 18", "m6 6 12 12"]);
     #[cfg(any(windows, test))]
     pub(super) const ZOOM_IN: Self = Self(&[
@@ -406,6 +413,7 @@ impl Icon {
         Self::SUN,
         Self::TEXT_QUOTE,
         Self::UNDO_2,
+        Self::TRASH_2,
         Self::X,
         Self::ZOOM_IN,
     ];

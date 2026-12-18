@@ -3,7 +3,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf, absolute};
 
-use cpui::{Key, Theme, Ui};
+use cpui::{Key, Response, Theme, Ui};
 
 use crate::chrome::{self, TabInfo};
 use crate::file::is_markdown;
@@ -43,10 +43,19 @@ impl Default for FileGroups {
 
 pub(crate) enum SideAction {
     Open(PathBuf),
+    File(PathBuf, FileAction),
     OpenFolder,
     Create(PathBuf),
     Jump(usize),
     Error(String),
+}
+
+pub(crate) enum FileAction {
+    Rename,
+    CopyPath,
+    Reveal,
+    Forget,
+    Delete,
 }
 
 #[derive(Default, PartialEq, Clone, Copy)]
@@ -61,11 +70,13 @@ enum EntryKind {
     Expanded,
     Collapsed,
     File,
+    Recent,
 }
 
 enum ItemAction {
     Open,
     Create,
+    File(FileAction),
 }
 
 struct Entry {
@@ -186,6 +197,18 @@ impl Sidebar {
             self.recent.renamed(from, to);
             self.entries.retain(|entry| entry.path != from);
             self.show_in_folder(to);
+        }
+    }
+
+    pub fn forget(&mut self, path: &Path) {
+        self.recent.forget(path);
+    }
+
+    pub fn deleted(&mut self, path: &Path, moved: Option<&Path>) {
+        self.forget(path);
+        self.entries.retain(|entry| entry.path != path);
+        if let Some(target) = moved {
+            self.show_in_folder(target);
         }
     }
 
@@ -381,8 +404,12 @@ impl Sidebar {
             .row_height(FILE_ROW)
             .show(|ui, row| {
                 let path = &self.recent.paths[row];
-                if show_path(ui, path, 0, EntryKind::File, tabs, active).is_some() {
-                    action = Some(SideAction::Open(path.clone()));
+                match show_path(ui, path, 0, EntryKind::Recent, tabs, active) {
+                    Some(ItemAction::Open) => action = Some(SideAction::Open(path.clone())),
+                    Some(ItemAction::File(command)) => {
+                        action = Some(SideAction::File(path.clone(), command))
+                    }
+                    _ => {}
                 }
             });
         action
@@ -402,6 +429,9 @@ impl Sidebar {
             .show(|ui, index| {
                 let entry = &self.entries[index];
                 match show_path(ui, &entry.path, entry.depth, entry.kind, tabs, active) {
+                    Some(ItemAction::File(command)) => {
+                        action = Some(SideAction::File(entry.path.clone(), command))
+                    }
                     Some(ItemAction::Create) => {
                         action = Some(SideAction::Create(entry.path.clone()))
                     }
@@ -478,15 +508,16 @@ fn show_path(
         .file_name()
         .unwrap_or(path.as_os_str())
         .to_string_lossy();
-    Item {
+    let item = Item {
         label: &name,
         path: Some(path),
         indent: 16 * depth.min(6),
         kind: Some(kind),
         selected: tab.is_some_and(|tab| tab.id == active),
         dirty: tab.is_some_and(|tab| tab.dirty),
-    }
-    .show(ui)
+    };
+    // 列表滚动或重排后，相同行号上的另一个文件不能接管已打开的菜单。
+    ui.key(path, |ui| item.show(ui))
 }
 
 struct Item<'a> {
@@ -523,7 +554,7 @@ impl Item<'_> {
         };
         let composing = !ui.input().preedit.is_empty();
         let folder = matches!(self.kind, Some(EntryKind::Expanded | EntryKind::Collapsed));
-        let (clicked, row) = ui
+        let (link, row) = ui
             .row()
             .disabled(composing)
             .w_fill()
@@ -558,6 +589,16 @@ impl Item<'_> {
                 }
                 ui.with_theme(theme, |ui| self.link(ui))
             });
+        if !composing && matches!(self.kind, Some(EntryKind::File | EntryKind::Recent)) {
+            let theme = ui.theme().with_font_size(13.);
+            if let Some(menu) = ui.with_theme(theme, |ui| {
+                ui.context_menu(&link)
+                    .children(|ui| self.file_menu(ui))
+                    .or_else(|| ui.context_menu(&row).children(|ui| self.file_menu(ui)))
+            }) {
+                return menu;
+            }
+        }
         if folder
             && !composing
             && ui.pointer().is_some_and(|(x, y)| row.rect().contains(x, y))
@@ -565,7 +606,33 @@ impl Item<'_> {
         {
             return Some(ItemAction::Create);
         }
-        (clicked || row.clicked()).then_some(ItemAction::Open)
+        (link.clicked() || link.changed() || ui.key_pressed_on(&link, Key::Enter) || row.clicked())
+            .then_some(ItemAction::Open)
+    }
+
+    fn file_menu(&self, ui: &mut Ui<'_>) -> Option<ItemAction> {
+        if Icon::FILE.menu(ui, "打开").clicked() {
+            return Some(ItemAction::Open);
+        }
+        if Icon::PENCIL.menu(ui, "重命名").clicked() {
+            return Some(ItemAction::File(FileAction::Rename));
+        }
+        if Icon::COPY.menu(ui, "复制路径").clicked() {
+            return Some(ItemAction::File(FileAction::CopyPath));
+        }
+        if Icon::FOLDER_OPEN.menu(ui, "在资源管理器中显示").clicked() {
+            return Some(ItemAction::File(FileAction::Reveal));
+        }
+        ui.menu_separator();
+        if self.kind == Some(EntryKind::Recent) && Icon::X.menu(ui, "从最近打开移除").clicked()
+        {
+            return Some(ItemAction::File(FileAction::Forget));
+        }
+        Icon::TRASH_2
+            .menu(ui, "删除")
+            .danger()
+            .clicked()
+            .then_some(ItemAction::File(FileAction::Delete))
     }
 
     fn create_button(&self, ui: &mut Ui<'_>) -> bool {
@@ -587,7 +654,7 @@ impl Item<'_> {
         })
     }
 
-    fn link(&self, ui: &mut Ui<'_>) -> bool {
+    fn link(&self, ui: &mut Ui<'_>) -> Response {
         let colors = Palette::get(ui);
         let mut selected = self.selected;
         let item = ui.sidebar_item(&mut selected, true, self.label);
@@ -611,6 +678,6 @@ impl Item<'_> {
                 .rounded_full()
                 .bg(colors.dirty);
         }
-        response.clicked() || response.changed() || ui.key_pressed_on(&response, Key::Enter)
+        response
     }
 }

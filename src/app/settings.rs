@@ -6,6 +6,7 @@ use cpui::{Appearance, FileDialog, Key, Keymap, Options, Response, Shortcut, The
 use crate::chrome;
 use crate::document::images::{Location, Settings};
 use crate::editor::EditorSettings;
+use crate::file::trash::TrashSettings;
 use crate::style::{Icon, Palette};
 use crate::tabs::Tabs;
 use crate::workflow;
@@ -28,6 +29,7 @@ const MIN: (f32, f32) = (660., 400.);
 const OPTION_SIZE: f32 = 14.;
 const HINT_SIZE: f32 = 13.;
 const PICKER: &str = "settings-image-directory";
+const TRASH_PICKER: &str = "settings-trash-directory";
 
 pub(super) fn window_id() -> Window {
     Window::named("settings")
@@ -68,6 +70,8 @@ enum Target {
     WheelZoom,
     Location,
     Directory,
+    DeleteMethod,
+    TrashDirectory,
     DefaultView,
     AutoPair,
     ContinueLists,
@@ -79,9 +83,13 @@ enum Target {
 impl Target {
     fn page(self) -> Page {
         match self {
-            Self::Theme | Self::Size | Self::WheelZoom | Self::Location | Self::Directory => {
-                Page::General
-            }
+            Self::Theme
+            | Self::Size
+            | Self::WheelZoom
+            | Self::Location
+            | Self::Directory
+            | Self::DeleteMethod
+            | Self::TrashDirectory => Page::General,
             Self::DefaultView | Self::AutoPair | Self::ContinueLists | Self::Indent => Page::Editor,
             Self::Binding(..) => Page::Keys,
             Self::About => Page::About,
@@ -104,8 +112,9 @@ struct Panel {
     capture: Option<Capture>,
     key_error: Option<(Binding, String)>,
     key_click: Option<KeyClick>,
+    opening_folder: Option<workflow::Reveal>,
     #[cfg(windows)]
-    picker: Option<FileDialog>,
+    picker: Option<(&'static str, FileDialog)>,
     #[cfg(windows)]
     caption_scale: f32,
 }
@@ -131,7 +140,7 @@ impl Default for Preferences {
 impl Preferences {
     pub(super) fn load(&mut self, dir: &Path, tabs: &mut Tabs) {
         self.root = Some(dir.to_owned());
-        (self.look, tabs.editing) = store::load(dir);
+        (self.look, tabs.editing, tabs.trash) = store::load(dir);
         self.keymap = store::load_keys(dir);
         tabs.images = Settings::load(dir);
     }
@@ -191,14 +200,41 @@ impl Preferences {
     }
 
     pub(super) fn show(&mut self, ui: &mut Ui<'_>, tabs: &mut Tabs) {
+        if let Some(result) = self
+            .panel
+            .opening_folder
+            .as_ref()
+            .and_then(|task| task.poll(ui))
+        {
+            self.panel.opening_folder = None;
+            if let Err(message) = result {
+                ui.toast(message).warning();
+            }
+        }
         let mut look = self.look;
         let mut editing = tabs.editing;
         let images = &mut tabs.images;
         let mut next = images.clone();
-        self.panel.receive_directory(ui, &mut next);
+        let mut trash = tabs.trash.clone();
+        if let Some(dir) = self.panel.receive_directory(ui, PICKER)
+            && let Err(message) = next.choose_directory(dir)
+        {
+            ui.toast(message).warning();
+        }
+        if let Some(dir) = self.panel.receive_directory(ui, TRASH_PICKER)
+            && let Err(message) = trash.choose_directory(dir)
+        {
+            ui.toast(message).warning();
+        }
         self.panel.record_shortcut(ui);
-        self.panel
-            .show(ui, &mut look, &mut editing, &mut next, self.root.as_deref());
+        self.panel.show(
+            ui,
+            &mut look,
+            &mut editing,
+            &mut next,
+            &mut trash,
+            self.root.as_deref(),
+        );
         self.finish_shortcut(ui);
         if look != self.look {
             self.apply_look(ui, look);
@@ -212,6 +248,18 @@ impl Preferences {
                     .warning();
             } else {
                 tabs.editing = editing;
+                ui.request_repaint();
+            }
+        }
+        if trash != tabs.trash {
+            if let Some(root) = &self.root
+                && let Err(err) = store::save_trash(root, &trash, &tabs.trash)
+            {
+                ui.toast("回收站设置未保存，已保留原值")
+                    .description(err)
+                    .warning();
+            } else {
+                tabs.trash = trash;
                 ui.request_repaint();
             }
         }
@@ -231,36 +279,41 @@ impl Preferences {
 }
 
 impl Panel {
-    fn pick_directory(&mut self, ui: &mut Ui<'_>, images: &Settings) {
-        let mut picker = FileDialog::open_folder().title("选择截图目录");
-        if let Some(dir) = images.shared() {
+    fn pick_directory(
+        &mut self,
+        ui: &mut Ui<'_>,
+        key: &'static str,
+        title: &str,
+        dir: Option<&Path>,
+    ) {
+        let mut picker = FileDialog::open_folder().title(title);
+        if let Some(dir) = dir {
             picker = picker.directory(dir);
         }
         #[cfg(windows)]
         if workflow::window_handle(ui).is_some() {
-            self.picker = Some(picker);
+            self.picker = Some((key, picker));
             ui.request_repaint();
             return;
         }
-        ui.show_file_dialog(PICKER, picker);
+        ui.show_file_dialog(key, picker);
     }
 
-    fn receive_directory(&mut self, ui: &mut Ui<'_>, images: &mut Settings) {
-        let mut outcome = workflow::chosen_path(ui, PICKER);
+    fn receive_directory(&mut self, ui: &mut Ui<'_>, key: &str) -> Option<PathBuf> {
+        let mut outcome = workflow::chosen_path(ui, key);
         #[cfg(windows)]
-        if let Some(picker) = self.picker.take() {
+        if self.picker.as_ref().is_some_and(|(id, _)| *id == key)
+            && let Some((_, picker)) = self.picker.take()
+        {
             outcome = Some(workflow::show_system_dialog(ui, &picker));
         }
         match outcome {
-            Some(Ok(Some(dir))) => {
-                if let Err(message) = images.choose_directory(dir) {
-                    ui.toast(message).warning();
-                }
-            }
+            Some(Ok(dir)) => dir,
             Some(Err(())) => {
                 ui.toast("无法打开系统文件夹选择器，请重试。").warning();
+                None
             }
-            _ => {}
+            None => None,
         }
     }
 
@@ -270,6 +323,7 @@ impl Panel {
         look: &mut Look,
         editing: &mut EditorSettings,
         images: &mut Settings,
+        trash: &mut TrashSettings,
         root: Option<&Path>,
     ) {
         #[cfg(windows)]
@@ -312,7 +366,7 @@ impl Panel {
                                 return;
                             }
                             match self.page {
-                                Page::General => self.general(ui, look, images, root),
+                                Page::General => self.general(ui, look, images, trash, root),
                                 Page::Editor => self.editor(ui, editing, root),
                                 Page::Keys => self.shortcuts(ui),
                                 Page::About => about(ui),
@@ -441,6 +495,16 @@ impl Panel {
                 "统一目录",
                 "常规 图片与截图 保存位置 路径 选择文件夹",
                 Target::Directory,
+            ),
+            (
+                "默认删除方式",
+                "常规 文件与回收站 系统回收站 Fenlune 永久删除 delete trash",
+                Target::DeleteMethod,
+            ),
+            (
+                "Fenlune 回收站目录",
+                "常规 文件与回收站 更改目录 选择文件夹 删除路径 trash",
+                Target::TrashDirectory,
             ),
             (
                 "默认打开视图",

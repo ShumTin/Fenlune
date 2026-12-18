@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use cpui::Bitmap;
 use percent_encoding::percent_decode_str;
 
+use crate::file::local_path;
 use crate::reader::links;
 
 pub(crate) use self::storage::{Location, Settings};
@@ -59,15 +60,6 @@ pub(crate) fn file_address(path: &Path) -> String {
             .replace('#', "%23")
             .replace('?', "%3F"),
     )
-}
-
-fn local_path(path: &Path) -> bool {
-    path.is_absolute()
-        && !(cfg!(windows)
-            && matches!(
-                path.as_os_str().as_encoded_bytes().first(),
-                Some(b'\\' | b'/')
-            ))
 }
 
 // 先还原 Markdown 地址，再判断是否为本地路径。远程地址和网络共享都不触发文件访问。

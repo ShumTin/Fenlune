@@ -43,8 +43,20 @@ impl Recent {
     }
 
     pub fn renamed(&mut self, from: &Path, to: &Path) {
-        self.paths.retain(|item| item != from && item != to);
-        self.opened(to);
+        if self.paths.iter().any(|item| item == from) {
+            self.paths.retain(|item| item != to);
+            if let Some(path) = self.paths.iter_mut().find(|item| *item == from) {
+                *path = to.to_owned();
+            }
+            self.persist();
+        }
+    }
+
+    pub fn forget(&mut self, path: &Path) {
+        if let Some(index) = self.paths.iter().position(|item| item == path) {
+            self.paths.remove(index);
+            self.persist();
+        }
     }
 
     fn persist(&self) {
