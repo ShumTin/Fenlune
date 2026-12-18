@@ -193,6 +193,24 @@ fn paste(h: &mut Harness<Fenlune>, key: Shortcut, plain: &str) {
 }
 
 #[test]
+fn obsolete_paste_setting_cannot_disable_conversion_or_change_plain_paste() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("settings.ini");
+    fs::write(&path, "rich_paste=false\n").unwrap();
+    let mut app = Fenlune::with_draft();
+    app.restore_local(dir.path());
+    let mut h = Harness::new(app);
+    with_html("<b>冬</b>", || {
+        paste(&mut h, Shortcut::command('v'), "冬");
+        assert_eq!(h.app.tabs.current().document.source, "**冬**");
+        h.key(Key::Undo);
+        paste(&mut h, Shortcut::command('v').shift(), "冬");
+        assert_eq!(h.app.tabs.current().document.source, "冬");
+    });
+    assert_eq!(fs::read_to_string(path).unwrap(), "rich_paste=false\n");
+}
+
+#[test]
 fn same_clipboard_pastes_formatted_or_plain_once_and_undoes_separately() {
     with_html("<h2>月光</h2><p><b>亮</b> 🌙</p>", || {
         let plain = "月光\n亮 🌙";

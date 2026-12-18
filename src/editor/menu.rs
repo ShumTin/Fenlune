@@ -1,7 +1,8 @@
 use std::ops::Range;
 
-use cpui::{Font, Key, Response, Shortcut, Ui};
+use cpui::{Action as _, Font, Key, KeyCode, Response, Shortcut, Ui};
 
+use crate::app::shortcuts::Binding;
 use crate::reader::{Reader, hit};
 use crate::style::{Icon, menu_row, tooltip};
 
@@ -9,8 +10,8 @@ use super::format::{Edit, HEADINGS, Mark};
 use super::insert::Insert;
 use super::link::Link;
 use super::live::line_metrics;
-use super::table::{Position, insert_row_shortcut};
-use super::{Editor, ImageAction, View, paste, source_bounds};
+use super::table::Position;
+use super::{Editor, HistoryAction, ImageAction, View, paste, source_bounds};
 
 #[derive(Clone, Copy)]
 pub(crate) enum EditCommand {
@@ -39,12 +40,8 @@ enum Action {
 struct Item {
     label: &'static str,
     icon: Icon,
-    shortcut: Shortcut,
+    binding: Binding,
     command: EditCommand,
-}
-
-fn code_shortcut() -> Shortcut {
-    Shortcut::command('c').shift()
 }
 
 fn insertions() -> [Item; 4] {
@@ -52,25 +49,25 @@ fn insertions() -> [Item; 4] {
         Item {
             label: "插入表格",
             icon: Icon::TABLE,
-            shortcut: Shortcut::command('t'),
+            binding: Binding::Table,
             command: EditCommand::Insert(Insert::Table),
         },
         Item {
             label: "插入代码块",
             icon: Icon::BRACES,
-            shortcut: code_shortcut(),
+            binding: Binding::Code,
             command: EditCommand::Insert(Insert::Code),
         },
         Item {
             label: "插入公式块",
             icon: Icon::SIGMA,
-            shortcut: Shortcut::command('m').shift(),
+            binding: Binding::Formula,
             command: EditCommand::Insert(Insert::Formula),
         },
         Item {
             label: "分隔线",
             icon: Icon::TEXT_ALIGN_CENTER,
-            shortcut: Shortcut::command('-').shift(),
+            binding: Binding::Rule,
             command: EditCommand::Insert(Insert::Rule),
         },
     ]
@@ -81,42 +78,34 @@ fn formats() -> [Item; 5] {
         Item {
             label: "粗体",
             icon: Icon::BOLD,
-            shortcut: Shortcut::command('b'),
+            binding: Binding::Bold,
             command: EditCommand::Format(Mark::Inline("**")),
         },
         Item {
             label: "斜体",
             icon: Icon::ITALIC,
-            shortcut: Shortcut::command('i'),
+            binding: Binding::Italic,
             command: EditCommand::Format(Mark::Inline("*")),
         },
         Item {
             label: "删除线",
             icon: Icon::STRIKETHROUGH,
-            shortcut: Shortcut::command('k').shift(),
+            binding: Binding::Strike,
             command: EditCommand::Format(Mark::Inline("~~")),
         },
         Item {
             label: "行内代码",
             icon: Icon::CODE_XML,
-            shortcut: Shortcut::command('`'),
+            binding: Binding::InlineCode,
             command: EditCommand::Format(Mark::Inline("`")),
         },
         Item {
             label: "高亮",
             icon: Icon::HIGHLIGHTER,
-            shortcut: Shortcut::command('h').shift(),
+            binding: Binding::Highlight,
             command: EditCommand::Format(Mark::Inline("==")),
         },
     ]
-}
-
-pub(crate) fn format_shortcuts() -> impl Iterator<Item = (&'static str, Shortcut)> {
-    formats()
-        .into_iter()
-        .chain(insertions())
-        .map(|item| (item.label, item.shortcut))
-        .chain([("下方插入行（表格）", insert_row_shortcut())])
 }
 
 pub(super) const HEADING_ICONS: [Icon; 6] = [
@@ -171,11 +160,12 @@ fn commands(ui: &mut Ui<'_>, items: &[Item]) -> Option<EditCommand> {
     // 窄窗放大文字时将快捷键换行，给父菜单保留可点击的区域。
     let stacked = ui.window_size().0 < 400. * ui.theme().text_scale;
     for item in items {
+        let shortcut = item.binding.key(ui);
         let button = item.icon.menu(ui, item.label);
-        let button = if stacked {
-            button.description(item.shortcut)
-        } else {
-            button.shortcut(item.shortcut)
+        let button = match shortcut {
+            Some(key) if stacked => button.description(key),
+            Some(key) => button.shortcut(key),
+            None => button,
         };
         if button.clicked() {
             choice = Some(item.command);
@@ -216,22 +206,34 @@ fn clipboard_items(
     ui: &mut Ui<'_>,
     source: &str,
     selection: &Range<usize>,
+    shortcut: impl Fn(Binding, &Ui<'_>) -> Option<Shortcut>,
     paste: impl FnOnce(&Ui<'_>, &Range<usize>) -> Option<String>,
 ) -> Option<ClipboardEdit> {
     let empty = selection.start == selection.end;
     let l = ui.locale();
     let mut chosen = None;
-    let key = Shortcut::command;
-    let plain_paste = key('v').shift();
+    let plain_paste = shortcut(Binding::PastePlain, ui);
     // 主菜单和插入子菜单并排需要约 480 像素。窄窗把最长的快捷键移到提示里。
     let compact = ui.window_size().0 < 480. * ui.theme().text_scale;
     for (label, icon, shortcut, disabled, action) in [
-        (l.cut, Icon::SCISSORS, key('x'), empty, Action::Cut),
-        (l.copy, Icon::COPY, key('c'), empty, Action::Copy),
+        (
+            l.cut,
+            Icon::SCISSORS,
+            shortcut(Binding::Cut, ui),
+            empty,
+            Action::Cut,
+        ),
+        (
+            l.copy,
+            Icon::COPY,
+            shortcut(Binding::Copy, ui),
+            empty,
+            Action::Copy,
+        ),
         (
             l.paste,
             Icon::CLIPBOARD_PASTE,
-            key('v'),
+            shortcut(Binding::Paste, ui),
             false,
             Action::Paste,
         ),
@@ -245,29 +247,41 @@ fn clipboard_items(
         (
             l.select_all,
             Icon::SQUARE_DASHED,
-            key('a'),
+            shortcut(Binding::SelectAll, ui),
             source.is_empty(),
             Action::SelectAll,
         ),
     ] {
         let button = icon.menu(ui, label).disabled(disabled);
-        let button = if compact && shortcut == plain_paste {
-            let response = button.aria_description(shortcut).response();
-            tooltip(ui, &response, shortcut);
-            response
-        } else {
-            button.shortcut(shortcut).response()
+        let button = match shortcut {
+            Some(key) if compact && shortcut == plain_paste => {
+                let response = button.aria_description(key).response();
+                tooltip(ui, &response, key);
+                response
+            }
+            Some(key) => button.shortcut(key).response(),
+            None => button.response(),
         };
         if button.clicked() {
             chosen = Some(action);
         }
     }
+    clipboard_edit(ui, source, selection, chosen?, paste)
+}
+
+fn clipboard_edit(
+    ui: &mut Ui<'_>,
+    source: &str,
+    selection: &Range<usize>,
+    action: Action,
+    paste: impl FnOnce(&Ui<'_>, &Range<usize>) -> Option<String>,
+) -> Option<ClipboardEdit> {
     let range = selection.start.min(selection.end)..selection.start.max(selection.end);
     let replace = |text: Option<String>| match text {
         Some(text) if !text.is_empty() => ClipboardEdit::Replace(range.clone(), text),
         _ => ClipboardEdit::Select(selection.clone()),
     };
-    let edit = match chosen? {
+    let edit = match action {
         Action::SelectAll => ClipboardEdit::Select(0..source.len()),
         Action::Copy => {
             ui.copy_text(source.get(range)?);
@@ -299,7 +313,13 @@ pub(super) fn title_menu(ui: &mut Ui<'_>, field: &Response, name: &str) -> bool 
     };
     let range = selection.anchor..selection.caret;
     let Some(choice) = context_menu(ui, field, |ui| {
-        clipboard_items(ui, name, &range, |ui, _| ui.clipboard_text())
+        clipboard_items(
+            ui,
+            name,
+            &range,
+            |binding, _| Some(binding.default_key()),
+            |ui, _| ui.clipboard_text(),
+        )
     }) else {
         return false;
     };
@@ -325,13 +345,19 @@ impl Context<'_> {
     ) -> Option<Option<Request>> {
         context_menu(ui, target, |ui| {
             let mut image = None;
-            let edit = clipboard_items(ui, self.source, &self.selection, |ui, range| {
-                let text = paste::clipboard(ui, self.source, self.reader, range);
-                if text.as_deref().is_none_or(str::is_empty) {
-                    image = paste::screenshot(ui, self.reader, range);
-                }
-                text
-            });
+            let edit = clipboard_items(
+                ui,
+                self.source,
+                &self.selection,
+                Binding::key,
+                |ui, range| {
+                    let text = paste::clipboard(ui, self.source, self.reader, range);
+                    if text.as_deref().is_none_or(str::is_empty) {
+                        image = paste::screenshot(ui, self.reader, range);
+                    }
+                    text
+                },
+            );
             if image.is_some() {
                 return image;
             }
@@ -395,10 +421,79 @@ pub(super) fn splice(target: Range<usize>, text: &str) -> Edit {
 }
 
 impl Editor {
-    // CPUI 也把 Ctrl+Shift+C 映射为复制。仅当正文持有焦点时抢先处理，保留剪贴板。
-    pub(crate) fn take_code_shortcut(&self, ui: &mut Ui<'_>) -> Option<EditCommand> {
+    pub(super) fn text_shortcuts(&mut self, ui: &mut Ui<'_>, source: &str) {
+        let input = ui.input();
+        let &[chord] = input.shortcuts.as_slice() else {
+            return;
+        };
+        if !input.preedit.is_empty() || !self.editing_field().is_some_and(|r| r.focused()) {
+            return;
+        }
+        // 保留原生的文本操作和辅助功能按键，只截住已经改过的字符组合。
+        if let KeyCode::Char(_) = chord.key
+            && let &[key @ (Key::Undo | Key::Redo | Key::Copy | Key::Cut | Key::SelectAll)] =
+                input.keys.as_slice()
+        {
+            let original = match key {
+                Key::Undo => Binding::Undo,
+                Key::Redo => Binding::Redo,
+                Key::Copy => Binding::Copy,
+                Key::Cut => Binding::Cut,
+                _ => Binding::SelectAll,
+            };
+            if original.key(ui) == Some(chord)
+                || chord == Shortcut::command('z').shift()
+                    && Binding::Redo.key(ui) == Some(Binding::Redo.default_key())
+                    && !Binding::all().iter().any(|b| ui.key_for(*b) == Some(chord))
+            {
+                return;
+            }
+            ui.take_key(key);
+        }
+        let Some(binding) = [
+            Binding::Undo,
+            Binding::Redo,
+            Binding::Cut,
+            Binding::Copy,
+            Binding::SelectAll,
+        ]
+        .into_iter()
+        .find(|&b| ui.key_for(b) == Some(chord)) else {
+            return;
+        };
+        let action = match binding {
+            Binding::Undo => {
+                self.history_action = Some(HistoryAction::Undo);
+                return;
+            }
+            Binding::Redo => {
+                self.history_action = Some(HistoryAction::Redo);
+                return;
+            }
+            Binding::Cut => Action::Cut,
+            Binding::Copy => Action::Copy,
+            _ => Action::SelectAll,
+        };
+        let selection = self.selection(ui);
+        if selection.start == selection.end && !matches!(action, Action::SelectAll) {
+            return;
+        }
+        match clipboard_edit(ui, source, &selection, action, |_, _| None) {
+            Some(ClipboardEdit::Select(range)) => self.perform(ui, source, Request::Select(range)),
+            Some(ClipboardEdit::Replace(range, text)) => {
+                self.replace_clipboard(ui, source, range, &text)
+            }
+            None => {}
+        }
+    }
+
+    // 先取出会被原生复制或粘贴占用的格式命令，保留选区与剪贴板。
+    pub(crate) fn take_input_shortcut(&self, ui: &mut Ui<'_>) -> Option<EditCommand> {
+        if super::paste::displaced_text(ui) {
+            return self.shortcut(ui);
+        }
         if !self.search.focused
-            && ui.input().shortcuts.contains(&code_shortcut())
+            && ui.input().shortcuts.contains(&Binding::Code.key(ui)?)
             && ui.key_pressed_on(&self.editing_field()?, Key::Copy)
         {
             ui.take_key(Key::Copy);
@@ -415,13 +510,13 @@ impl Editor {
         {
             return None;
         }
-        if ui.shortcut_pressed(Shortcut::command('k')) {
+        if Binding::Link.pressed(ui) {
             return Some(EditCommand::Link);
         }
         insertions()
             .into_iter()
             .chain(formats())
-            .find(|item| ui.shortcut_pressed(item.shortcut))
+            .find(|item| item.binding.pressed(ui))
             .map(|item| item.command)
     }
 

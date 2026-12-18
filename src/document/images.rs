@@ -7,7 +7,7 @@ use percent_encoding::percent_decode_str;
 
 use crate::reader::links;
 
-pub(crate) use self::storage::{Location, Reference, Settings};
+pub(crate) use self::storage::{Location, Settings};
 
 #[cfg(windows)]
 mod remote;
@@ -42,6 +42,12 @@ fn relative_to(note: &Path, image: &Path) -> Option<PathBuf> {
             let tail = image.strip_prefix(dir).ok()?;
             Some(PathBuf::from("../".repeat(up)).join(tail))
         })
+}
+
+// 文稿还没有位置或与图片跨盘时，保留完整地址。
+pub(crate) fn address_from(note: Option<&Path>, file: &Path) -> String {
+    let relative = note.and_then(|path| relative_to(path, file));
+    file_address(relative.as_deref().unwrap_or(file))
 }
 
 pub(crate) fn file_address(path: &Path) -> String {

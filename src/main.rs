@@ -21,12 +21,15 @@ mod workflow;
 mod tests;
 
 fn launch(path: Option<PathBuf>, local_data: Option<PathBuf>) -> Fenlune {
-    let mut app = Fenlune::start(path);
+    let mut app = Fenlune::start(None);
     let dir = local_data
         .filter(|dir| dir.is_absolute())
         .map(|base| base.join("Fenlune"));
     if let Some(dir) = &dir {
         app.restore_local(dir);
+    }
+    if let Some(path) = path {
+        app.open(path);
     }
     app.enable_recovery(dir.map(|dir| dir.join("recovery")));
     app

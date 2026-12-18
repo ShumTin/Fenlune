@@ -150,6 +150,16 @@ fn overheight_table_cells_continue_on_another_page_without_repeating_short_cells
 }
 
 #[test]
+fn table_break_tags_export_the_same_lines_as_newline_entities() {
+    let source = "| 时间 | 安排 |\n|---|---|\n| 早 | 甲<br>乙 |";
+    let lines = render(source, None).unwrap();
+    let entity = render(&source.replace("<br>", "&#10;"), None).unwrap();
+    let single = render(&source.replace("<br>", ""), None).unwrap();
+    assert!(lines == entity);
+    assert!(lines != single);
+}
+
+#[test]
 fn wide_tables_keep_all_columns_and_handle_line_break_entities_in_cells() {
     let names = (1..=14).map(|i| format!("第{i}列")).collect::<Vec<_>>();
     let source = format!(

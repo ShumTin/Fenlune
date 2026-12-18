@@ -103,9 +103,9 @@ impl<'a> RowLayout<'a> {
                 point,
                 advance,
             )?;
-            let start = projection.text_edge(0);
-            let link = block.link_at(start + hit.offset)?;
-            return Some((link, hit.link_anchor(link.start.saturating_sub(start))));
+            let link = block.link_at(projection.text_edge(hit.offset))?;
+            let start = projection.visible(link.start);
+            return Some((link, hit.link_anchor(start)));
         }
         let hit = hit::character_at(
             ui,

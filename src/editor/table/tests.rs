@@ -11,6 +11,8 @@ use crate::reader::Reader;
 use crate::style;
 use crate::tests::{draft, select_view};
 
+mod navigation;
+
 const SAMPLE: &str = "前文\n\n| 名称 | 日期 | 数量 |\n|:---|:--:|---:|\n| A\\|B | | 12 |\n| **星** | 今天 | 3 |\n\n后文";
 
 fn text(h: &Harness<Fenlune>) -> &str {
@@ -356,7 +358,7 @@ fn literal_pipes_and_multiline_paste_do_not_create_cells_or_rows() {
 }
 
 #[test]
-fn backspace_delete_and_enter_leave_neighbors_and_table_structure_intact() {
+fn backspace_delete_and_leave_table_keep_neighbors_and_table_structure_intact() {
     let mut h = draft(SAMPLE);
     h.click(Role::Label, "今天");
     h.settle();
@@ -365,7 +367,7 @@ fn backspace_delete_and_enter_leave_neighbors_and_table_structure_intact() {
     h.key(Key::End);
     h.key(Key::Delete);
     assert_eq!(text(&h), SAMPLE);
-    h.key(Key::Enter);
+    h.shortcut(Shortcut::command(Key::Enter).shift());
     h.type_text("尾声");
     assert_eq!(text(&h), SAMPLE.replace("后文", "尾声后文"));
     let reader = Reader::parse(text(&h));

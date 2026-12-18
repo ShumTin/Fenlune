@@ -708,6 +708,68 @@ fn conflict_copy_during_bulk_save_stops_before_the_next_write() {
 }
 
 #[test]
+fn caption_new_document_starts_writing_and_keeps_the_previous_draft() {
+    let mut h = Harness::new(Fenlune::default());
+    h.resize(960, 680);
+    h.settle();
+    let new = h.get(Role::Button, "新建文稿");
+    assert_eq!(new.node.description(), Some("新建  Ctrl+N"));
+    assert!(h.get(Role::Button, "保存当前文稿").node.is_disabled());
+    h.click(Role::Button, "新建文稿");
+    h.type_text("第一篇");
+    assert_eq!(h.app.tabs.pages.len(), 1);
+    assert!(!h.get(Role::Button, "保存当前文稿").node.is_disabled());
+    h.click(Role::Button, "新建文稿");
+    h.type_text("第二篇");
+    assert_eq!(h.app.tabs.pages.len(), 2);
+    assert_eq!(h.app.tabs.current().document.source, "第二篇");
+    assert!(h.app.tabs.current().document.path.is_none());
+    h.shortcut(Shortcut::command(Key::Tab));
+    h.settle();
+    assert_eq!(h.app.tabs.current().document.source, "第一篇");
+    h.key(Key::Undo);
+    assert!(h.app.tabs.current().document.source.is_empty());
+}
+
+#[test]
+fn caption_places_new_before_open_and_keeps_file_actions_inside_the_sidebar() {
+    for theme in [style::light(), style::dark()] {
+        let setup = Setup::new().size(960, 540).theme(theme);
+        let mut h = Harness::with(setup, Fenlune::with_draft());
+        let divider = h.get(Role::Splitter, "侧栏宽度").center();
+        h.drag_at(divider, (110., divider.1));
+        h.settle();
+        let edge = h.get(Role::Splitter, "侧栏宽度").center().0;
+        for (width, limit) in [(960, edge), (600, 194.)] {
+            h.resize(width, 540);
+            for scale in [1., 1.5, 2.] {
+                h.ctx.set_text_scale(TextScale::Fixed(scale));
+                h.settle();
+                let mut right = 0.;
+                for label in ["文件", "新建文稿", "打开文稿", "保存当前文稿", "切换侧栏"]
+                {
+                    let rect = h.get(Role::Button, label).rect();
+                    assert!(
+                        rect.x >= right && rect.right() <= limit && rect.w >= 24.,
+                        "{label} {scale} {rect:?} {limit}"
+                    );
+                    right = rect.right();
+                }
+            }
+        }
+        h.resize(440, 300);
+        h.settle();
+        assert!(h.find(Role::Button, "打开文稿").is_none());
+        assert!(h.find(Role::Button, "新建文稿").is_none());
+        h.click(Role::Button, "文件");
+        h.settle();
+        h.click(Role::MenuItem, "新建");
+        h.settle();
+        assert_eq!(h.app.tabs.pages.len(), 2);
+    }
+}
+
+#[test]
 fn file_shortcuts_leave_room_inside_the_hovered_row() {
     for scale in [1., 1.25, 1.5] {
         let setup = Setup::new().size(440, 540).scale(1.).theme(style::light());

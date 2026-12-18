@@ -2,12 +2,12 @@ use std::path::Path;
 
 use cpui::{Appearance, Theme, Ui};
 
-use crate::document::images::{Location, Reference, Settings};
-use crate::editor::image_reference;
+use crate::document::images::{Location, Settings};
+use crate::editor::{EditorSettings, Indent, View};
 use crate::style::{Icon, Palette};
 
 use super::store::{Look, MAX_FONT, MIN_FONT};
-use super::{Panel, Target, divider, group};
+use super::{HINT_SIZE, OPTION_SIZE, Panel, Target, divider, group, reset_heading, segment_theme};
 
 impl Panel {
     pub(super) fn general(
@@ -17,7 +17,9 @@ impl Panel {
         images: &mut Settings,
         root: Option<&Path>,
     ) {
-        reset_heading(ui, "外观", look, &Look::default());
+        let defaults = Look::default();
+        let reset = (*look != defaults).then_some(|| *look = defaults);
+        reset_heading(ui, "外观", reset);
         group(ui, |ui| {
             let hint = match look.theme {
                 Appearance::System => "随系统自动切换浅色和深色。",
@@ -37,55 +39,95 @@ impl Panel {
                     font_size(ui, &mut look.font_size);
                 },
             );
+            divider(ui);
+            self.setting(
+                ui,
+                Target::WheelZoom,
+                "快速调节字号",
+                "按住 Ctrl 并滚动鼠标滚轮，放大或缩小正文。",
+                |ui| {
+                    ui.switch(&mut look.wheel_zoom, "")
+                        .aria_label("快速调节字号");
+                },
+            );
         });
-        ui.row().h(26);
+        ui.row().h(21);
         let defaults = root.map(Settings::defaults).unwrap_or_default();
-        reset_heading(ui, "图片与截图", images, &defaults);
+        let reset = (*images != defaults).then_some(|| images.clone_from(&defaults));
+        reset_heading(ui, "图片与截图", reset);
         group(ui, |ui| {
             self.location(ui, images);
             if images.location == Location::Shared {
                 divider(ui);
                 self.directory(ui, images, &defaults, root);
             }
+        });
+        storage_hint(ui, root);
+    }
+
+    pub(super) fn editor(
+        &mut self,
+        ui: &mut Ui<'_>,
+        editing: &mut EditorSettings,
+        root: Option<&Path>,
+    ) {
+        let defaults = EditorSettings::default();
+        let reset = (*editing != defaults).then_some(|| *editing = defaults);
+        reset_heading(ui, "编辑器", reset);
+        group(ui, |ui| {
+            let views = [
+                (View::Live, "即时模式"),
+                (View::Source, "源码视图"),
+                (View::Read, "阅读视图"),
+                (View::Split, "分栏模式"),
+            ];
+            self.setting(
+                ui,
+                Target::DefaultView,
+                "默认打开视图",
+                "仅用于新打开的文件。新建和恢复的草稿使用即时模式。",
+                |ui| {
+                    let width = (154. * ui.theme().text_scale).min(ui.available_width());
+                    ui.select(&mut editing.default_view, &views)
+                        .w(width)
+                        .aria_label("默认打开视图");
+                },
+            );
             divider(ui);
-            self.reference(ui, images);
-            if self.example {
+            let widths = [(Indent::Two, "2 个空格"), (Indent::Four, "4 个空格")];
+            self.setting(
+                ui,
+                Target::Indent,
+                "缩进宽度",
+                "设置正文每级缩进的空格数。列表和表格保持原有规则。",
+                |ui| {
+                    let width = (154. * ui.theme().text_scale).min(ui.available_width());
+                    ui.select(&mut editing.indent, &widths)
+                        .w(width)
+                        .aria_label("缩进宽度");
+                },
+            );
+            for (target, title, hint, value) in [
+                (
+                    Target::AutoPair,
+                    "自动配对 Markdown 符号",
+                    "补全格式标记，选中文字时用标记包住选区。",
+                    &mut editing.auto_pair,
+                ),
+                (
+                    Target::ContinueLists,
+                    "回车延续列表和引用",
+                    "即时模式下按 Enter 续写，按 Shift+Enter 只换行。",
+                    &mut editing.continue_lists,
+                ),
+            ] {
                 divider(ui);
-                example(ui, images);
+                self.setting(ui, target, title, hint, |ui| {
+                    ui.switch(value, "").aria_label(title);
+                });
             }
         });
-        let muted = Palette::get(ui).muted;
-        let icon = if self.example {
-            Icon::CHEVRON_UP
-        } else {
-            Icon::CHEVRON_DOWN
-        };
-        let chevron = icon.bitmap(ui, muted);
-        ui.row()
-            .w_fill()
-            .items_center()
-            .pt(9)
-            .gap(10)
-            .children(|ui| {
-                ui.text("更改设置不会移动已有图片，也不会改写现有文稿。")
-                    .text_color(muted)
-                    .text_size(12)
-                    .w_fill();
-                if ui
-                    .button("路径示例")
-                    .small()
-                    .ghost()
-                    .icon_end(&chevron)
-                    .clicked()
-                {
-                    self.example = !self.example;
-                    ui.request_repaint();
-                }
-            });
-        if root.is_none() {
-            ui.text("本机数据目录不可用，偏好仅在本次运行中生效。")
-                .text_color(muted);
-        }
+        storage_hint(ui, root);
     }
 
     fn setting(
@@ -97,22 +139,24 @@ impl Panel {
         control: impl FnOnce(&mut Ui<'_>),
     ) {
         let colors = Palette::get(ui);
-        let stacked = ui.available_width() < 480. * ui.theme().text_scale;
+        let stacked = ui.available_width() < 450. * ui.theme().text_scale;
+        let highlight = ui.theme().selection;
         let (_, row) = ui
             .row()
             .w_fill()
-            .min_h(75)
-            .py(13)
-            .gap(14)
-            .when(stacked, |row| row.flex_col().items_start().gap(9))
+            .min_h(64)
+            .py(10)
+            .gap(12)
+            .when(stacked, |row| row.flex_col().items_start().gap(7))
             .when(!stacked, |row| row.items_center())
-            .when(self.highlighted(target), |row| {
-                row.bg(colors.select).rounded(6)
-            })
+            .when(self.highlighted(target), |row| row.bg(highlight).rounded(6))
             .children_with_response(|ui| {
-                ui.column().w_fill().gap(4).children(|ui| {
-                    ui.text(title).text_size(14).font_medium();
-                    ui.text(hint).text_color(colors.muted).w_fill();
+                ui.column().w_fill().gap(3).children(|ui| {
+                    ui.text(title).text_size(OPTION_SIZE).font_medium();
+                    ui.text(hint)
+                        .text_size(HINT_SIZE)
+                        .text_color(colors.muted)
+                        .w_fill();
                 });
                 control(ui);
             });
@@ -121,8 +165,8 @@ impl Panel {
 
     fn location(&mut self, ui: &mut Ui<'_>, images: &mut Settings) {
         let hint = match images.location {
-            Location::Shared => "将粘贴的截图保存到同一个文件夹。",
-            Location::Assets => "保存到文稿旁的 assets 文件夹，草稿首次保存时转存。",
+            Location::Shared => "截图保存到统一目录，文稿中使用绝对路径。",
+            Location::Assets => "截图保存到文稿旁的 assets 文件夹，文稿中使用相对路径。",
         };
         let options = [
             (Location::Shared, "统一目录"),
@@ -166,62 +210,15 @@ impl Panel {
             self.pick_directory(ui, images);
         }
     }
-
-    fn reference(&mut self, ui: &mut Ui<'_>, images: &mut Settings) {
-        let hint = match images.reference {
-            Reference::Auto => "统一目录用绝对路径，随文稿存放时用相对路径。",
-            Reference::Relative => "从文稿所在目录计算，跨盘时使用绝对路径。",
-            Reference::Absolute => "写入图片在本机的完整路径。",
-        };
-        let options = [
-            (Reference::Auto, "跟随保存位置"),
-            (Reference::Relative, "优先相对路径"),
-            (Reference::Absolute, "绝对路径"),
-        ];
-        self.setting(ui, Target::Reference, "图片引用方式", hint, |ui| {
-            let width = (154. * ui.theme().text_scale).min(ui.available_width());
-            ui.select(&mut images.reference, &options)
-                .w(width)
-                .aria_label("图片引用方式");
-        });
-    }
 }
 
-fn reset_heading<T: Clone + PartialEq>(
-    ui: &mut Ui<'_>,
-    title: &str,
-    setting: &mut T,
-    defaults: &T,
-) {
-    let height = ui.theme().control_height_sm;
-    let compact = ui.available_width() < 230. * ui.theme().text_scale;
-    ui.row()
-        .w_fill()
-        .min_h(height)
-        .items_center()
-        .children(|ui| {
-            ui.text(title).text_size(17).font_semibold();
-            if setting == defaults {
-                return;
-            }
-            ui.spacer();
-            let label = format!("恢复{title}默认值");
-            let reset = if compact {
-                Icon::ROTATE_CCW.small_button(ui, &label).clicked()
-            } else {
-                let icon = Icon::ROTATE_CCW.bitmap(ui, Palette::get(ui).muted);
-                ui.button("恢复默认值")
-                    .small()
-                    .ghost()
-                    .icon(&icon)
-                    .aria_label(label)
-                    .clicked()
-            };
-            if reset {
-                setting.clone_from(defaults);
-            }
-        });
-    ui.row().h(11);
+fn storage_hint(ui: &mut Ui<'_>, root: Option<&Path>) {
+    if root.is_none() {
+        let muted = Palette::get(ui).muted;
+        ui.text("本机数据目录不可用，偏好仅在本次运行中生效。")
+            .text_size(HINT_SIZE)
+            .text_color(muted);
+    }
 }
 
 fn theme(ui: &mut Ui<'_>, selected: &mut Appearance) {
@@ -234,14 +231,18 @@ fn theme(ui: &mut Ui<'_>, selected: &mut Appearance) {
         ui.select(selected, &options).aria_label("界面主题");
         return;
     }
-    let colors = Palette::get(ui);
-    let sun = Icon::SUN.bitmap(ui, colors.ink);
-    let moon = Icon::MOON.bitmap(ui, colors.ink);
-    let system = Icon::MONITOR.bitmap(ui, colors.ink);
-    let theme = Theme {
-        muted: colors.mist,
-        ..ui.theme()
+    let theme = segment_theme(ui);
+    let icon = |choice, icon: Icon| {
+        let color = if *selected == choice {
+            theme.foreground
+        } else {
+            theme.muted_foreground
+        };
+        icon.bitmap(ui, color)
     };
+    let sun = icon(Appearance::Light, Icon::SUN);
+    let moon = icon(Appearance::Dark, Icon::MOON);
+    let system = icon(Appearance::System, Icon::MONITOR);
     ui.with_theme(theme, |ui| {
         ui.segmented(selected)
             .aria_label("界面主题")
@@ -255,54 +256,21 @@ fn theme(ui: &mut Ui<'_>, selected: &mut Appearance) {
 
 fn font_size(ui: &mut Ui<'_>, value: &mut i32) {
     let colors = Palette::get(ui);
-    let width = 134. * ui.theme().text_scale;
-    ui.row()
-        .w(width)
-        .items_center()
-        .bg(colors.paper)
-        .border(1, colors.edge)
-        .rounded(6)
-        .children(|ui| {
-            if Icon::MINUS
-                .button(ui, "减小字号")
-                .disabled(*value <= MIN_FONT)
-                .clicked()
-            {
-                *value -= 1;
-            }
-            ui.spacer();
-            ui.text(*value).text_size(*value).font_medium();
-            ui.spacer();
-            if Icon::PLUS
-                .button(ui, "增大字号")
-                .disabled(*value >= MAX_FONT)
-                .clicked()
-            {
-                *value += 1;
-            }
-        });
-}
-
-fn example(ui: &mut Ui<'_>, images: &Settings) {
-    let note = if cfg!(windows) {
-        Path::new(r"D:\手记\随手记.md")
-    } else {
-        Path::new("/手记/随手记.md")
+    let scale = ui.theme().text_scale;
+    let width = (224. * scale).min(ui.available_width());
+    let track = Theme {
+        muted: colors.edge,
+        ..ui.theme()
     };
-    let colors = Palette::get(ui);
-    ui.column().w_fill().py(12).gap(5).children(|ui| {
-        ui.text(format_args!("在 {} 中粘贴截图", note.display()))
-            .text_color(colors.muted);
-        match images.example(note) {
-            Ok(path) => {
-                ui.text(image_reference("截图", &path))
-                    .mono()
-                    .w_fill()
-                    .selectable();
-            }
-            Err(error) => {
-                ui.text(error).text_color(colors.muted);
-            }
-        }
+    ui.row().w(width).items_center().gap(9).children(|ui| {
+        ui.with_theme(track, |ui| {
+            ui.slider(value, MIN_FONT..=MAX_FONT).aria_label("正文字号");
+        });
+        ui.row().w(34. * scale).center().children(|ui| {
+            ui.text(*value)
+                .text_size(*value)
+                .font_medium()
+                .text_color(colors.brand);
+        });
     });
 }

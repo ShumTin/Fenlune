@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use cpui::{App, AppControl, Appearance, Key, Shortcut, Ui, Waker, Window};
+use cpui::{App, AppControl, Appearance, Key, Ui, Waker, Window};
 
 use crate::chrome::{self, TitleAction};
 use crate::editor::title::{FileTitle, TitleState};
@@ -12,12 +12,14 @@ use crate::workflow::{self, CloseTarget, Flow};
 
 use self::recovery::Recovery;
 use self::settings::Preferences;
+use self::shortcuts::Binding;
 use self::window::WindowState;
 
 #[cfg(windows)]
 mod icon;
 mod recovery;
 mod settings;
+pub(crate) mod shortcuts;
 mod welcome;
 mod window;
 
@@ -97,7 +99,7 @@ impl Fenlune {
     }
 
     pub(crate) fn restore_local(&mut self, dir: &Path) {
-        self.preferences.load(dir, &mut self.tabs.images);
+        self.preferences.load(dir, &mut self.tabs);
         self.sidebar.restore_recent(dir.join("recent.txt"));
         self.window.restore(dir.join("window.txt"));
     }
@@ -190,7 +192,7 @@ impl Fenlune {
 
     fn settings(&mut self, ui: &mut Ui<'_>) {
         if Icon::SETTINGS
-            .small_button(ui, "设置  Ctrl+,")
+            .small_button(ui, Binding::Settings.hint(ui, "设置"))
             .aria_label("设置")
             .disabled(self.blocked())
             .clicked()
@@ -277,38 +279,45 @@ impl Fenlune {
             self.editor_controls(ui, previous);
         }
         // 侧栏显隐和文稿排序都不能改变输入框身份。
-        ui.key("pages", |ui| {
-            ui.stack().fill().overflow_hidden().children(|ui| {
-                if start {
-                    self.start_page(ui);
-                }
-                let active = self.tabs.current().id;
-                let theme = ui.theme().with_font_size(self.preferences.look.font_size);
-                ui.with_theme(theme, |ui| {
-                    for tab in self.tabs.pages.iter_mut().filter(|tab| !tab.is_start()) {
-                        ui.key(tab.id, |ui| {
-                            if tab.id == active {
-                                let (source, base) = tab.document.editor_parts();
-                                let mut gallery =
-                                    Gallery::new(&mut self.images, base, tab.editor.view);
-                                if tab.editor.show(
-                                    ui,
-                                    source,
-                                    previous,
-                                    &mut self.title,
-                                    &mut gallery,
-                                ) {
-                                    tab.edited();
-                                }
-                            } else {
-                                tab.editor.inactive(ui, &mut tab.document.source);
-                            }
-                        });
+        let (_, page) = ui.key("pages", |ui| {
+            ui.stack()
+                .fill()
+                .overflow_hidden()
+                .children_with_response(|ui| {
+                    if start {
+                        self.start_page(ui);
                     }
-                });
-            });
+                    let active = self.tabs.current().id;
+                    let theme = ui.theme().with_font_size(self.preferences.look.font_size);
+                    ui.with_theme(theme, |ui| {
+                        for tab in self.tabs.pages.iter_mut().filter(|tab| !tab.is_start()) {
+                            ui.key(tab.id, |ui| {
+                                if tab.id == active {
+                                    tab.editor.settings = self.tabs.editing;
+                                    let (source, base) = tab.document.editor_parts();
+                                    let mut gallery =
+                                        Gallery::new(&mut self.images, base, tab.editor.view);
+                                    if tab.editor.show(
+                                        ui,
+                                        source,
+                                        previous,
+                                        &mut self.title,
+                                        &mut gallery,
+                                    ) {
+                                        tab.edited();
+                                    }
+                                } else {
+                                    tab.editor.inactive(ui, &mut tab.document.source);
+                                }
+                            });
+                        }
+                    });
+                })
         });
         if !start {
+            if !self.blocked() && !self.floating {
+                self.preferences.wheel_zoom(ui, &page);
+            }
             self.status(ui);
         }
     }
@@ -319,14 +328,14 @@ impl Fenlune {
         {
             return Some(DocumentAction::Edit(command));
         }
-        if ui.shortcut_pressed(Shortcut::command('t').shift())
-            || ui.shortcut_pressed(Shortcut::command('t'))
+        if Binding::NewTab.pressed(ui)
+            || self.tabs.current().is_start() && Binding::StartTab.pressed(ui)
         {
             return Some(DocumentAction::Title(TitleAction::NewTab));
-        } else if ui.shortcut_pressed(Shortcut::command(Key::Tab)) {
+        } else if Binding::NextTab.pressed(ui) {
             ui.take_key(Key::Tab);
             return Some(DocumentAction::Cycle(1));
-        } else if ui.shortcut_pressed(Shortcut::command(Key::Tab).shift()) {
+        } else if Binding::PreviousTab.pressed(ui) {
             ui.take_key(Key::Tab);
             return Some(DocumentAction::Cycle(-1));
         } else if ui.key_pressed(Key::Escape) && self.floating {
@@ -344,14 +353,12 @@ impl Fenlune {
             return;
         }
         if self.pending.is_none()
-            && let Some(command) = self.tabs.current().editor.take_code_shortcut(ui)
+            && self.title.state == TitleState::Idle
+            && let Some(command) = self.tabs.current().editor.take_input_shortcut(ui)
         {
             self.pending = Some(DocumentAction::Edit(command));
         }
-        if self.pending.is_none()
-            && !self.tabs.current().is_start()
-            && ui.shortcut_pressed(Shortcut::command('e'))
-        {
+        if self.pending.is_none() && !self.tabs.current().is_start() && Binding::View.pressed(ui) {
             self.pending = Some(DocumentAction::View(self.tabs.current().editor.view.next()));
         }
         if !editing(ui)
@@ -531,6 +538,9 @@ impl App for Fenlune {
     fn ui(&mut self, ui: &mut Ui<'_>) {
         #[cfg(windows)]
         icon::install(ui);
+        if ui.keymap() != &self.preferences.keymap {
+            ui.set_keymap(self.preferences.keymap.clone());
+        }
         if ui.window() == settings::window_id() {
             #[cfg(windows)]
             if self.preferences.opening_picker()
@@ -538,7 +548,7 @@ impl App for Fenlune {
             {
                 recovery.checkpoint(&self.tabs);
             }
-            self.preferences.show(ui, &mut self.tabs.images);
+            self.preferences.show(ui, &mut self.tabs);
             return;
         }
         self.window.observe(ui);

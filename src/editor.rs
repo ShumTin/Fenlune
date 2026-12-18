@@ -3,6 +3,7 @@ use std::ops::Range;
 use cpui::accesskit::Role;
 use cpui::{CursorIcon, Element, Key, Rect, Response, Shortcut, TextInput, Ui};
 
+use crate::app::shortcuts::Binding;
 use crate::reader::{Reader, hit};
 use crate::style::Palette;
 
@@ -11,7 +12,7 @@ use self::history::History;
 pub(crate) use self::link::image_reference;
 pub(crate) use self::link::{Decision as LinkDecision, Link};
 use self::live::Paragraph;
-pub(crate) use self::menu::{EditCommand, format_shortcuts};
+pub(crate) use self::menu::EditCommand;
 pub(crate) use self::pictures::{Gallery, ImageAction, ImageCache, ImagePreview};
 
 mod commands;
@@ -45,6 +46,8 @@ mod pair_tests;
 #[cfg(test)]
 mod selection_tests;
 #[cfg(test)]
+mod shortcut_tests;
+#[cfg(test)]
 mod split_tests;
 #[cfg(test)]
 mod tests;
@@ -76,6 +79,32 @@ impl View {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Indent {
+    #[default]
+    Two = 2,
+    Four = 4,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct EditorSettings {
+    pub default_view: View,
+    pub auto_pair: bool,
+    pub continue_lists: bool,
+    pub indent: Indent,
+}
+
+impl Default for EditorSettings {
+    fn default() -> Self {
+        Self {
+            default_view: View::default(),
+            auto_pair: true,
+            continue_lists: true,
+            indent: Indent::default(),
+        }
+    }
+}
+
 enum HistoryAction {
     Undo,
     Redo,
@@ -84,6 +113,7 @@ enum HistoryAction {
 #[derive(Default)]
 pub(crate) struct Editor {
     pub view: View,
+    pub settings: EditorSettings,
     pub link: Option<Link>,
     pub(crate) open_link: Option<String>,
     pub(crate) image_action: Option<ImageAction>,
@@ -199,24 +229,64 @@ impl Editor {
 
     fn edit_key(&mut self, ui: &mut Ui<'_>, source: &str) {
         let input = ui.input();
+        let Some(field) = self.editing_field() else {
+            return;
+        };
+        if self.search.focused || !field.focused() {
+            return;
+        }
+        let typing =
+            !input.preedit.is_empty() || !input.text.is_empty() && !paste::displaced_text(ui);
+        if typing
+            && input.keys.contains(&Key::Enter)
+            && self.view == View::Live
+            && self
+                .active
+                .is_some_and(|paragraph| paragraph.cell.is_some())
+        {
+            // 选词时的回车只确认输入，不能让单元格输入框再插入换行。
+            ui.take_key(Key::Enter);
+            return;
+        }
+        if let &[chord] = input.shortcuts.as_slice() {
+            if Some(chord) == Binding::InsertRow.key(ui) {
+                if typing {
+                    // 组词或上屏时不让底层输入框把组合键当作换行。
+                    ui.take_key(Key::Enter);
+                } else {
+                    self.insert_row_below(ui, source);
+                }
+                return;
+            }
+            if chord == Binding::InsertRow.default_key() {
+                // 改键后不让输入框把旧的 Ctrl+Enter 写成换行。
+                ui.take_key(Key::Enter);
+                return;
+            }
+            if !typing {
+                if self.view == View::Live && self.table_shortcut(ui, source, chord) {
+                    return;
+                }
+                if let Some(action) = [Binding::Indent, Binding::Outdent]
+                    .into_iter()
+                    .find(|binding| binding.key(ui) == Some(chord))
+                {
+                    self.indent_key(ui, source, action);
+                    return;
+                }
+                if chord == Binding::Indent.default_key() || chord == Binding::Outdent.default_key()
+                {
+                    // 取消或改绑缩进后，旧按键不能把焦点移出正文。
+                    ui.take_key(Key::Tab);
+                    return;
+                }
+            }
+        }
+        let input = ui.input();
         let &[key] = input.keys.as_slice() else {
             return;
         };
-        if self.search.focused
-            || !self
-                .editing_field()
-                .is_some_and(|field| ui.key_pressed_on(&field, key))
-        {
-            return;
-        }
-        let typing = !input.text.is_empty() || !input.preedit.is_empty();
-        if key == Key::Enter && input.shortcuts.contains(&table::insert_row_shortcut()) {
-            if typing {
-                // 组词或上屏时不让底层输入框把组合键当作换行。
-                ui.take_key(key);
-            } else {
-                self.insert_row_below(ui, source);
-            }
+        if !ui.key_pressed_on(&field, key) {
             return;
         }
         if input.command || typing {
@@ -233,7 +303,6 @@ impl Editor {
             Key::Enter if matches!(self.view, View::Live | View::Split) => {
                 self.enter_key(ui, source);
             }
-            Key::Tab => self.indent_key(ui, source),
             Key::Left | Key::Right
                 if self.view == View::Live && self.step_over_picture(ui, key) => {}
             Key::Left | Key::Right | Key::Delete | Key::Backspace if self.view == View::Live => {
@@ -357,10 +426,17 @@ impl Editor {
             self.activate();
         }
         if !naming && !self.search.focused {
+            let ignore_paste = paste::displaced_text(ui)
+                && self.editing_field().is_some_and(|field| field.focused());
+            self.text_shortcuts(ui, source);
             self.paste_shortcut(ui, source);
             self.pair_input(ui, source);
+            self.edit_key(ui, source);
+            if ignore_paste {
+                ui.clear_focus();
+                self.activate();
+            }
         }
-        self.edit_key(ui, source);
         self.document_boundary(ui, source.len());
         let replayed = !naming && self.replay(ui, source);
         let jump = self.jump_to.take();
@@ -552,6 +628,7 @@ impl Editor {
             &mut self.live_rows,
             selection,
             &self.search,
+            self.settings,
         )?;
         let index = paragraph.index;
         let result = paragraph.show(ui, input, self.active, &mut self.drag, title, gallery);

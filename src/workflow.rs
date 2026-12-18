@@ -1,11 +1,12 @@
 use std::ops::Range;
 use std::path::PathBuf;
 
-use cpui::{FileDialog, FileDialogOutcome, Shortcut, Ui};
+use cpui::{FileDialog, FileDialogOutcome, Ui};
 
 use crate::app::Fenlune;
+use crate::app::shortcuts::Binding;
 use crate::chrome::TabInfo;
-use crate::document::images::{TYPES as IMAGE_TYPES, is_image as is_image_file};
+use crate::document::images::{TYPES as IMAGE_TYPES, address_from, is_image as is_image_file};
 use crate::editor::{ImageAction, ImagePreview, Link, LinkDecision, image_reference};
 use crate::file::FileError;
 use crate::reader::{Picture, html, pdf};
@@ -116,53 +117,33 @@ impl Command {
     }
 }
 
-pub(crate) fn commands() -> [(Command, &'static str, Icon, Shortcut); 7] {
+pub(crate) fn commands() -> [(Command, &'static str, Icon, Binding); 7] {
     [
-        (
-            Command::New,
-            "新建",
-            Icon::FILE_PLUS,
-            Shortcut::command('n'),
-        ),
-        (
-            Command::Open,
-            "打开…",
-            Icon::FOLDER_OPEN,
-            Shortcut::command('o'),
-        ),
+        (Command::New, "新建", Icon::FILE_PLUS, Binding::New),
+        (Command::Open, "打开…", Icon::FOLDER_OPEN, Binding::Open),
         (
             Command::Folder,
             "打开文件夹…",
             Icon::FOLDERS,
-            Shortcut::command('o').shift(),
+            Binding::Folder,
         ),
-        (Command::Save, "保存", Icon::SAVE, Shortcut::command('s')),
-        (
-            Command::SaveAs,
-            "另存为…",
-            Icon::FILES,
-            Shortcut::command('s').shift(),
-        ),
-        (Command::Close, "关闭标签", Icon::X, Shortcut::command('w')),
-        (
-            Command::Settings,
-            "设置",
-            Icon::SETTINGS,
-            Shortcut::command(','),
-        ),
+        (Command::Save, "保存", Icon::SAVE, Binding::Save),
+        (Command::SaveAs, "另存为…", Icon::FILES, Binding::SaveAs),
+        (Command::Close, "关闭标签", Icon::X, Binding::Close),
+        (Command::Settings, "设置", Icon::SETTINGS, Binding::Settings),
     ]
 }
 
 pub(crate) fn shortcut(ui: &Ui<'_>) -> Option<Command> {
-    if ui.shortcut_pressed(Shortcut::command('f')) {
+    if Binding::Find.pressed(ui) {
         return Some(Command::Find);
     }
-    if ui.shortcut_pressed(Shortcut::command('h')) {
+    if Binding::Replace.pressed(ui) {
         return Some(Command::Replace);
     }
     commands()
         .into_iter()
-        .find(|item| ui.shortcut_pressed(item.3))
+        .find(|item| item.3.pressed(ui))
         .map(|item| item.0)
 }
 
@@ -170,13 +151,14 @@ pub(crate) fn file_menu(ui: &mut Ui<'_>, tab: &TabInfo<'_>) -> Option<Command> {
     let trigger = Icon::MENU.small_button(ui, "文件").response();
     let mut command = None;
     ui.dropdown_menu(&trigger).children(|ui| {
-        for (action, label, icon, shortcut) in commands() {
+        for (action, label, icon, binding) in commands() {
             if action == Command::Settings {
                 ui.menu_separator();
             }
+            let shortcut = binding.key(ui);
             if icon
                 .menu(ui, label)
-                .shortcut(shortcut)
+                .when_some(shortcut, |item, key| item.shortcut(key))
                 .disabled(!action.enabled(tab))
                 .clicked()
             {
@@ -197,7 +179,7 @@ pub(crate) fn chosen_path(ui: &Ui<'_>, key: &str) -> Option<Result<Option<PathBu
 
 impl Fenlune {
     pub(crate) fn open(&mut self, path: PathBuf) {
-        match self.tabs.open(&path) {
+        match self.tabs.open(&path, self.tabs.editing.default_view) {
             Ok(opened) => {
                 if opened.is_some_and(|tab| tab.document.mixed()) {
                     self.flow =
@@ -280,7 +262,7 @@ impl Fenlune {
                     .iter()
                     .map(|path| {
                         let label = path.file_stem().and_then(|s| s.to_str()).unwrap_or("图片");
-                        image_reference(label, &self.tabs.images.existing(note, path))
+                        image_reference(label, &address_from(note, path))
                     })
                     .collect::<Vec<_>>()
                     .join("\n\n");
@@ -434,10 +416,7 @@ impl Fenlune {
                 } else if !is_image_file(&path) {
                     self.flow = Flow::Notice("请选择有效的图片文件。".into());
                 } else {
-                    let target = self
-                        .tabs
-                        .images
-                        .existing(tab.document.path.as_deref(), &path);
+                    let target = address_from(tab.document.path.as_deref(), &path);
                     let tab = self.tabs.current_mut();
                     match placement {
                         ImagePlacement::Insert(selection) => {

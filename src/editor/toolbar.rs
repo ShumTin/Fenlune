@@ -1,5 +1,6 @@
-use cpui::{Align, Shortcut, Theme, Ui};
+use cpui::{Align, Theme, Ui};
 
+use crate::app::shortcuts::Binding;
 use crate::document::Document;
 use crate::style::{Icon, Palette, menu_row};
 use crate::workflow::Command;
@@ -98,24 +99,24 @@ impl Editor {
     }
 
     fn editing_buttons(&mut self, ui: &mut Ui<'_>, source: &str, width: f32) -> Option<Command> {
-        for (label, icon, hint, enabled, action) in [
+        for (label, icon, binding, enabled, action) in [
             (
                 "撤销",
                 Icon::UNDO_2,
-                "撤销  Ctrl+Z",
+                Binding::Undo,
                 self.history.can_undo(),
                 HistoryAction::Undo,
             ),
             (
                 "重做",
                 Icon::REDO_2,
-                "重做  Ctrl+Y",
+                Binding::Redo,
                 self.history.can_redo(),
                 HistoryAction::Redo,
             ),
         ] {
             if icon
-                .small_button(ui, hint)
+                .small_button(ui, binding.hint(ui, label))
                 .aria_label(label)
                 .disabled(!enabled)
                 .clicked()
@@ -134,7 +135,7 @@ impl Editor {
             self.execute(ui, source, EditCommand::Format(mark));
         }
         if Icon::LINK
-            .small_button(ui, "插入链接  Ctrl+K")
+            .small_button(ui, Binding::Link.hint(ui, "插入链接"))
             .aria_label("插入链接")
             .clicked()
         {
@@ -145,7 +146,7 @@ impl Editor {
             .clicked()
             .then_some(Command::InsertImage);
         if Icon::TABLE
-            .small_button(ui, "插入表格  Ctrl+T")
+            .small_button(ui, Binding::Table.hint(ui, "插入表格"))
             .aria_label("插入表格")
             .clicked()
         {
@@ -197,13 +198,14 @@ impl Editor {
             action = Some(Command::ExportHtml);
         }
         ui.menu_separator();
-        for (cmd, label, icon, key) in [
-            (Command::Find, "查找", Icon::SEARCH, 'f'),
-            (Command::Replace, "替换", Icon::REPLACE, 'h'),
+        for (cmd, label, icon, binding) in [
+            (Command::Find, "查找", Icon::SEARCH, Binding::Find),
+            (Command::Replace, "替换", Icon::REPLACE, Binding::Replace),
         ] {
+            let shortcut = binding.key(ui);
             if icon
                 .menu(ui, label)
-                .shortcut(Shortcut::command(key))
+                .when_some(shortcut, |item, key| item.shortcut(key))
                 .clicked()
             {
                 action = Some(cmd);
@@ -233,7 +235,7 @@ fn headings(ui: &mut Ui<'_>) -> Option<Mark> {
 
 fn highlight(ui: &mut Ui<'_>) -> Option<Mark> {
     Icon::HIGHLIGHTER
-        .small_button(ui, "高亮  Ctrl+Shift+H")
+        .small_button(ui, Binding::Highlight.hint(ui, "高亮"))
         .aria_label("高亮")
         .clicked()
         .then_some(Mark::Inline("=="))

@@ -11,6 +11,12 @@ use super::{
 };
 use crate::style::text_metrics;
 
+pub(super) fn is_line_break(tag: &str) -> bool {
+    ["<br>", "<br/>", "<br />"]
+        .iter()
+        .any(|value| tag.eq_ignore_ascii_case(value))
+}
+
 #[cfg_attr(test, derive(Debug, PartialEq))]
 pub(crate) struct TableRow {
     pub index: usize,
@@ -37,6 +43,13 @@ impl Block {
 }
 
 impl Cell {
+    pub(crate) fn line_breaks(&self) -> impl Iterator<Item = Range<usize>> + '_ {
+        self.runs
+            .iter()
+            .filter(|run| run.text == "\n" && run.span.len() > 1)
+            .map(|run| run.span.clone())
+    }
+
     fn parse<'a>(
         source: &str,
         span: Range<usize>,

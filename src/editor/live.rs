@@ -13,7 +13,7 @@ use super::menu::Request;
 use super::search::Search;
 use super::table::Viewports;
 use super::title::FileTitle;
-use super::{Gallery, MAX_TEXT_WIDTH, PAGE_PADDING_X, pictures};
+use super::{EditorSettings, Gallery, MAX_TEXT_WIDTH, PAGE_PADDING_X, pictures};
 
 mod bullet;
 #[cfg(windows)]
@@ -38,8 +38,17 @@ pub(super) struct ActiveParagraph {
     len: usize,
     revealed: (usize, usize),
     bullet: Option<Bullet>,
-    cell: Option<usize>,
+    pub(super) cell: Option<usize>,
     mixed_caret: Option<Rect>,
+}
+
+pub(super) fn at_vertical_edge(key: Key, caret: Rect, area: Rect) -> bool {
+    match key {
+        Key::Up => caret.y <= area.y + 1.,
+        // 光标只占字高，输入框还包括最后一行的行距。
+        Key::Down => caret.bottom() + caret.h / 2. >= area.bottom(),
+        _ => false,
+    }
 }
 
 impl ActiveParagraph {
@@ -63,9 +72,7 @@ impl ActiveParagraph {
         let collapsed = selection.anchor == selection.caret;
         input.keys.iter().any(|key| match key {
             Key::SelectAll | Key::Enter | Key::WordLeft | Key::WordRight => true,
-            Key::Up => batch || caret.y <= area.y + 1.,
-            // 光标只占字高，输入框还包括最后一行的行距。
-            Key::Down => batch || caret.bottom() + caret.h / 2. >= area.bottom(),
+            Key::Up | Key::Down => batch || at_vertical_edge(*key, caret, area),
             Key::Left => batch || (collapsed || input.shift) && selection.caret == 0,
             Key::Right => batch || (collapsed || input.shift) && selection.caret == self.len,
             Key::Backspace => batch || collapsed && selection.caret == 0,
@@ -535,6 +542,7 @@ pub(super) struct Paragraph<'a> {
     column: Option<usize>,
     selection: TextSelection,
     search: &'a Search,
+    settings: EditorSettings,
 }
 
 impl<'a> Paragraph<'a> {
@@ -544,6 +552,7 @@ impl<'a> Paragraph<'a> {
         rows: &'a mut Vec<Row>,
         selection: TextSelection,
         search: &'a Search,
+        settings: EditorSettings,
     ) -> Option<Self> {
         if rows.is_empty() {
             collect_rows(rows, source, reader);
@@ -562,6 +571,7 @@ impl<'a> Paragraph<'a> {
             cell,
             selection,
             search,
+            settings,
         })
     }
 
@@ -633,7 +643,10 @@ impl<'a> Paragraph<'a> {
         } else {
             revealed.0..revealed.1
         };
-        let projection = Projection::new(self.source, range, prose, shown);
+        let projection = match cell {
+            Some(cell) => Projection::cell(self.source, range, cell),
+            None => Projection::new(self.source, range, prose, shown),
+        };
         let colors = Palette::get(ui);
         let mut theme = ui.theme();
         if self.search.current().as_ref() == Some(&selected) {
@@ -1087,7 +1100,8 @@ impl<'a> Paragraph<'a> {
                 let mut edit = projection.edit(self.selection, &value, cursor.caret);
                 if self.cell.is_some() {
                     edit = super::table::cell_edit(self.source, self.reader, edit);
-                } else if !local.pasted() && !ui.input().text.is_empty() {
+                } else if self.settings.auto_pair && !local.pasted() && !ui.input().text.is_empty()
+                {
                     edit.complete_fence(self.source, self.reader);
                 }
                 ui.replace_text(full, edit.target, &edit.text);

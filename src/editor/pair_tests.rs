@@ -22,6 +22,32 @@ fn type_marker(h: &mut Harness<Fenlune>, marker: &str) {
 }
 
 #[test]
+fn disabled_pairing_leaves_input_literal_and_preserves_deletion_and_undo() {
+    for view in [View::Live, View::Source, View::Split] {
+        let mut h = editor(view);
+        h.app.tabs.editing.auto_pair = false;
+        h.compose("yue");
+        h.type_text("月");
+        h.key(Key::SelectAll);
+        h.type_text("*");
+        assert_eq!(h.app.tabs.current().document.source, "*", "{view:?}");
+        h.key(Key::Undo);
+        assert_eq!(h.app.tabs.current().document.source, "月");
+        h.key(Key::SelectAll);
+        h.type_text("**月**");
+        h.app.tabs.current_mut().editor.jump(2);
+        h.settle();
+        h.key(Key::Backspace);
+        assert_eq!(h.app.tabs.current().document.source, "月");
+        h.key(Key::Undo);
+        assert_eq!(h.app.tabs.current().document.source, "**月**");
+        h.key(Key::SelectAll);
+        type_marker(&mut h, "```");
+        assert_eq!(h.app.tabs.current().document.source, "```");
+    }
+}
+
+#[test]
 fn markers_pair_around_the_caret_and_typing_the_closer_exits_the_format() {
     for view in [View::Live, View::Source, View::Split] {
         for marker in ["*", "**", "_", "__", "~~", "==", "`"] {

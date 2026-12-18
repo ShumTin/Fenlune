@@ -788,6 +788,7 @@ fn prose<'a>(
     let mut link: Option<Arc<str>> = None;
     let mut runs: Vec<Run> = Vec::new();
     let mut previous_end = range.start;
+    let in_cell = matches!(first, Event::Start(Tag::TableCell));
     let first = std::iter::once((first, range.clone()));
     let rest = std::iter::from_fn(|| events.next_if(|(event, _)| is_inline(event)));
     for (event, mut span) in first.chain(rest) {
@@ -869,6 +870,9 @@ fn prose<'a>(
                 Style::Task(checked),
             ),
             Event::SoftBreak | Event::HardBreak => ("\n".into(), Style::Plain),
+            Event::InlineHtml(tag) if in_cell && table::is_line_break(&tag) => {
+                ("\n".into(), Style::Plain)
+            }
             Event::InlineMath(_) | Event::DisplayMath(_) | Event::InlineHtml(_) => {
                 (source.get(span.clone())?.to_owned(), Style::Raw)
             }

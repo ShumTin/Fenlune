@@ -2,9 +2,11 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use cpui::Appearance;
+use cpui::{Action, Appearance, Keymap, Shortcut};
 
-use crate::document::images::{Location, Reference, Settings};
+use crate::app::shortcuts::{self, Binding};
+use crate::document::images::{Location, Settings};
+use crate::editor::{EditorSettings, Indent, View};
 use crate::file::{self, FileError, Snapshot};
 
 pub(super) const MIN_FONT: i32 = 12;
@@ -14,6 +16,7 @@ pub(super) const MAX_FONT: i32 = 24;
 pub(in crate::app) struct Look {
     pub theme: Appearance,
     pub font_size: i32,
+    pub wheel_zoom: bool,
 }
 
 impl Default for Look {
@@ -21,35 +24,48 @@ impl Default for Look {
         Self {
             theme: Appearance::System,
             font_size: 16,
+            wheel_zoom: false,
         }
     }
 }
 
-impl Look {
-    pub(super) fn load(root: &Path) -> Self {
-        let mut look = Self::default();
-        let Ok(text) = fs::read_to_string(root.join("settings.ini")) else {
-            return look;
+pub(super) fn load(root: &Path) -> (Look, EditorSettings) {
+    let mut look = Look::default();
+    let mut editor = EditorSettings::default();
+    let Ok(text) = fs::read_to_string(root.join("settings.ini")) else {
+        return (look, editor);
+    };
+    for line in text.trim_start_matches('\u{feff}').lines() {
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
         };
-        for line in text.trim_start_matches('\u{feff}').lines() {
-            let Some((key, value)) = line.split_once('=') else {
-                continue;
-            };
-            match (key.trim(), value.trim()) {
-                ("theme", "light") => look.theme = Appearance::Light,
-                ("theme", "dark") => look.theme = Appearance::Dark,
-                ("theme", "system") => look.theme = Appearance::System,
-                ("font_size", size) => {
-                    if let Ok(size @ MIN_FONT..=MAX_FONT) = size.parse() {
-                        look.font_size = size;
-                    }
+        match (key.trim(), value.trim()) {
+            ("theme", "light") => look.theme = Appearance::Light,
+            ("theme", "dark") => look.theme = Appearance::Dark,
+            ("theme", "system") => look.theme = Appearance::System,
+            ("font_size", size) => {
+                if let Ok(size @ MIN_FONT..=MAX_FONT) = size.parse() {
+                    look.font_size = size;
                 }
-                _ => {}
             }
+            ("wheel_zoom", value) => look.wheel_zoom = value.parse().unwrap_or(look.wheel_zoom),
+            ("default_view", "live") => editor.default_view = View::Live,
+            ("default_view", "source") => editor.default_view = View::Source,
+            ("default_view", "read") => editor.default_view = View::Read,
+            ("default_view", "split") => editor.default_view = View::Split,
+            ("auto_pair", value) => editor.auto_pair = value.parse().unwrap_or(editor.auto_pair),
+            ("continue_lists", value) => {
+                editor.continue_lists = value.parse().unwrap_or(editor.continue_lists)
+            }
+            ("indent_width", "2") => editor.indent = Indent::Two,
+            ("indent_width", "4") => editor.indent = Indent::Four,
+            _ => {}
         }
-        look
     }
+    (look, editor)
+}
 
+impl Look {
     pub(super) fn save(self, root: &Path, previous: Self) -> Result<(), FileError> {
         let mut fields = Vec::new();
         if self.theme != previous.theme {
@@ -64,8 +80,51 @@ impl Look {
         if self.font_size != previous.font_size {
             fields.push(("font_size", Some(size.as_str())));
         }
+        if self.wheel_zoom != previous.wheel_zoom {
+            fields.push((
+                "wheel_zoom",
+                Some(if self.wheel_zoom { "true" } else { "false" }),
+            ));
+        }
         update(root, "settings.ini", &fields)
     }
+}
+
+pub(super) fn save_editor(
+    root: &Path,
+    settings: EditorSettings,
+    previous: EditorSettings,
+) -> Result<(), FileError> {
+    let mut fields = Vec::new();
+    if settings.default_view != previous.default_view {
+        let view = match settings.default_view {
+            View::Live => "live",
+            View::Source => "source",
+            View::Read => "read",
+            View::Split => "split",
+        };
+        fields.push(("default_view", Some(view)));
+    }
+    for (key, current, old) in [
+        ("auto_pair", settings.auto_pair, previous.auto_pair),
+        (
+            "continue_lists",
+            settings.continue_lists,
+            previous.continue_lists,
+        ),
+    ] {
+        if current != old {
+            fields.push((key, Some(if current { "true" } else { "false" })));
+        }
+    }
+    if settings.indent != previous.indent {
+        let width = match settings.indent {
+            Indent::Two => "2",
+            Indent::Four => "4",
+        };
+        fields.push(("indent_width", Some(width)));
+    }
+    update(root, "settings.ini", &fields)
 }
 
 pub(super) fn save_images(
@@ -81,19 +140,38 @@ pub(super) fn save_images(
         };
         fields.push(("location", Some(value)));
     }
-    if settings.reference != previous.reference {
-        let value = match settings.reference {
-            Reference::Auto => "auto",
-            Reference::Relative => "relative",
-            Reference::Absolute => "absolute",
-        };
-        fields.push(("path", Some(value)));
-    }
     if settings.shared() != previous.shared() {
         let custom = settings.shared().filter(|dir| *dir != root.join("images"));
         fields.push(("directory", custom.and_then(Path::to_str)));
     }
     update(root, "images.ini", &fields)
+}
+
+pub(super) fn load_keys(root: &Path) -> Keymap {
+    let text = fs::read_to_string(root.join("shortcuts.ini")).unwrap_or_default();
+    shortcuts::parse(&text)
+}
+
+pub(super) fn reset_keys(root: &Path) -> Result<(), FileError> {
+    let fields: Vec<_> = Binding::all()
+        .iter()
+        .map(|binding| (binding.name(), None))
+        .collect();
+    update(root, "shortcuts.ini", &fields)
+}
+
+pub(super) fn save_key(
+    root: &Path,
+    binding: Binding,
+    key: Option<Shortcut>,
+) -> Result<(), FileError> {
+    let value = match key {
+        None => Some("none".to_owned()),
+        Some(k) if k == binding.default_key() => None,
+        Some(k) => k.to_text(),
+    };
+    let custom = value.as_deref();
+    update(root, "shortcuts.ini", &[(binding.name(), custom)])
 }
 
 // 只更新用户刚修改的字段，保留注释、其他配置和原文件的 BOM 与换行格式。

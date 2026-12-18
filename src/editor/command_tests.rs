@@ -3,7 +3,81 @@ use cpui_test::Role;
 
 use crate::tests::{draft, select_view};
 
-use super::View;
+use super::{Indent, View};
+
+#[test]
+fn disabling_continuation_keeps_empty_exits_and_code_indentation() {
+    for raw in ["- 项", "3. 甲", "- [x] 完成", "> 引文", "> - 引用列表"] {
+        let mut h = draft(raw);
+        h.app.tabs.editing.continue_lists = false;
+        h.key(Key::Enter);
+        h.type_text("续");
+        assert_eq!(h.app.tabs.current().document.source, format!("{raw}\n续"));
+    }
+    for (raw, expected) in [
+        ("- ", ""),
+        ("> > ", "> "),
+        ("- 甲\n  - 乙\n  - ", "- 甲\n  - 乙\n- "),
+    ] {
+        let mut h = draft(raw);
+        h.app.tabs.editing.continue_lists = false;
+        h.key(Key::Enter);
+        assert_eq!(h.app.tabs.current().document.source, expected);
+        h.key(Key::Undo);
+        assert_eq!(h.app.tabs.current().document.source, raw);
+    }
+    let mut h = draft("```md\n  - 代码\n```");
+    h.app.tabs.editing.continue_lists = false;
+    h.app
+        .tabs
+        .current_mut()
+        .editor
+        .jump("```md\n  - 代码".len());
+    h.settle();
+    h.key(Key::Enter);
+    h.type_text("续");
+    assert_eq!(
+        h.app.tabs.current().document.source,
+        "```md\n  - 代码\n  续\n```"
+    );
+}
+
+#[test]
+fn four_space_indentation_round_trips_ranges_without_changing_list_or_table_navigation() {
+    for view in [View::Live, View::Split, View::Source] {
+        let raw = "第一行\n  第二行\n末行";
+        let mut h = draft(raw);
+        h.app.tabs.editing.indent = Indent::Four;
+        let editor = &mut h.app.tabs.current_mut().editor;
+        editor.view = view;
+        editor.reveal(raw.find("末行").unwrap()..0);
+        h.settle();
+        h.key(Key::Tab);
+        let indented = "    第一行\n      第二行\n末行";
+        assert_eq!(h.app.tabs.current().document.source, indented, "{view:?}");
+        h.key(Key::Undo);
+        assert_eq!(h.app.tabs.current().document.source, raw);
+        h.key(Key::Redo);
+        h.shortcut(Shortcut::new(Key::Tab).shift());
+        assert_eq!(h.app.tabs.current().document.source, raw);
+        h.shortcut(Shortcut::new(Key::Tab).shift());
+        assert_eq!(h.app.tabs.current().document.source, "第一行\n第二行\n末行");
+    }
+    let mut h = draft("- 甲\n- 乙");
+    h.app.tabs.editing.indent = Indent::Four;
+    h.key(Key::Tab);
+    assert_eq!(h.app.tabs.current().document.source, "- 甲\n  - 乙");
+    let mut h = draft("| 甲 | 乙 |\n| --- | --- |");
+    h.app.tabs.editing.indent = Indent::Four;
+    h.app.tabs.current_mut().editor.jump(2);
+    h.settle();
+    h.key(Key::Tab);
+    h.type_text("新");
+    assert_eq!(
+        h.app.tabs.current().document.source,
+        "| 甲 | 乙新 |\n| --- | --- |"
+    );
+}
 
 #[test]
 fn list_button_removes_one_recognized_marker_and_undo_restores_it() {

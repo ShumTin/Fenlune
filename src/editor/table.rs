@@ -2,12 +2,14 @@ use std::ops::Range;
 
 use cpui::{Key, Shortcut, Ui};
 
+use crate::app::shortcuts::Binding;
 use crate::reader::table::{Cell, TableRow};
 use crate::reader::{Block, Reader};
 use crate::style::Icon;
 
 use super::Editor;
 use super::format::Edit;
+use super::live::at_vertical_edge;
 use super::menu::{Request, splice};
 use super::pairs::escaped;
 
@@ -16,10 +18,6 @@ pub(super) use scroll::Viewports;
 
 #[cfg(test)]
 mod tests;
-
-pub(super) fn insert_row_shortcut() -> Shortcut {
-    Shortcut::command(Key::Enter)
-}
 
 pub(super) struct Position<'a> {
     blocks: &'a [Block],
@@ -90,6 +88,10 @@ impl<'a> Position<'a> {
         } else {
             None
         }
+    }
+
+    fn line_below(&self) -> Option<Request> {
+        (self.row + 1 < self.blocks.len()).then(|| self.caret(self.row + 1, self.col))
     }
 
     fn leave(&self, source: &str) -> Request {
@@ -169,9 +171,10 @@ impl<'a> Position<'a> {
             .menu(ui, "上方插入行")
             .disabled(head)
             .clicked();
+        let insert_row = Binding::InsertRow.key(ui);
         let below = Icon::ARROW_DOWN
             .menu(ui, "下方插入行")
-            .shortcut(insert_row_shortcut())
+            .when_some(insert_row, |item, key| item.shortcut(key))
             .clicked();
         let left = Icon::INDENT_DECREASE.menu(ui, "左侧插入列").clicked();
         let right = Icon::INDENT_INCREASE.menu(ui, "右侧插入列").clicked();
@@ -367,7 +370,82 @@ impl Editor {
         }
     }
 
+    pub(super) fn table_shortcut(
+        &mut self,
+        ui: &mut Ui<'_>,
+        source: &str,
+        chord: Shortcut,
+    ) -> bool {
+        let commands = [
+            Binding::NextCell,
+            Binding::PreviousCell,
+            Binding::NextRow,
+            Binding::CellBreak,
+            Binding::LeaveTable,
+        ];
+        let action = commands
+            .into_iter()
+            .find(|binding| binding.key(ui) == Some(chord));
+        let original = commands
+            .into_iter()
+            .find(|binding| binding.default_key() == chord);
+        let key = match action.or(original) {
+            Some(Binding::PreviousCell | Binding::NextCell) => Key::Tab,
+            Some(_) => Key::Enter,
+            None if Some(chord) == Binding::Indent.key(ui)
+                || Some(chord) == Binding::Outdent.key(ui) =>
+            {
+                Key::Tab
+            }
+            _ => return false,
+        };
+        let Some(reader) = &self.reader else {
+            return false;
+        };
+        let selection = self.selection(ui);
+        let request =
+            if let Some(position) = Position::at(reader, &selection) {
+                match action {
+                    Some(Binding::PreviousCell) => Some(position.previous()),
+                    Some(Binding::NextCell) => Some(position.next().unwrap_or_else(|| {
+                        Request::Replace(position.insert_after(position.row, 0))
+                    })),
+                    Some(Binding::NextRow) => Some(
+                        position
+                            .line_below()
+                            .unwrap_or_else(|| Request::Replace(position.insert_below())),
+                    ),
+                    Some(Binding::CellBreak) => {
+                        let target =
+                            selection.start.min(selection.end)..selection.start.max(selection.end);
+                        Some(Request::Replace(cell_edit(
+                            source,
+                            reader,
+                            splice(target, "<br>"),
+                        )))
+                    }
+                    Some(Binding::LeaveTable) => Some(position.leave(source)),
+                    // 表格内拦下旧的换格键和正文缩进键，避免改动行结构。
+                    _ => None,
+                }
+            } else if selection.start == selection.end
+                && let Some(edge) = Position::edge_key(reader, source, key, selection.end)
+            {
+                action.map(|_| edge)
+            } else {
+                return false;
+            };
+        ui.take_key(key);
+        if let Some(request) = request {
+            self.perform(ui, source, request);
+        }
+        true
+    }
+
     pub(super) fn table_key(&mut self, ui: &mut Ui<'_>, source: &str, key: Key) -> bool {
+        if matches!(key, Key::Tab | Key::Enter) {
+            return false;
+        }
         let Some(reader) = &self.reader else {
             return false;
         };
@@ -385,13 +463,6 @@ impl Editor {
         };
         let cell = &position.cell().content;
         let request = match key {
-            Key::Tab if ui.input().shift => Some(position.previous()),
-            Key::Tab => Some(
-                position
-                    .next()
-                    .unwrap_or_else(|| Request::Replace(position.insert_after(position.row, 0))),
-            ),
-            Key::Enter => Some(position.leave(source)),
             _ if selection.start != selection.end => return false,
             Key::Backspace if selection.end <= cell.start => None,
             Key::Delete if selection.end >= cell.end => None,
@@ -399,6 +470,25 @@ impl Editor {
                 Some(position.previous())
             }
             Key::Right if selection.end >= cell.end && !ui.input().shift => position.next(),
+            Key::Up | Key::Down if !ui.input().shift => {
+                let Some(field) = self.editing_field() else {
+                    return false;
+                };
+                let Some(cursor) = ui.text_selection(&field) else {
+                    return false;
+                };
+                if !at_vertical_edge(key, cursor.caret_rect, field.rect()) {
+                    return false;
+                }
+                if key == Key::Up {
+                    position
+                        .row
+                        .checked_sub(1)
+                        .map(|row| position.caret(row, position.col))
+                } else {
+                    position.line_below()
+                }
+            }
             _ => return false,
         };
         ui.take_key(key);

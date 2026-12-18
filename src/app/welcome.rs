@@ -55,14 +55,14 @@ fn actions(ui: &mut Ui<'_>) -> Option<Command> {
     ui.with_theme(theme, |ui| {
         ui.column().min_w(210).gap(9).children(|ui| {
             let mut chosen = None;
-            for (command, _, icon, shortcut) in workflow::commands() {
+            for (command, _, icon, binding) in workflow::commands() {
                 let label = match command {
                     Command::New => "新建文件",
                     Command::Open => "打开文件",
                     Command::Folder => "打开文件夹",
                     _ => continue,
                 };
-                if action_button(ui, command, icon, label, shortcut) {
+                if action_button(ui, command, icon, label, binding.key(ui)) {
                     chosen = Some(command);
                 }
             }
@@ -76,7 +76,7 @@ fn action_button(
     command: Command,
     icon: Icon,
     label: &str,
-    shortcut: Shortcut,
+    shortcut: Option<Shortcut>,
 ) -> bool {
     let theme = ui.theme();
     let colors = Palette::get(ui);
@@ -97,7 +97,7 @@ fn action_button(
             .w_fill()
             .variant(variant)
             .aria_label(label)
-            .aria_description(shortcut)
+            .when_some(shortcut, |button, key| button.aria_description(key))
             .clicked();
         ui.row()
             .fill()
@@ -108,6 +108,7 @@ fn action_button(
             .children(|ui| {
                 icon.show(ui, ink);
                 ui.text(label).text_color(ink);
+                let Some(shortcut) = shortcut else { return };
                 ui.spacer();
                 ui.row()
                     .px(8)

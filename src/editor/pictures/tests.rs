@@ -340,6 +340,30 @@ fn context_paste_stages_a_draft_then_relinks_it_on_save_with_one_step_undo() {
 }
 
 #[test]
+fn first_save_preserves_a_manually_edited_screenshot_address() {
+    let dir = tempdir().unwrap();
+    fs::write(
+        dir.path().join("images.ini"),
+        "location=assets\npath=absolute\n",
+    )
+    .unwrap();
+    let mut h = draft(dir.path(), View::Source);
+    h.shortcut(Shortcut::new(Key::Insert).shift());
+    h.settle();
+    assert!(h.app.source().contains("draft-images/shot-"));
+    let manual = "![截图](<图 集/示例.png> \"手动指定\")";
+    h.key(Key::SelectAll);
+    h.type_text(manual);
+    h.settle();
+    let note = dir.path().join("正文.md");
+    let id = h.app.app.tabs.current().id;
+    h.app.app.tabs.save(id, &note).unwrap();
+    assert_eq!(fs::read_to_string(&note).unwrap(), manual);
+    assert_eq!(h.app.source(), manual);
+    assert!(!dir.path().join("assets").exists());
+}
+
+#[test]
 fn a_failed_screenshot_write_keeps_the_selection_and_document_unchanged() {
     let dir = tempdir().unwrap();
     fs::write(dir.path().join("images"), "已有文件").unwrap();

@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use cpui::{Key, Shortcut, Ui};
+use cpui::{Key, Ui};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::reader::{Block, Inline, InlineStyle, Reader};
@@ -14,21 +14,22 @@ impl Editor {
         let input = ui.input();
         let key = match (input.text.as_str(), input.keys.as_slice()) {
             ("", &[key @ (Key::Backspace | Key::Delete)]) => Some(key),
-            ("*" | "**" | "_" | "__" | "`" | "~" | "~~" | "=" | "==" | " ", _) => None,
+            ("*" | "**" | "_" | "__" | "`" | "~" | "~~" | "=" | "==" | " ", _)
+                if self.settings.auto_pair =>
+            {
+                None
+            }
             _ => return,
         };
         if input.command
             || !input.preedit.is_empty()
             || self.history.composing()
             || !self.editing_field().is_some_and(|field| field.focused())
-            || input.shortcuts.iter().any(|key| {
-                [
-                    Shortcut::command('v'),
-                    Shortcut::command('v').shift(),
-                    Shortcut::new(Key::Insert).shift(),
-                ]
-                .contains(key)
-            })
+            || input
+                .shortcuts
+                .iter()
+                .copied()
+                .any(super::paste::native_paste)
         {
             return;
         }

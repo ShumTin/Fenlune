@@ -14,7 +14,7 @@ use tempfile::tempdir;
 
 use crate::reader::Reader;
 
-use super::{Settings, fitted, load, resolve};
+use super::{Settings, address_from, fitted, load, resolve};
 
 #[test]
 fn remote_only_recognizes_web_images_without_credentials() {
@@ -139,17 +139,17 @@ fn local_targets_decode_exactly_once_and_dont_fetch_urls_or_network_shares() {
 }
 
 #[test]
-fn assets_and_custom_directory_use_independent_path_preferences() {
+fn screenshot_location_alone_determines_the_path_even_with_legacy_overrides() {
     let root = tempdir().unwrap();
     let conf = root.path().join("images.ini");
     let note = root.path().join("手记.md");
-    for (location, mode, relative) in [
-        ("assets", "auto", true),
-        ("assets", "absolute", false),
-        ("assets", "relative", true),
-        ("shared", "relative", true),
-        ("shared", "auto", false),
-        ("shared", "absolute", false),
+    for (location, mode) in [
+        ("assets", "auto"),
+        ("assets", "absolute"),
+        ("assets", "relative"),
+        ("shared", "relative"),
+        ("shared", "auto"),
+        ("shared", "absolute"),
     ] {
         let folder = root.path().join("图片 #20%");
         fs::write(
@@ -165,11 +165,12 @@ fn assets_and_custom_directory_use_independent_path_preferences() {
         let address = address.trim_matches(['<', '>']);
         let path = resolve(Some(&note), address).unwrap();
         let expected = if location == "assets" {
+            assert!(address.starts_with("assets/shot-"), "{address}");
             root.path().join("assets")
         } else {
+            assert_eq!(resolve(None, address).as_ref(), Some(&path));
             folder
         };
-        assert_eq!(resolve(None, address).is_none(), relative);
         assert_eq!(path.parent(), Some(expected.as_path()));
         assert_eq!(fs::read(path).unwrap(), shot().png());
     }
@@ -185,7 +186,7 @@ fn a_bad_custom_directory_does_not_silently_write_to_the_default_folder() {
 }
 
 #[test]
-fn choosing_relative_shared_images_relinks_new_drafts_and_falls_back_across_drives() {
+fn shared_screenshots_stay_absolute_on_first_save_even_with_legacy_relative_mode() {
     let root = tempdir().unwrap();
     fs::write(
         root.path().join("images.ini"),
@@ -197,14 +198,21 @@ fn choosing_relative_shared_images_relinks_new_drafts_and_falls_back_across_driv
     let doc = root.path().join("notes/文稿.md");
     fs::create_dir(root.path().join("notes")).unwrap();
     let source = format!("![截图]({address})");
-    let saved = settings.for_new_path(&source, None, &doc).unwrap().unwrap();
-    assert!(saved.starts_with("![截图](../images/shot-"));
-    let reader = Reader::parse(&saved);
-    let file = resolve(Some(&doc), &reader.blocks[0].pictures[0].target).unwrap();
+    assert_eq!(settings.for_new_path(&source, None, &doc).unwrap(), None);
+    let reader = Reader::parse(&source);
+    let file = resolve(None, &reader.blocks[0].pictures[0].target).unwrap();
     assert_eq!(fs::read(file).unwrap(), shot().png());
+}
+
+#[test]
+fn existing_images_are_relative_when_possible_and_absolute_across_drives() {
+    let root = tempdir().unwrap();
+    let note = root.path().join("笔记/正文.md");
+    let file = root.path().join("图集/一.png");
+    assert_eq!(address_from(Some(&note), &file), "../图集/一.png");
     if cfg!(windows) {
         assert_eq!(
-            settings.existing(
+            address_from(
                 Some(Path::new(r"C:\笔记\正文.md")),
                 Path::new(r"D:\图集\一.png")
             ),
@@ -217,8 +225,12 @@ fn choosing_relative_shared_images_relinks_new_drafts_and_falls_back_across_driv
 #[test]
 fn changing_the_default_folder_does_not_redirect_staged_images_on_first_save() {
     let root = tempdir().unwrap();
-    let mut settings = Settings::defaults(root.path());
-    settings.location = super::Location::Assets;
+    fs::write(
+        root.path().join("images.ini"),
+        "location=assets\npath=absolute\n",
+    )
+    .unwrap();
+    let mut settings = Settings::load(root.path());
     let address = settings.paste(None, shot()).unwrap();
     let body = format!("![截图]({address})");
     settings.location = super::Location::Shared;

@@ -39,14 +39,18 @@ pub(crate) fn change_body_size(h: &mut Harness<Fenlune>, steps: i32) {
     settings.ctx.set_windows(id, &[Window::MAIN, id]);
     std::mem::swap(&mut settings.app, &mut h.app);
     settings.settle();
-    let button = if steps < 0 {
-        "减小字号"
-    } else {
-        "增大字号"
-    };
-    for _ in 0..steps.unsigned_abs() {
-        settings.click(Role::Button, button);
-    }
+    let slider = settings.get(Role::Slider, "正文字号");
+    let current = slider.node.numeric_value().unwrap() as i32;
+    let rect = slider.rect();
+    settings.click_at((
+        rect.x + 8. + (rect.w - 16.) * (current + steps - 12) as f32 / 12.,
+        slider.center().1,
+    ));
+    settings.settle();
+    assert_eq!(
+        settings.get(Role::Slider, "正文字号").node.numeric_value(),
+        Some((current + steps) as f64)
+    );
     assert!(settings.key(Key::Escape).request_close);
     assert!(settings.app.close_requested(id));
     std::mem::swap(&mut settings.app, &mut h.app);

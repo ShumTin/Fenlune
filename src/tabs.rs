@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf, absolute};
 use crate::chrome::TabInfo;
 use crate::document::Document;
 use crate::document::images::Settings;
-use crate::editor::Editor;
+use crate::editor::{Editor, EditorSettings, View};
 use crate::file::{self, FileError};
 
 pub(crate) const NEW_TAB: &str = "新标签页";
@@ -129,6 +129,7 @@ impl Tab {
 pub(crate) struct Tabs {
     pub pages: Vec<Tab>,
     pub images: Settings,
+    pub editing: EditorSettings,
     active: u64,
     serial: u64,
 }
@@ -138,6 +139,7 @@ impl Default for Tabs {
         Self {
             pages: vec![Tab::new(1, Document::default())],
             images: Settings::default(),
+            editing: EditorSettings::default(),
             active: 1,
             serial: 1,
         }
@@ -257,7 +259,7 @@ impl Tabs {
                 Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(err) => return Err(err.into()),
                 Ok(_) => {
-                    self.open(&path)?;
+                    self.open(&path, View::Live)?;
                     return Ok(path);
                 }
             }
@@ -332,7 +334,7 @@ impl Tabs {
     }
 
     // 仅对首次读入的文件返回新标签，重新激活无需重复提示文件格式。
-    pub fn open(&mut self, path: &Path) -> Result<Option<&Tab>, FileError> {
+    pub fn open(&mut self, path: &Path, view: View) -> Result<Option<&Tab>, FileError> {
         let path = absolute(path)?;
         if let Some(id) = self.owner(&path) {
             self.activate(id);
@@ -345,7 +347,8 @@ impl Tabs {
             && self.current().draft.as_deref() == Some(UNTITLED)
             && self.current().document.path.is_none();
         self.serial += 1;
-        let tab = Tab::new(self.serial, document);
+        let mut tab = Tab::new(self.serial, document);
+        tab.editor.view = view;
         if self.current().is_start() || empty_draft {
             *self.current_mut() = tab;
         } else {

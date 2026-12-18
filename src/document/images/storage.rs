@@ -9,7 +9,7 @@ use tempfile::Builder;
 
 use crate::reader::Reader;
 
-use super::{MAX_FILE, file_address, local_path, relative_to, resolve};
+use super::{MAX_FILE, address_from, file_address, local_path, resolve};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Location {
@@ -18,18 +18,9 @@ pub(crate) enum Location {
     Assets,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum Reference {
-    #[default]
-    Auto,
-    Relative,
-    Absolute,
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Settings {
     pub location: Location,
-    pub reference: Reference,
     shared: Option<PathBuf>,
     staging: Option<PathBuf>,
 }
@@ -53,9 +44,6 @@ impl Settings {
                 match (key.trim(), value.trim()) {
                     ("location", "assets") => settings.location = Location::Assets,
                     ("location", "shared") => settings.location = Location::Shared,
-                    ("path", "relative") => settings.reference = Reference::Relative,
-                    ("path", "absolute") => settings.reference = Reference::Absolute,
-                    ("path", "auto") => settings.reference = Reference::Auto,
                     ("directory", dir) if !dir.is_empty() => {
                         settings.shared = local_path(Path::new(dir)).then(|| dir.into());
                     }
@@ -88,34 +76,11 @@ impl Settings {
         self.shared = Some(root.join("images"));
     }
 
-    pub(crate) fn example(&self, note: &Path) -> io::Result<String> {
-        let file = self.directory(Some(note))?.join("shot-示例.png");
-        Ok(self.screenshot_address(Some(note), &file))
-    }
-
     fn directory(&self, document: Option<&Path>) -> io::Result<PathBuf> {
         match (self.location, document) {
             (Location::Shared, _) => local_directory(self.shared.clone()),
             (Location::Assets, Some(note)) => assets_directory(note),
             (Location::Assets, None) => local_directory(self.staging.clone()),
-        }
-    }
-
-    // 已有文件只建立引用。未指定引用方式时，保留同盘优先使用相对路径的行为。
-    pub(crate) fn existing(&self, note: Option<&Path>, file: &Path) -> String {
-        if self.reference != Reference::Absolute
-            && let Some(relative) = note.and_then(|path| relative_to(path, file))
-        {
-            return file_address(&relative);
-        }
-        file_address(file)
-    }
-
-    fn screenshot_address(&self, note: Option<&Path>, file: &Path) -> String {
-        if self.reference == Reference::Auto && self.location == Location::Shared {
-            file_address(file)
-        } else {
-            self.existing(note, file)
         }
     }
 
@@ -130,7 +95,10 @@ impl Settings {
             .unwrap_or_default()
             .as_millis();
         let path = write_unique(&dir, &format!("shot-{stamp}-"), image.png())?;
-        Ok(self.screenshot_address(note, &path))
+        Ok(match self.location {
+            Location::Shared => file_address(&path),
+            Location::Assets => address_from(note, &path),
+        })
     }
 
     // 首次保存和跨目录另存只处理真实的图片节点，普通链接和代码中的示例保持原样。
@@ -159,7 +127,7 @@ impl Settings {
                     && super::is_image(&path)
                 {
                     let path = std::path::absolute(path)?;
-                    let new = self.existing(Some(note), &path);
+                    let new = address_from(Some(note), &path);
                     if source[range.clone()] != new {
                         result
                             .get_or_insert_with(|| source.to_owned())
@@ -168,25 +136,16 @@ impl Settings {
                 }
                 continue;
             };
-            if !is_shot(&file) {
+            if !is_shot(&file) || self.staging.is_none() || file.parent() != self.staging.as_deref()
+            {
                 continue;
             }
-            let replacement = if self.staging.is_some() && file.parent() == self.staging.as_deref()
-            {
-                // 暂存截图已选择随文稿存放，首次保存前更换全局目录不应改变它的去向。
-                if !staged.contains_key(&file) {
-                    let dir = assets_directory(note)?;
-                    staged.insert(file.clone(), transfer(&file, &dir)?);
-                }
-                self.existing(Some(note), &staged[&file])
-            } else if self.reference == Reference::Relative
-                && self.shared.is_some()
-                && file.parent() == self.shared.as_deref()
-            {
-                self.existing(Some(note), &file)
-            } else {
-                continue;
-            };
+            // 暂存截图已选择随文稿存放，首次保存前更换全局目录不应改变它的去向。
+            if !staged.contains_key(&file) {
+                let dir = assets_directory(note)?;
+                staged.insert(file.clone(), transfer(&file, &dir)?);
+            }
+            let replacement = address_from(Some(note), &staged[&file]);
             if source[range.clone()] != replacement {
                 result
                     .get_or_insert_with(|| source.to_owned())

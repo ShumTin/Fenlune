@@ -5,6 +5,7 @@ use cpui::{
     accesskit::Role,
 };
 
+use crate::app::shortcuts::Binding;
 use crate::style::{Icon, Palette, menu_row, tooltip};
 use crate::workflow::{Command, file_menu};
 
@@ -12,6 +13,8 @@ pub(crate) const HEIGHT: f32 = 41.0;
 const TAB_HEIGHT: f32 = 35.0;
 const FLARE: f32 = 10.0;
 const BUTTON: f32 = 30.0;
+const COMPACT_FILES: f32 = 76.0;
+const FILE_BUTTONS: f32 = 194.0;
 pub(crate) const CAPTION: f32 = 40.0;
 pub(crate) const WINDOW_CONTROLS_WIDTH: f32 = 3.0 * CAPTION;
 
@@ -43,11 +46,12 @@ pub(crate) fn title_bar(
 ) -> Option<TitleAction> {
     let palette = Palette::get(ui);
     let width = ui.window_size().0;
-    let compact = width < 600.0;
-    let left = if compact {
-        76.0
+    let left = if width < 600.0 {
+        COMPACT_FILES
+    } else if sidebar_width > 0. {
+        sidebar_width
     } else {
-        sidebar_width.max(156.0)
+        FILE_BUTTONS
     };
     let room = width - left - 2.0 * BUTTON - WINDOW_CONTROLS_WIDTH - 12.0;
 
@@ -90,26 +94,41 @@ fn controls(ui: &Ui<'_>) -> Theme {
 }
 
 fn file_controls(ui: &mut Ui<'_>, width: f32, tab: &TabInfo<'_>) -> Option<TitleAction> {
-    let compact = width < 156.0;
+    let compact = width == COMPACT_FILES;
+    // 侧栏拖窄后先收紧按钮间距，避免侧栏开关压到第一个标签。
+    let (padding, gap) = if compact {
+        (8, 0)
+    } else if width < FILE_BUTTONS {
+        (6, 0)
+    } else {
+        (12, 4)
+    };
     ui.row()
         .w(width)
         .h_fill()
         .items_center()
-        .px(if compact { 8 } else { 12 })
-        .gap(if compact { 0 } else { 4 })
+        .px(padding)
+        .gap(gap)
         .children(|ui| {
             let mut action = file_menu(ui, tab).map(TitleAction::File);
             ui.with_theme(controls(ui), |ui| {
                 if !compact {
+                    if Icon::FILE_PLUS
+                        .button(ui, Binding::New.hint(ui, "新建"))
+                        .aria_label("新建文稿")
+                        .clicked()
+                    {
+                        action = Some(TitleAction::File(Command::New));
+                    }
                     if Icon::FOLDER_OPEN
-                        .button(ui, "打开  Ctrl+O")
+                        .button(ui, Binding::Open.hint(ui, "打开"))
                         .aria_label("打开文稿")
                         .clicked()
                     {
                         action = Some(TitleAction::File(Command::Open));
                     }
                     if Icon::SAVE
-                        .button(ui, "保存  Ctrl+S")
+                        .button(ui, Binding::Save.hint(ui, "保存"))
                         .aria_label("保存当前文稿")
                         .disabled(tab.start)
                         .clicked()
@@ -130,7 +149,7 @@ fn tab_controls(ui: &mut Ui<'_>, tabs: &[TabInfo<'_>], active: u64) -> Option<Ti
     let (new, menu) = ui.with_theme(controls(ui), |ui| {
         (
             Icon::PLUS
-                .button(ui, "新建标签页  Ctrl+Shift+T")
+                .button(ui, Binding::NewTab.hint(ui, "新建标签页"))
                 .aria_label("新建标签页")
                 .clicked(),
             Icon::CHEVRON_DOWN.button(ui, "所有文稿").response(),

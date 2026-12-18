@@ -7,6 +7,23 @@ use tempfile::tempdir;
 use super::{STANDARD, export, render};
 
 #[test]
+fn only_plain_break_tags_in_table_cells_become_line_breaks() {
+    let page = render(
+        "段外<br>文字\n\n| 名称 | 内容 |\n|---|---|\n\
+         | A<br>B | 甲<BR />乙<br/>丙 |\n| `<br>` | <br data-x='abc'> |",
+        "单元格内换行",
+        None,
+    );
+    assert!(page.contains("A<br />\nB"));
+    assert!(page.contains("甲<br />\n乙<br />\n丙"));
+    assert_eq!(page.matches("<br />").count(), 3);
+    assert!(page.contains("<code>&lt;br&gt;</code>"));
+    assert!(page.contains("段外&lt;br&gt;文字"));
+    assert!(page.contains("&lt;br data-x="));
+    assert!(!page.contains("<br data-x="));
+}
+
+#[test]
 fn exported_page_keeps_structure_marks_and_only_safe_links() {
     let page = render(
         "# 月光 笔记\n\n[跳转](#月光-笔记) [站点](https://example.test/?a=1&b=2)\n\n\

@@ -2,11 +2,12 @@ use std::ops::Range;
 
 use cpui::{Key, Ui};
 
+use crate::app::shortcuts::Binding;
 use crate::reader::{Block, Reader};
 
 use super::format::{Edit, last_selected};
 use super::menu::splice;
-use super::{Editor, View};
+use super::{Editor, EditorSettings, View};
 
 impl Edit {
     // 输入第三个反引号时一次写入两行。沿用原插入点，语言名仍写在首行。
@@ -113,7 +114,13 @@ impl<'a> Line<'a> {
         Some(item.end..self.text.len() - body.trim_start_matches([' ', '\t']).len())
     }
 
-    fn newline(&self, source: &str, reader: &Reader, caret: usize) -> Option<Edit> {
+    fn newline(
+        &self,
+        source: &str,
+        reader: &Reader,
+        caret: usize,
+        settings: EditorSettings,
+    ) -> Option<Edit> {
         let line = self.text;
         let mut text = String::from("\n");
         if self.is_code() {
@@ -129,6 +136,9 @@ impl<'a> Line<'a> {
                 return shift_items(source, reader, &(caret..caret), ListLevel::outdent)
                     .filter(has_indent_change)
                     .or_else(|| Some(self.exit(item.start)));
+            }
+            if !settings.continue_lists {
+                return None;
             }
             let prefix = &line[item.clone()];
             if let Some(i) = prefix.find(['.', ')']) {
@@ -151,7 +161,7 @@ impl<'a> Line<'a> {
             if margin == line.len() {
                 return Some(self.exit(quote));
             }
-            if self.block?.quotes == 0 {
+            if !settings.continue_lists || self.block?.quotes == 0 {
                 return None;
             }
             text.push_str(&line[..margin]);
@@ -290,18 +300,16 @@ fn shift_items<'a>(
     found.then_some(edit)
 }
 
-const INDENT: usize = 2;
-
-fn outdent(raw: &str) -> isize {
+fn outdent(raw: &str, limit: usize) -> isize {
     let width = if raw.starts_with('\t') {
         1
     } else {
-        raw.bytes().take(INDENT).take_while(|&b| b == b' ').count()
+        raw.bytes().take(limit).take_while(|&b| b == b' ').count()
     };
     -(width as isize)
 }
 
-fn shift_text(source: &str, selection: &Range<usize>, step: fn(&str) -> isize) -> Edit {
+fn shift_text(source: &str, selection: &Range<usize>, step: impl Fn(&str) -> isize) -> Edit {
     let mut edit = line_edit(source, selection);
     for (start, raw) in selected_lines(source, edit.target.start, last_selected(source, selection))
     {
@@ -338,17 +346,18 @@ fn append_indent(
 }
 
 impl Editor {
-    pub(super) fn indent_key(&mut self, ui: &mut Ui<'_>, source: &str) {
+    pub(super) fn indent_key(&mut self, ui: &mut Ui<'_>, source: &str, action: Binding) {
         let selection = self.selection(ui);
+        let width = self.settings.indent as usize;
         let reader = self.reader.as_ref().filter(|_| self.view != View::Source);
-        let edit = if ui.input().shift {
+        let edit = if action == Binding::Outdent {
             reader
                 .and_then(|r| shift_items(source, r, &selection, ListLevel::outdent))
-                .unwrap_or_else(|| shift_text(source, &selection, outdent))
+                .unwrap_or_else(|| shift_text(source, &selection, |line| outdent(line, width)))
         } else {
             reader
                 .and_then(|r| shift_items(source, r, &selection, ListLevel::indent))
-                .unwrap_or_else(|| shift_text(source, &selection, |_| INDENT as isize))
+                .unwrap_or_else(|| shift_text(source, &selection, |_| width as isize))
         };
         if has_indent_change(&edit) {
             ui.take_key(Key::Tab);
@@ -382,7 +391,7 @@ impl Editor {
             let start = source[..caret].rfind('\n').map_or(0, |p| p + 1);
             let raw = source[start..].split('\n').next().unwrap_or_default();
             Line::new(raw, start, reader)
-                .newline(source, reader, caret)
+                .newline(source, reader, caret, self.settings)
                 .or_else(|| picture.then(|| splice(caret..caret, "\n")))
         };
         if let Some(edit) = edit {

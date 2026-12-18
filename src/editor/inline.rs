@@ -3,6 +3,7 @@ use std::ops::Range;
 
 use cpui::{Font, Key, Rect, TextSelection, Ui};
 
+use crate::reader::table::Cell;
 use crate::reader::{
     Block, Fragment, Inline, InlineStyle, LinkTarget, TextHighlight, draw_fragments, hit, mixed,
 };
@@ -45,6 +46,7 @@ pub(super) struct Projection<'a> {
     source: &'a str,
     start: usize,
     markers: Vec<Marker>,
+    breaks: Vec<Range<usize>>,
     pub code: Vec<Range<usize>>,
     block: Option<&'a Block>,
 }
@@ -105,9 +107,31 @@ impl<'a> Projection<'a> {
             source,
             start,
             markers,
+            breaks: Vec::new(),
             code,
             block,
         }
+    }
+
+    // 表格的源码始终占一行。局部输入框把一整段换行标记映射为一个可编辑的换行符。
+    pub fn cell(source: &'a str, range: Range<usize>, cell: &Cell) -> Self {
+        let mut projection = Self::new(source, range.clone(), None, 0..0);
+        let mut from = range.start;
+        let mut text = String::new();
+        for span in cell.line_breaks() {
+            if span.start < from || span.end > range.end {
+                continue;
+            }
+            text.push_str(&source[from..span.start]);
+            text.push('\n');
+            from = span.end;
+            projection.breaks.push(span);
+        }
+        if !projection.breaks.is_empty() {
+            text.push_str(&source[from..range.end]);
+            projection.text = Cow::Owned(text);
+        }
+        projection
     }
 
     pub fn styled(&self) -> bool {
@@ -118,13 +142,30 @@ impl<'a> Projection<'a> {
         self.markers.iter().filter(|m| m.shown.is_empty())
     }
 
-    fn visible(&self, pos: usize) -> usize {
+    pub(super) fn visible(&self, pos: usize) -> usize {
         let hidden: usize = self
             .hidden()
             .take_while(|m| m.source.start < pos)
             .map(|m| m.source.end.min(pos) - m.source.start)
             .sum();
-        pos.saturating_sub(self.start) - hidden
+        let shortened: usize = self
+            .breaks
+            .iter()
+            .take_while(|span| span.start < pos)
+            .map(|span| span.end.min(pos) - span.start - 1)
+            .sum();
+        pos.saturating_sub(self.start) - hidden - shortened
+    }
+
+    fn source_offset(&self, pos: usize) -> usize {
+        let mut offset = self.start + pos;
+        for span in &self.breaks {
+            if offset <= span.start {
+                break;
+            }
+            offset += span.len() - 1;
+        }
+        offset
     }
 
     pub fn selection(&self, full: TextSelection) -> Range<usize> {
@@ -138,8 +179,7 @@ impl<'a> Projection<'a> {
 
     // 同一可见位置可能对应标记的两端。光标停在格式外，选区两端贴着选中的文字。
     fn caret(&self, pos: usize) -> usize {
-        self.start
-            + pos
+        self.source_offset(pos)
             + self
                 .hidden()
                 .take_while(|m| {
@@ -162,8 +202,8 @@ impl<'a> Projection<'a> {
     }
 
     fn selected(&self, range: Range<usize>) -> Range<usize> {
-        let mut start = self.start + range.start;
-        let mut end = self.start + range.end;
+        let mut start = self.source_offset(range.start);
+        let mut end = self.source_offset(range.end);
         for marker in self.hidden() {
             if marker.shown.start <= range.start {
                 start += marker.source.len();

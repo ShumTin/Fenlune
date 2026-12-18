@@ -11,7 +11,7 @@ use pulldown_cmark_escape::escape_html;
 use crate::document::images;
 use crate::file;
 
-use super::{InlineStyle, Picture, Reader, events, links, outline};
+use super::{InlineStyle, Picture, Reader, events, links, outline, table};
 
 #[cfg(test)]
 mod tests;
@@ -56,9 +56,12 @@ fn body<'a>(source: &'a str, note: Option<&Path>) -> Vec<Event<'a>> {
     let mut result = Vec::new();
     let mut input = events(source);
     let mut link = false;
+    let mut in_cell = false;
     let mut nested = 0;
     while let Some((mut event, span)) = input.next() {
         match &mut event {
+            Event::Start(Tag::TableCell) => in_cell = true,
+            Event::End(TagEnd::TableCell) => in_cell = false,
             Event::Start(Tag::Item | Tag::BlockQuote(_)) => nested += 1,
             Event::End(TagEnd::Item | TagEnd::BlockQuote(_)) => nested -= 1,
             Event::Start(Tag::Paragraph) if nested == 0 => {
@@ -104,7 +107,10 @@ fn body<'a>(source: &'a str, note: Option<&Path>) -> Vec<Event<'a>> {
                 link = true;
             }
             Event::End(TagEnd::Link) if !link => continue,
-            // 文稿中的 HTML 始终作为文字，只有程序生成的图片和高亮可直接输出标签。
+            // 仅在单元格内将无属性的换行标签转为换行事件，其余原始 HTML 始终作为文字。
+            Event::InlineHtml(tag) if in_cell && table::is_line_break(tag) => {
+                event = Event::HardBreak;
+            }
             Event::Html(text) | Event::InlineHtml(text) => {
                 event = Event::Text(std::mem::replace(text, "".into()));
             }
