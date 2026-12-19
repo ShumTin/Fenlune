@@ -77,6 +77,13 @@ impl Document {
         self.saved.as_ref() != Some(&self.source)
     }
 
+    pub fn mark_restored(&mut self) {
+        // 用已保存的版本覆盖未保存修改时也需要用户确认，磁盘基线仍用于外部冲突检查。
+        if !self.dirty() {
+            self.saved = None;
+        }
+    }
+
     pub fn target(&self) -> Option<&Path> {
         self.disk.as_ref().map(|disk| disk.target.as_path())
     }
@@ -125,6 +132,10 @@ impl Document {
         self.save_to(&self.prepare_save(path)?)
     }
 
+    pub fn will_write(&self, save: &SavePath) -> bool {
+        save.copy.is_some() || self.dirty()
+    }
+
     // 混合换行由界面在调用前确认，成功保存后才更新文档基线。
     pub fn save_to(&mut self, save: &SavePath) -> Result<(), FileError> {
         let path = &save.path;
@@ -134,7 +145,7 @@ impl Document {
             if !path.try_exists()? {
                 return Err(FileError::Conflict);
             }
-            if !self.dirty() {
+            if !self.will_write(save) {
                 return Ok(());
             }
             let current = self.disk.as_ref().ok_or(FileError::Conflict)?;

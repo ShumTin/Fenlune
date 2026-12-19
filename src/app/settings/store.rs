@@ -99,6 +99,7 @@ pub(super) fn reset_general(root: &Path) -> Result<(), FileError> {
         data.mono_font.clear();
         data.font_size = defaults.font_size;
         data.wheel_zoom = defaults.wheel_zoom;
+        data.history = defaults.history;
         data.delete_method = defaults.delete_method;
         data.confirm_delete = defaults.confirm_delete;
         data.trash_directory = None;

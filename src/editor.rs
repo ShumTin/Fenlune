@@ -143,6 +143,21 @@ pub(crate) struct Editor {
 impl Editor {
     pub(crate) fn relinked(&mut self, old: String, new: &str) {
         self.history.relink(old, new);
+        self.rebuild_after_replace();
+    }
+
+    pub(crate) fn restore_version(&mut self, ui: &Ui<'_>, source: &mut String, restored: &str) {
+        let before = self.location(ui);
+        self.history.split();
+        self.history.record(source, restored, before, 0..0);
+        if self.view == View::Read {
+            self.view = View::Live;
+        }
+        self.rebuild_after_replace();
+        self.jump(0);
+    }
+
+    fn rebuild_after_replace(&mut self) {
         self.snapshot = None;
         self.reader = None;
         self.live_rows.clear();

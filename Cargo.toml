@@ -1,6 +1,6 @@
 [package]
 name = "fenlune"
-version = "0.4.0-alpha.70"
+version = "0.4.0-alpha.71"
 edition = "2024"
 default-run = "fenlune"
 
@@ -9,6 +9,9 @@ name = "fenlune-setup"
 path = "packaging/windows/engine.rs"
 
 [dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+flate2 = "1.1"
+similar = "2.7"
 antheia-md = { git = "https://github.com/zzhlunark/antheia-MD", rev = "c0376358197b07279956cb8c73a880ff23147789" }
 base64 = "0.22.1"
 cpui = { version = "0.3.0", features = ["jpeg", "webp"] }

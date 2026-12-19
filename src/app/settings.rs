@@ -15,10 +15,10 @@ use crate::workflow;
 use self::general::General;
 use self::keys::{Capture, KeyClick};
 use self::store::{Look, MAX_FONT, MIN_FONT};
-use super::Edition;
 use super::config::{self, Config};
 use super::shortcuts::{self, Binding, Group};
 use super::window::initial_bounds;
+use super::{Edition, versions};
 
 #[cfg(windows)]
 mod association;
@@ -26,6 +26,7 @@ mod association;
 mod caption;
 mod fonts;
 mod general;
+mod history;
 mod keys;
 mod store;
 #[cfg(test)]
@@ -92,6 +93,9 @@ enum Target {
     DeleteMethod,
     ConfirmDelete,
     TrashDirectory,
+    History,
+    Interval,
+    Lifetime,
     DefaultView,
     BodyWidth,
     LineSpacing,
@@ -121,7 +125,10 @@ impl Target {
             | Self::RemoteImages
             | Self::DeleteMethod
             | Self::ConfirmDelete
-            | Self::TrashDirectory => Page::General,
+            | Self::TrashDirectory
+            | Self::History
+            | Self::Interval
+            | Self::Lifetime => Page::General,
             Self::DefaultView
             | Self::BodyWidth
             | Self::LineSpacing
@@ -151,6 +158,8 @@ struct Panel {
     highlight: Option<Highlight>,
     capture: Option<Capture>,
     font_picker: Option<fonts::Picker>,
+    browse_history: bool,
+    history_info: Option<Response>,
     key_error: Option<(Binding, String)>,
     key_click: Option<KeyClick>,
     opening: Option<workflow::Reveal>,
@@ -167,6 +176,8 @@ struct Panel {
 pub(super) struct Preferences {
     root: Option<PathBuf>,
     pub(super) look: Look,
+    pub(super) history: versions::Settings,
+    pub(super) browse_history: bool,
     pub(super) keymap: Keymap,
     panel: Panel,
     applied_fonts: Families,
@@ -178,6 +189,8 @@ impl Default for Preferences {
         Self {
             root: None,
             look: Look::default(),
+            history: versions::Settings::default(),
+            browse_history: false,
             keymap: shortcuts::parse([]),
             panel: Panel::default(),
             applied_fonts: Families::default(),
@@ -189,6 +202,7 @@ impl Default for Preferences {
 impl Preferences {
     pub(super) fn load(&mut self, dir: &Path, tabs: &mut Tabs, data: &Config) {
         self.root = Some(dir.to_owned());
+        self.history = data.history;
         let automatic;
         (self.look, tabs.editing, tabs.trash, automatic) = store::preferences(dir, data);
         #[cfg(windows)]
@@ -326,6 +340,7 @@ impl Preferences {
             look: self.look.clone(),
             images: tabs.images.clone(),
             trash: tabs.trash.clone(),
+            history: self.history,
         };
         let mut editing = tabs.editing;
         if let Some(dir) = self.panel.receive_directory(ui, PICKER)
@@ -342,6 +357,11 @@ impl Preferences {
         let data = self.root.as_deref().map(|root| (root, edition));
         let reset = self.panel.show(ui, &mut general, &mut editing, data);
         self.font_dialog(ui, &mut general.look.fonts);
+        self.panel.history_help(ui);
+        if std::mem::take(&mut self.panel.browse_history) {
+            self.browse_history = true;
+            ui.waker().wake();
+        }
         match reset {
             Some(Page::General) => {
                 self.reset_general(ui, tabs);
@@ -367,6 +387,21 @@ impl Preferences {
                 );
             } else {
                 tabs.editing = editing;
+                ui.request_repaint();
+            }
+        }
+        if general.history != self.history {
+            if let Some(root) = &self.root
+                && let Err(err) = config::update(root, |data| data.history = general.history)
+            {
+                write_warning(
+                    ui,
+                    "历史版本设置未保存，已保留原值",
+                    &root.join(config::NAME),
+                    err,
+                );
+            } else {
+                self.history = general.history;
                 ui.request_repaint();
             }
         }
@@ -535,7 +570,11 @@ impl Panel {
     fn navigation(&mut self, ui: &mut Ui<'_>, images: &Settings) {
         let colors = Palette::get(ui);
         let composing = !ui.input().preedit.is_empty();
-        let navigating = !composing && self.capture.is_none() && self.font_picker.is_none();
+        let navigating = !composing
+            && self.capture.is_none()
+            && self.font_picker.is_none()
+            && !ui.is_dialog_open(history::HELP)
+            && !ui.dialog_dismissed(history::HELP);
         #[cfg(windows)]
         let navigating = navigating && !ui.is_dialog_open(association::PROMPT);
         let find = navigating && ui.shortcut_pressed(Shortcut::command('f'));
@@ -686,6 +725,11 @@ impl Panel {
                 "Fenlune 回收站目录",
                 "常规 文件与回收站 更改目录 选择文件夹 删除路径 trash",
                 Target::TrashDirectory,
+            ),
+            (
+                "历史版本 · 保留方式",
+                "常规 快照 间隔 保留时间 分级保留 按固定时间保留 不保留 恢复 history",
+                Target::History,
             ),
             (
                 "默认打开视图",

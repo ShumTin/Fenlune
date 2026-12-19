@@ -66,6 +66,7 @@ pub(crate) enum FileAction {
     Rename,
     CopyPath,
     Reveal,
+    History,
     Forget,
     Delete,
 }

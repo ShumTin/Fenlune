@@ -27,6 +27,7 @@ mod settings;
 pub(crate) mod shortcuts;
 #[cfg(windows)]
 mod update;
+pub(crate) mod versions;
 mod welcome;
 mod window;
 
@@ -66,6 +67,7 @@ pub(crate) struct Fenlune {
     pub(crate) delivery: workflow::Delivery,
     pub(crate) sidebar: Sidebar,
     recovery: Option<Recovery>,
+    versions: versions::Versions,
     navigation: Navigation,
     images: ImageCache,
     sidebar_width: Splitter,
@@ -91,6 +93,7 @@ impl Default for Fenlune {
             delivery: workflow::Delivery::default(),
             sidebar: Sidebar::default(),
             recovery: None,
+            versions: versions::Versions::default(),
             navigation: Navigation::default(),
             images: ImageCache::default(),
             sidebar_width: Splitter::new(210.),
@@ -121,6 +124,7 @@ impl Fenlune {
         self.preferences.load(dir, &mut self.tabs, &data);
         // 读取失败时不让空历史或默认窗口位置覆盖磁盘中的原始数据。
         let root = loaded.warning.is_none().then_some(dir);
+        self.versions = versions::Versions::new(dir, root.map(|_| data.history));
         self.config_warning = loaded
             .warning
             .map(|error| format!("{}\n{error}", dir.join(config::NAME).display()));
@@ -591,6 +595,9 @@ impl App for Fenlune {
             return;
         }
         self.close_waker.get_or_insert_with(|| app.waker());
+        if self.preferences.browse_history {
+            app.focus_window(Window::MAIN);
+        }
         // 最小化时 CPUI 暂停绘制。从任务栏关闭时恢复窗口，让编辑器处理输入和保存提示。
         if matches!(self.pending, Some(DocumentAction::Quit))
             && app.is_window_minimized(Window::MAIN)
@@ -617,7 +624,11 @@ impl App for Fenlune {
             {
                 recovery.checkpoint(&self.tabs);
             }
+            let history = self.preferences.history;
             self.preferences.show(ui, &mut self.tabs, self.edition);
+            if history != self.preferences.history {
+                self.versions.configure(ui, self.preferences.history);
+            }
             // 设置窗提交成功才更新主窗下载队列，切到手动时立即撤回尚未发出的请求。
             self.images.set_remote(self.tabs.images.remote);
             return;
@@ -634,6 +645,7 @@ impl App for Fenlune {
                 .description(reason)
                 .warning();
         }
+        self.versions.poll(ui);
         self.window.observe(ui);
         if self.tabs.pages.iter().all(Tab::is_start) {
             self.images = ImageCache::default();
@@ -652,6 +664,9 @@ impl App for Fenlune {
         self.receive_path(ui);
         self.check_recovery();
         self.composing = !ui.input().preedit.is_empty();
+        if !self.blocked() && std::mem::take(&mut self.preferences.browse_history) {
+            self.show_current_history(ui);
+        }
         let viewing = matches!(self.flow, Flow::Preview(_));
         if self.composing || viewing {
             // CPUI 会在帧末处理 Tab，避免组词或查看原图时把焦点移到别的输入框。

@@ -235,7 +235,7 @@ impl Destination {
     }
 }
 
-fn stage(
+pub(crate) fn stage(
     target: &Path,
     fill: impl FnOnce(&mut fs::File) -> io::Result<()>,
 ) -> io::Result<NamedTempFile> {

@@ -95,6 +95,9 @@ impl EntryKind {
         if Icon::FOLDER_OPEN.menu(ui, "在资源管理器中显示").clicked() {
             return Some(ItemAction::File(FileAction::Reveal));
         }
+        if Icon::ROTATE_CCW.menu(ui, "历史版本").clicked() {
+            return Some(ItemAction::File(FileAction::History));
+        }
         ui.menu_separator();
         if self == Self::Recent && Icon::X.menu(ui, "从最近打开移除").clicked() {
             return Some(ItemAction::File(FileAction::Forget));

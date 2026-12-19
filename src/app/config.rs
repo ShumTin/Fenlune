@@ -12,6 +12,7 @@ use crate::file::trash::DeleteMethod;
 use crate::file::{self, FileError, Snapshot, json};
 use crate::style::{BodyWidth, LineSpacing};
 
+use super::versions;
 use super::window::Geometry;
 
 #[cfg(test)]
@@ -72,6 +73,7 @@ pub(crate) struct Config {
     pub delete_method: DeleteMethod,
     pub confirm_delete: bool,
     pub trash_directory: Option<PathBuf>,
+    pub history: versions::Settings,
     pub auto_update: bool,
     pub shortcuts: BTreeMap<String, String>,
     pub recent: Vec<PathBuf>,
@@ -106,6 +108,7 @@ impl Default for Config {
             delete_method: DeleteMethod::default(),
             confirm_delete: true,
             trash_directory: None,
+            history: versions::Settings::default(),
             auto_update: true,
             shortcuts: BTreeMap::new(),
             recent: Vec::new(),

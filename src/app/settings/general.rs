@@ -2,6 +2,7 @@ use std::path::Path;
 
 use cpui::{Appearance, Theme, Ui};
 
+use crate::app::versions;
 use crate::document::images::{Location, RemoteImages, Settings};
 use crate::editor::{DEFAULT_INDENT, EditorSettings, TAB_COLUMNS, View};
 use crate::file::trash::{DeleteMethod, TrashSettings};
@@ -20,6 +21,7 @@ pub(super) struct General {
     pub look: Look,
     pub images: Settings,
     pub trash: TrashSettings,
+    pub history: versions::Settings,
 }
 
 impl General {
@@ -56,6 +58,7 @@ impl Preferences {
         self.set_look(ui, defaults.look);
         tabs.images = defaults.images;
         tabs.trash = defaults.trash;
+        self.history = defaults.history;
     }
 }
 
@@ -65,6 +68,7 @@ impl Panel {
             look,
             images,
             trash,
+            history,
         } = settings;
         heading(ui, "外观");
         group(ui, |ui| {
@@ -131,6 +135,8 @@ impl Panel {
         });
         ui.row().h(21);
         self.trash_settings(ui, trash);
+        ui.row().h(21);
+        self.history_settings(ui, history);
     }
 
     fn trash_settings(&mut self, ui: &mut Ui<'_>, trash: &mut TrashSettings) {

@@ -6,6 +6,7 @@ use cpui::{FileDialog, FileDialogOutcome, Ui};
 
 use crate::app::Fenlune;
 use crate::app::shortcuts::Binding;
+use crate::app::versions::Browser;
 use crate::chrome::TabInfo;
 use crate::document::SavePath;
 use crate::document::images::{TYPES as IMAGE_TYPES, address_from, is_image as is_image_file};
@@ -37,6 +38,7 @@ pub(crate) enum Command {
     Folder,
     Save,
     SaveAs,
+    History,
     Close,
     Settings,
     CheckDocument,
@@ -90,6 +92,7 @@ pub(crate) enum Flow {
     Checked(delivery::Report),
     Link(Link),
     Preview(ImagePreview),
+    History(Box<Browser>),
     Notice(String),
 }
 
@@ -167,6 +170,14 @@ pub(crate) fn file_menu(ui: &mut Ui<'_>, tab: &TabInfo<'_>) -> Option<Command> {
     let mut command = None;
     ui.dropdown_menu(&trigger).children(|ui| {
         for (action, label, icon, binding) in commands() {
+            if action == Command::Close
+                && Icon::ROTATE_CCW
+                    .menu(ui, "历史版本")
+                    .disabled(tab.start)
+                    .clicked()
+            {
+                command = Some(Command::History);
+            }
             if action == Command::Settings {
                 ui.menu_separator();
             }
@@ -223,6 +234,7 @@ impl Fenlune {
             Command::New => self.tabs.new_draft(),
             Command::Save => self.flow = Flow::Saving(save),
             Command::SaveAs => self.pick(ui, Picker::Save(save)),
+            Command::History => self.show_current_history(ui),
             Command::Close => self.close_tab(id),
             Command::Settings => self.open_settings(ui),
             Command::Back => self.go_back(ui),
@@ -348,6 +360,11 @@ impl Fenlune {
     }
 
     fn exit(&mut self, ui: &mut Ui<'_>) {
+        if let Some(message) = self.finish_versions() {
+            self.flow = Flow::Notice(message);
+            ui.request_repaint();
+            return;
+        }
         #[cfg(windows)]
         if let Err(message) = self.start_pending_update() {
             self.flow = Flow::Notice(message);
@@ -524,8 +541,15 @@ impl Fenlune {
     }
 
     fn write(&mut self, ui: &mut Ui<'_>, save: SavePath, task: Save) {
+        let writing = self
+            .tabs
+            .get(task.id)
+            .is_some_and(|tab| tab.document.will_write(&save));
         match self.tabs.save_to(task.id, &save) {
             Ok(new_path) => {
+                if writing {
+                    self.record_version(ui, task.id);
+                }
                 if let Some(path) = new_path {
                     self.sidebar.saved_as(&path);
                 }
@@ -632,6 +656,10 @@ impl Fenlune {
     }
 
     pub(crate) fn prompt(&mut self, ui: &mut Ui<'_>) {
+        if matches!(self.flow, Flow::History(_)) {
+            self.history_prompt(ui);
+            return;
+        }
         if matches!(self.flow, Flow::Checked(_)) {
             self.inspection_prompt(ui);
             return;

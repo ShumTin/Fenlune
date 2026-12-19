@@ -79,6 +79,7 @@ impl Fenlune {
         match command {
             FileAction::CopyPath => ui.copy_text(path.to_string_lossy()),
             FileAction::Reveal => self.show_in_explorer(ui, path),
+            FileAction::History => self.show_history(ui, path),
             FileAction::Forget => self.sidebar.forget(&path),
             FileAction::Rename => {
                 self.flow = match SelectedFile::read(path) {

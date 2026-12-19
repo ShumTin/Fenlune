@@ -20,6 +20,7 @@ use super::{Group, MIN, Page, SIZE, Target, window_id};
 #[cfg(windows)]
 mod association;
 mod fonts;
+mod history;
 mod reset;
 mod shortcuts;
 mod trash;
