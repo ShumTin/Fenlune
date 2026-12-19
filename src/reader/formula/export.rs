@@ -1,7 +1,7 @@
-use cpui::{Bitmap, Color, Frame, Rect};
-use cpui_render::{Renderer, Stroke as Segment};
+use cpui::{Bitmap, Color, Frame};
+use cpui_render::Renderer;
 
-use super::{BACKGROUND, Item, MathBox, Mode, NO_FONT, SCALE, Stroke, TOO_LARGE, measure};
+use super::{BACKGROUND, Ink, MathBox, Mode, NO_FONT, SCALE, TOO_LARGE, measure};
 
 const SIZE: f32 = 20.;
 const PAD: f32 = 3.;
@@ -66,37 +66,15 @@ impl MathBox {
     fn draw(&self, frame: &mut Frame<'_>, base: f32) {
         let clip = frame.bounds();
         for item in &self.items {
-            match item {
-                Item::Text {
-                    x,
-                    baseline,
-                    text,
-                    face,
-                    color,
-                    ..
-                } => {
-                    frame.text(*face, (PAD + x, base + baseline), text, *color, clip);
+            let x = PAD + item.x;
+            let y = base + item.y;
+            match &item.ink {
+                Ink::Text { face, text, .. } => {
+                    frame.text(*face, (x, y), text, item.color, clip);
                 }
-                Item::Fill {
-                    rect,
-                    radius,
-                    color,
-                } => {
-                    let r = Rect::new(PAD + rect.x, base + rect.y, rect.w, rect.h);
-                    frame.rounded(r, *radius, *color);
-                }
-                Item::Path {
-                    lines,
-                    width,
-                    color,
-                } => {
-                    let shapes: Vec<_> = lines
-                        .iter()
-                        .map(|Stroke::Line(x0, y0, x1, y1)| {
-                            Segment::Line(PAD + x0, base + y0, PAD + x1, base + y1)
-                        })
-                        .collect();
-                    frame.stroke(&shapes, *width, *color, clip);
+                Ink::Figure(figure) => {
+                    let (path, style) = figure.trace(x, y, 1.);
+                    frame.stroke_path(&path, style, item.color, clip);
                 }
             }
         }

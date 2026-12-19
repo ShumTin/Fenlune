@@ -9,6 +9,8 @@ use crate::style;
 
 use super::{BACKGROUND, Cache, Export, Mode, SCALE, measure, parse};
 
+mod geometry;
+
 #[test]
 fn fractions_radicals_limits_and_grids_have_real_vertical_layout() {
     let mut renderer = Renderer::offscreen(1., 1., SCALE, BACKGROUND).unwrap();

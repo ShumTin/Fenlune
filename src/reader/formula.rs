@@ -3,17 +3,16 @@ use std::collections::VecDeque;
 use std::ops::Range;
 use std::rc::Rc;
 
-use cpui::{Color, Font, FontSystem, Painter, Rect, Ui};
+use cpui::{Color, Font, FontSystem, Painter, Ui};
 use cpui_render::Renderer;
 
 pub(super) use self::export::{Dimensions, Export};
-pub(super) use self::layout::MathBox;
 
 mod export;
-mod layout;
 mod parse;
 #[cfg(test)]
 mod tests;
+mod typeset;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Mode {
@@ -60,110 +59,44 @@ impl Mode {
     }
 }
 
-enum Stroke {
-    Line(f32, f32, f32, f32),
+#[derive(Default)]
+pub(super) struct MathBox {
+    pub(super) w: f32,
+    pub(super) asc: f32,
+    pub(super) desc: f32,
+    items: Vec<Item>,
 }
 
-enum Item {
+struct Item {
+    x: f32,
+    y: f32,
+    color: Color,
+    ink: Ink,
+}
+
+enum Ink {
     Text {
-        x: f32,
-        baseline: f32,
-        offset: f32,
-        text: String,
         face: Font,
-        color: Color,
+        text: String,
+        offset: f32,
     },
-    Fill {
-        rect: Rect,
-        radius: f32,
-        color: Color,
-    },
-    Path {
-        lines: Vec<Stroke>,
-        width: f32,
-        color: Color,
-    },
-}
-
-impl Item {
-    fn path(lines: Vec<Stroke>, width: f32, color: Color) -> Self {
-        Self::Path {
-            lines,
-            width,
-            color,
-        }
-    }
-
-    fn moved(mut self, dx: f32, dy: f32) -> Self {
-        match &mut self {
-            Self::Text { x, baseline, .. } => {
-                *x += dx;
-                *baseline += dy;
-            }
-            Self::Fill { rect, .. } => {
-                rect.x += dx;
-                rect.y += dy;
-            }
-            Self::Path { lines, .. } => {
-                for Stroke::Line(x0, y0, x1, y1) in lines {
-                    *x0 += dx;
-                    *x1 += dx;
-                    *y0 += dy;
-                    *y1 += dy;
-                }
-            }
-        }
-        self
-    }
+    Figure(typeset::Figure),
 }
 
 impl MathBox {
     pub(super) fn paint(&self, p: &mut Painter<'_>, left: f32, base: f32, scale: f32) {
         for item in &self.items {
-            match item {
-                Item::Text {
-                    x,
-                    baseline,
-                    offset,
-                    text,
-                    face,
-                    color,
-                } => {
-                    let mut face = *face;
-                    face.size *= scale;
-                    p.text(
-                        face,
-                        (left + x * scale, base + (baseline - offset) * scale),
-                        text,
-                        *color,
-                    );
+            let x = left + item.x * scale;
+            let y = base + item.y * scale;
+            match &item.ink {
+                Ink::Text { face, text, offset } => {
+                    let mut font = *face;
+                    font.size *= scale;
+                    p.text(font, (x, y - offset * scale), text, item.color);
                 }
-                Item::Fill {
-                    rect,
-                    radius,
-                    color,
-                } => {
-                    let r = Rect::new(
-                        left + rect.x * scale,
-                        base + rect.y * scale,
-                        rect.w * scale,
-                        rect.h * scale,
-                    );
-                    p.rounded(r, radius * scale, *color);
-                }
-                Item::Path {
-                    lines,
-                    width,
-                    color,
-                } => {
-                    for Stroke::Line(x0, y0, x1, y1) in lines {
-                        p.line(
-                            (left + x0 * scale, base + y0 * scale),
-                            (left + x1 * scale, base + y1 * scale),
-                            width * scale,
-                            *color,
-                        );
-                    }
+                Ink::Figure(figure) => {
+                    let (path, style) = figure.trace(x, y, scale);
+                    p.stroke_path(&path, style, item.color);
                 }
             }
         }
@@ -186,7 +119,7 @@ fn measure(
     let mut result = MathBox::default();
     // 只借用绘制帧的字形测量能力，屏幕上保留文字和线条，按实际缩放比例绘制。
     renderer.draw_transparent(1., 1., |frame| {
-        result = layout::layout(frame, &node, size, mode, color);
+        result = typeset::arrange(frame, &node, size, mode, color);
     });
     if result.w <= 0. || result.items.is_empty() {
         return Err("公式没有可显示的内容");

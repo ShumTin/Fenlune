@@ -5,7 +5,6 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[2]
 TARGET = "x86_64-pc-windows-msvc"
-LAYOUT = ROOT / "src/reader/formula/layout"
 
 
 def cargo(*args):
@@ -69,12 +68,10 @@ def notices():
             raise ValueError(f"请核对 {item['name']} 的许可。")
         refs = references(item["name"], files, texts)
         index.append(f"{item['name']} {item['version']}  |  {item['license']}  |  {refs}{extra}")
-    layout = references("数学排版", [LAYOUT / "LICENSE", LAYOUT / "NOTICE"], texts)
     sections = [
         "Fenlune  ·  第三方组件清单和许可文本",
         f"以下 {len(index)} 个组件按 Cargo.lock 与 Windows x64 的普通依赖树列出，包含传递依赖。相同的许可文本仅附一次。组件声明取自随包元数据。未单独列入构建脚本和测试专用依赖。",
         "应用界面图标采用 Lucide，另附 Lucide 和 Feather 许可。下列声明仅对应所列组件。",
-        f"本地数学排版代码改编自 Antheia-MD 0.3.0 的 antheia-typeset，部分算法源自 Winc。Apache-2.0  |  {layout}",
         "组件及版本  |  组件声明  |  文件及正文编号\n" + "\n".join(index),
         "Lucide / Feather\n" + (ROOT / "src/style/icon/LICENSE").read_text(encoding="utf-8").strip(),
     ]

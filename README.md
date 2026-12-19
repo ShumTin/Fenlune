@@ -6,7 +6,7 @@ Fenlune 是一款面向 Windows x64 的本地 Markdown 编辑器，使用 Rust �
 
 ## 安装与文件关联
 
-**alpha.72 提供两种 Windows x64 本地预览包，均未签名。** 解压后可用 PowerShell 的 `Get-FileHash -Algorithm SHA256 -LiteralPath 文件路径` 与包内的 `SHA256SUMS.txt` 核对。
+**alpha.73 提供两种 Windows x64 本地预览包，均未签名。** 解压后可用 PowerShell 的 `Get-FileHash -Algorithm SHA256 -LiteralPath 文件路径` 与包内的 `SHA256SUMS.txt` 核对。
 
 | 选择 | 使用方法 |
 | --- | --- |
@@ -253,7 +253,7 @@ x=\frac{-b\pm\sqrt{b^2-4ac}}{2a}
 $$
 ```
 
-即时模式、阅读视图和分栏预览直接在本机排版公式，无需联网或安装 TeX。即时模式下点击公式或把光标移入定界符，原文下方会显示预览。离开后恢复排版。源码视图、行内代码和代码块保留原文。要显示字面的美元符号，可以写 `\$`。
+即时模式、阅读视图和分栏预览使用 Fenlune 的原生公式排版模块，无需联网或安装 TeX。即时模式下点击公式或把光标移入定界符，原文下方会显示预览。离开后恢复排版。源码视图、行内代码和代码块保留原文。要显示字面的美元符号，可以写 `\$`。
 
 支持常用 LaTeX 数学语法，包括上下标、希腊字母、分式、根式、积分、求和、矩阵、分段函数和多行对齐。未识别的命令、不完整的参数或超出大小限制的公式会保留源码。原始 Markdown 可继续编辑和复制。
 
@@ -364,7 +364,7 @@ PDF 和离线 HTML 只嵌入能确认属于本机的图片，跳过映射网络�
 
 ## 在 Windows 上构建
 
-安装稳定版 Rust（MSVC x64）、Visual Studio C++ 构建工具和 Windows SDK。首次构建需要联网获取 [Cargo.lock](Cargo.lock) 中锁定的依赖，包括 crates.io 官方 CPUI 0.4.0 和来自 Winc 的 `winc-syntax`、`winc-preview`。参见[公式排版来源和许可](src/reader/formula/layout/README.md)。
+安装稳定版 Rust（MSVC x64）、Visual Studio C++ 构建工具和 Windows SDK。首次构建需要联网获取 [Cargo.lock](Cargo.lock) 中锁定的依赖，包括 crates.io 官方 CPUI 0.4.0 和来自 Winc 的 `winc-syntax`、`winc-preview`。参见[原生公式排版说明](src/reader/formula/README.md)。
 
 [编辑器内核](crates/fenlune-editor)仅依赖 Rust 标准库，负责文本修改、选区、缩进和撤销重做。可以单独运行 `cargo test --locked -p fenlune-editor`。窗口、绘制、剪贴板和输入法由应用层对接 CPUI。
 
