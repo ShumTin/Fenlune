@@ -4,7 +4,7 @@ use std::thread;
 use cpui::{Align, Key, Sizing, Ui};
 use cpui_render::{FontFamily, installed_fonts};
 
-use crate::style::{Families, Icon, Palette, tooltip};
+use crate::style::{Families, Icon, Palette, popup, tooltip};
 
 use super::{Panel, Preferences, Target, divider, store};
 
@@ -194,8 +194,7 @@ impl Picker {
         let current = self.category.current(fonts);
         let scale = ui.theme().text_scale;
         let height = (ui.window_size().1 - 188. - (scale - 1.).max(0.) * 100.).clamp(72., 360.);
-        ui.dialog(PICKER)
-            .title(format!("选择{title}"))
+        popup::dialog(ui, PICKER, format!("选择{title}"))
             .children(|ui| {
                 if Icon::X
                     .small_button(ui, "关闭字体选择")
@@ -222,11 +221,11 @@ impl Picker {
                 let families = match self.catalog {
                     Catalog::Ready(families) => families,
                     Catalog::Loading(_) => {
-                        ui.text("正在读取本机字体…").muted();
+                        catalog_message(ui, height, "正在读取本机字体…");
                         return None;
                     }
                     Catalog::Failed => {
-                        ui.text("读取字体失败，请重新打开选择框。").muted();
+                        catalog_message(ui, height, "读取字体失败，请重新打开选择框。");
                         return None;
                     }
                 };
@@ -246,7 +245,7 @@ impl Picker {
                     .map(|family| family.name.as_str())
                     .collect();
                 if names.is_empty() {
-                    ui.text("没有匹配的本机字体").muted();
+                    catalog_message(ui, height, "没有匹配的本机字体");
                     return None;
                 }
                 if names.len() == 1
@@ -273,6 +272,13 @@ impl Picker {
             })
             .flatten()
     }
+}
+
+fn catalog_message(ui: &mut Ui<'_>, height: f32, message: &str) {
+    // 提示与列表占用同样的高度，避免加载完成或搜索结果清空时输入框跳动。
+    ui.column().w_fill().h(height).center().children(|ui| {
+        ui.text(message).muted();
+    });
 }
 
 fn option(ui: &mut Ui<'_>, name: &str, selected: bool) -> bool {

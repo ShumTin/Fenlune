@@ -8,7 +8,7 @@ use crate::chrome;
 use crate::document::images::{Location, Settings};
 use crate::editor::EditorSettings;
 use crate::file::trash::TrashSettings;
-use crate::style::{Families, Icon, Palette};
+use crate::style::{Families, Icon, Palette, ease_out, popup};
 use crate::tabs::Tabs;
 use crate::workflow;
 
@@ -558,10 +558,13 @@ impl Panel {
                             self.navigation(ui, draft);
                         });
                     ui.column().w(1).h_fill().bg(colors.line);
+                    let page = self.query.trim().is_empty().then_some(self.page);
+                    let opacity = page_opacity(ui, page);
                     // 先限定内容区宽度，避免大字模式下控件的初始测量撑开固定标题。
                     ui.column()
                         .w((width - sidebar - 1.).max(0.))
                         .h_fill()
+                        .opacity(opacity)
                         .children(|ui| self.page_content(ui, draft, data))
                 })
             })
@@ -699,6 +702,8 @@ impl Panel {
         };
         ui.scroll().fill().children(|ui| {
             ui.column().w_fill().pt(start).gap(gap).children(|ui| {
+                let mut top = start;
+                let mut selected = start;
                 for page in Page::ALL {
                     if !compact && matches!(page, Page::Appearance | Page::Files) {
                         let label = if page == Page::Appearance {
@@ -714,8 +719,10 @@ impl Panel {
                         ui.row().h(header).px(10).pb(4).items_end().children(|ui| {
                             ui.text(label).font_medium().text_color(colors.muted);
                         });
+                        top += header + gap;
                     } else if page == Page::About || page == Page::Files {
                         ui.column().w_fill().px(9).py(pad).children(divider);
+                        top += 2. * pad + 1. + gap;
                     }
                     let clicked = ui.with_theme(nav_theme, |ui| self.nav_button(ui, page));
                     if clicked && !composing {
@@ -725,6 +732,23 @@ impl Panel {
                         self.highlight = None;
                         ui.request_repaint();
                     }
+                    if self.page == page {
+                        selected = top;
+                    }
+                    top += height + gap;
+                }
+                // 只移动底色，按钮的命中位置不跟着变。缩放和折叠组标题时直接对齐新布局。
+                if self.query.trim().is_empty() {
+                    let y = ui.key((compact, height.to_bits()), |ui| {
+                        chrome::selection_position(ui, selected, top)
+                    });
+                    ui.row()
+                        .absolute()
+                        .inset_x(0)
+                        .top(y)
+                        .h(height)
+                        .rounded(7)
+                        .bg(colors.brand.alpha(0.14));
                 }
             });
         });
@@ -735,39 +759,33 @@ impl Panel {
         let height = ui.theme().control_height;
         let selected = self.query.trim().is_empty() && self.page == page;
         let name = page.title();
-        let fill = colors.chrome.mix(colors.brand, 0.14);
-        ui.stack()
-            .w_fill()
-            .h(height)
-            .rounded(7)
-            .when(selected, |row| row.bg(fill))
-            .children(|ui| {
-                let clicked = ui
-                    .button("")
-                    .w_fill()
-                    .ghost()
-                    .aria_label(name)
-                    .when(selected, |button| button.aria_description("当前分类"))
-                    .clicked();
-                ui.row()
-                    .fill()
-                    .items_center()
-                    .pl(10)
-                    .pr(3)
-                    .gap(10)
-                    .children(|ui| {
-                        let color = if selected { colors.brand } else { colors.muted };
-                        page.icon()
-                            .show_sized(ui, color, (ui.theme().font_size + 4.).min(22.));
-                        ui.text(name)
-                            .text_size(OPTION_SIZE)
-                            .truncate()
-                            .when(selected, |label| {
-                                label.font_semibold().text_color(colors.brand)
-                            });
-                    });
-                clicked
-            })
+        ui.stack().w_fill().h(height).children(|ui| {
+            let clicked = ui
+                .button("")
+                .w_fill()
+                .ghost()
+                .aria_label(name)
+                .when(selected, |button| button.aria_description("当前分类"))
+                .clicked();
+            ui.row()
+                .fill()
+                .items_center()
+                .pl(10)
+                .pr(3)
+                .gap(10)
+                .children(|ui| {
+                    let color = if selected { colors.brand } else { colors.muted };
+                    page.icon()
+                        .show_sized(ui, color, (ui.theme().font_size + 4.).min(22.));
+                    ui.text(name)
+                        .text_size(OPTION_SIZE)
+                        .truncate()
+                        .when(selected, |label| {
+                            label.font_semibold().text_color(colors.brand)
+                        });
+                });
+            clicked
+        })
     }
 
     fn matches(&self, draft: &Draft, map: &Keymap) -> Vec<(&'static str, Target)> {
@@ -975,6 +993,15 @@ impl Panel {
     }
 }
 
+// 只在换页和进出搜索结果时淡入。标题和内容保持原位，第一帧即可操作新页面。
+fn page_opacity(ui: &mut Ui<'_>, page: Option<Page>) -> f32 {
+    let previous = ui.local_mut("page", || page, |last| std::mem::replace(last, page));
+    if previous != page {
+        ui.animate_with("page", 0., ease_out(0.));
+    }
+    0.25 + 0.75 * ui.animate_with("page", 1., ease_out(0.12))
+}
+
 fn settings_theme(base: Theme, colors: Palette) -> Theme {
     let theme = base.with_font_size(12).with_accent(colors.brand);
     Theme {
@@ -1167,7 +1194,7 @@ fn information_dialog(
     button: &str,
     content: &mut dyn FnMut(&mut Ui<'_>),
 ) -> bool {
-    let close = ui.dialog(key).title(title).children(|ui| {
+    let close = popup::dialog(ui, key, title).children(|ui| {
         content(ui);
         ui.row()
             .w_fill()

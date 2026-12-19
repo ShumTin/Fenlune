@@ -119,6 +119,8 @@ impl FolderSession {
 
 impl Sidebar {
     pub fn restore_folders(&mut self, root: Option<&Path>, folders: Folders) {
+        // 分组开关已在配置中，首帧就用最终高度。目录内容仍按需延后读取。
+        self.groups.folders_open = !folders.collapsed;
         self.session.restore = Restore::Deferred {
             root: root.map(Path::to_owned),
             folders,
@@ -159,7 +161,6 @@ impl Sidebar {
         self.session.root = root.take();
         let folders = std::mem::take(folders);
         self.session.restore = Restore::Idle;
-        self.groups.folders_open = !folders.collapsed;
         let known = self.session.roots.len();
         let mut seen: BTreeSet<_> = self
             .session

@@ -1,12 +1,12 @@
 use std::path::{Path, PathBuf};
 
-use cpui::{App, AppControl, Appearance, Key, Ui, Waker, Window};
+use cpui::{App, AppControl, Appearance, Frame, Key, Rect, Ui, Waker, Window};
 
 use crate::chrome::{self, SidebarLayout, TitleAction};
 use crate::editor::title::{FileTitle, TitleState};
-use crate::editor::{EditCommand, Gallery, ImageCache, View};
+use crate::editor::{EditCommand, Gallery, ImageCache, PageMetrics, View};
 use crate::sidebar::{FOOTER, FileAction, Section, SideAction, Sidebar, Splitter};
-use crate::style::{Icon, Palette};
+use crate::style::{Icon, Palette, ease_out, popup};
 use crate::tabs::{Tab, Tabs};
 use crate::workflow::{self, CloseTarget, Flow};
 
@@ -81,6 +81,7 @@ pub(crate) struct Fenlune {
     pending: Option<DocumentAction>,
     title: FileTitle,
     preferences: Preferences,
+    popups: popup::Popups,
 }
 
 impl Default for Fenlune {
@@ -107,6 +108,7 @@ impl Default for Fenlune {
             pending: None,
             title: FileTitle::default(),
             preferences: Preferences::default(),
+            popups: popup::Popups::default(),
         }
     }
 }
@@ -201,42 +203,63 @@ impl Fenlune {
         }
     }
 
-    fn sidebar_panel(&mut self, ui: &mut Ui<'_>, width: f32) -> Option<SideAction> {
-        let colors = Palette::get(ui);
-        ui.row().w(width).h_fill().bg(colors.chrome).children(|ui| {
-            // 扣除分隔线，防止大字模式下的标题把文件树撑到编辑区。
-            let result = ui.column().w(width - 1.).h_fill().children(|ui| {
-                let tab = self.tabs.current();
-                let tabs = self.tabs.pages.iter().map(Tab::info).collect::<Vec<_>>();
-                let action = self.sidebar.show(
-                    ui,
-                    &tabs,
-                    tab.id,
-                    || tab.editor.outline(&tab.document.source),
-                    tab.revision,
-                    tab.editor.caret(),
-                );
-                ui.row().w_fill().h(1).bg(colors.line);
-                let trash = ui
-                    .row()
-                    .w_fill()
-                    .h(FOOTER - 1.)
-                    .px(10)
-                    .items_center()
-                    .children(|ui| {
-                        self.settings(ui);
-                        ui.spacer();
-                        Icon::TRASH_2
-                            .small_button(ui, "Fenlune 回收站")
-                            .with(|b| b.sidebar_size())
-                            .disabled(self.blocked())
-                            .clicked()
-                    });
-                trash.then_some(SideAction::Trash).or(action)
+    fn sidebar_content(&mut self, ui: &mut Ui<'_>) -> Option<SideAction> {
+        let tab = self.tabs.current();
+        let tabs = self.tabs.pages.iter().map(Tab::info).collect::<Vec<_>>();
+        let action = self.sidebar.show(
+            ui,
+            &tabs,
+            tab.id,
+            || tab.editor.outline(&tab.document.source),
+            tab.revision,
+            tab.editor.caret(),
+        );
+        let line = Palette::get(ui).line;
+        ui.row().w_fill().h(1).bg(line);
+        let trash = ui
+            .row()
+            .w_fill()
+            .h(FOOTER - 1.)
+            .px(10)
+            .items_center()
+            .children(|ui| {
+                self.settings(ui);
+                ui.spacer();
+                Icon::TRASH_2
+                    .small_button(ui, "Fenlune 回收站")
+                    .with(|b| b.sidebar_size())
+                    .disabled(self.blocked())
+                    .clicked()
             });
-            ui.column().w(1).h_fill().bg(colors.line);
-            result
-        })
+        trash.then_some(SideAction::Trash).or(action)
+    }
+
+    fn sidebar_panel(&mut self, ui: &mut Ui<'_>, width: f32, shown: f32) -> Option<SideAction> {
+        let colors = Palette::get(ui);
+        let open = self.docked(ui) || self.floating;
+        ui.row()
+            .w(shown)
+            .h_fill()
+            .bg(colors.chrome)
+            .overflow_hidden()
+            .disabled(!open)
+            .children(|ui| {
+                // 滑动时只改变露出的宽度。列表、标题和按钮始终按完整侧栏排版。
+                let result = ui
+                    .column()
+                    .absolute()
+                    .right(1)
+                    .inset_y(0)
+                    .w(width - 1.)
+                    .children(|ui| self.sidebar_content(ui));
+                ui.column()
+                    .absolute()
+                    .right(0)
+                    .inset_y(0)
+                    .w(1)
+                    .bg(colors.line);
+                result
+            })
     }
 
     pub(crate) fn appearance(&self) -> Appearance {
@@ -261,10 +284,15 @@ impl Fenlune {
         settings::open(ui);
     }
 
-    fn status(&mut self, ui: &mut Ui<'_>) {
-        let docked = self.docked(ui);
+    fn status(&mut self, ui: &mut Ui<'_>, reveal: f32) {
         let colors = Palette::get(ui);
         let width = ui.available_width();
+        // 齿轮随侧栏滑出后才移到状态栏，先逐渐为它让出空间。
+        let reserved = if reveal > 0. {
+            ((ui.theme().control_height_sm.min(30.) + 10.) * (1. - reveal)).round()
+        } else {
+            0.
+        };
         let height = if self.delivery.busy() {
             (ui.theme().control_height_sm + 6.).max(31.)
         } else {
@@ -274,13 +302,14 @@ impl Fenlune {
         ui.row()
             .w_fill()
             .h(height)
-            .px(12)
+            .pl(12. + reserved)
+            .pr(12)
             .gap(10)
             .items_center()
             .text_size(12)
             .text_color(colors.muted)
             .children(|ui| {
-                if !docked && !self.floating {
+                if reveal == 0. {
                     self.settings(ui);
                 }
                 let tab = self.tabs.current();
@@ -341,7 +370,13 @@ impl Fenlune {
         });
     }
 
-    fn writing_area(&mut self, ui: &mut Ui<'_>, previous: View) {
+    fn writing_area(
+        &mut self,
+        ui: &mut Ui<'_>,
+        previous: View,
+        reveal: f32,
+        slide_width: Option<f32>,
+    ) {
         let start = self.tabs.current().is_start();
         self.title.prepare(self.tabs.current().title());
         if !start {
@@ -355,7 +390,7 @@ impl Fenlune {
                 .overflow_hidden()
                 .children_with_response(|ui| {
                     if start {
-                        self.start_page(ui);
+                        self.start_page(ui, reveal);
                     }
                     let active = self.tabs.current().id;
                     let theme = ui.theme().with_font_size(self.preferences.look.font_size);
@@ -371,7 +406,10 @@ impl Fenlune {
                                         ui,
                                         source,
                                         previous,
-                                        self.preferences.look.fonts.body_kind(),
+                                        PageMetrics {
+                                            body_font: self.preferences.look.fonts.body_kind(),
+                                            slide_width,
+                                        },
                                         &mut self.title,
                                         &mut gallery,
                                     ) {
@@ -390,7 +428,7 @@ impl Fenlune {
             self.preferences.wheel_zoom(ui, &page);
         }
         if !start || self.delivery.visible() {
-            self.status(ui);
+            self.status(ui, reveal);
         }
     }
 
@@ -542,33 +580,40 @@ impl Fenlune {
         let room = ui.window_size().0.floor() - if narrow { 48. } else { MIN_WINDOW_WIDTH };
         let limits = 164.0..=room.max(164.);
         let width = self.sidebar_width.shown(&limits);
-        let sidebar = if docked {
-            SidebarLayout::Docked(width)
-        } else if self.floating {
+        // 窗口跨过窄窗边界时直接采用新布局，只有主动开关侧栏才滑动。
+        let reveal = ui.animate_with(
+            ("sidebar", narrow),
+            f32::from(docked || self.floating),
+            ease_out(0.2),
+        );
+        let shown = (width * reveal).round();
+        let slide_width =
+            (!narrow && shown > 0. && shown < width).then_some(ui.window_size().0 - width);
+        let sidebar = if narrow {
             SidebarLayout::Floating
         } else {
-            SidebarLayout::Hidden
+            SidebarLayout::Docked(width)
         };
         let title = ui
             .column()
             .w_fill()
             .h(chrome::HEIGHT)
             .disabled(blocked)
-            .children(|ui| chrome::title_bar(ui, &tabs, self.tabs.current().id, sidebar));
+            .children(|ui| chrome::title_bar(ui, &tabs, self.tabs.current().id, sidebar, reveal));
         ui.key("workspace", |ui| {
             ui.stack().fill().children(|ui| {
                 ui.row().fill().children(|ui| {
-                    if docked {
-                        side = self.sidebar_panel(ui, width);
+                    if !narrow && shown > 0. {
+                        side = self.sidebar_panel(ui, width, shown);
                     }
                     ui.key("writing", |ui| {
                         ui.column()
                             .fill()
-                            .children(|ui| self.writing_area(ui, previous));
+                            .children(|ui| self.writing_area(ui, previous, reveal, slide_width));
                     });
                 });
-                if self.floating {
-                    let shade = ui.theme().scrim.alpha(0.12);
+                if narrow && shown > 0. {
+                    let shade = ui.theme().scrim.alpha(0.12 * reveal);
                     let (_, backdrop) = ui.row().fill().bg(shade).children_with_response(|_| {});
                     if !blocked && backdrop.clicked() {
                         self.floating = false;
@@ -577,14 +622,14 @@ impl Fenlune {
                         .absolute()
                         .inset_y(0)
                         .left(0)
-                        .w(width)
+                        .w(shown)
                         .children(|ui| {
-                            side = self.sidebar_panel(ui, width);
+                            side = self.sidebar_panel(ui, width, shown);
                         });
                 }
             });
         });
-        if docked || self.floating {
+        if reveal == 1. && (docked || self.floating) {
             let top = if docked { 0. } else { chrome::HEIGHT };
             ui.column()
                 .absolute()
@@ -650,6 +695,31 @@ impl App for Fenlune {
     }
 
     fn ui(&mut self, ui: &mut Ui<'_>) {
+        self.popups = popup::show(ui, |ui| self.show(ui));
+    }
+
+    fn paint(&mut self, tag: u32, frame: &mut Frame<'_>, rect: Rect) {
+        self.popups.paint(tag, frame, rect);
+    }
+
+    fn close_requested(&mut self, window: Window) -> bool {
+        if window == settings::window_id() {
+            self.preferences.closed();
+            return true;
+        }
+        // Windows 可能先发关闭请求再重绘。留到编辑器消费完本轮输入后判断是否需要保存。
+        if !self.blocked() && self.pending.is_none() {
+            self.pending = Some(DocumentAction::Quit);
+            if let Some(waker) = &self.close_waker {
+                waker.wake();
+            }
+        }
+        false
+    }
+}
+
+impl Fenlune {
+    fn show(&mut self, ui: &mut Ui<'_>) {
         self.preferences.sync_fonts(ui);
         #[cfg(windows)]
         icon::install(ui);
@@ -743,20 +813,5 @@ impl App for Fenlune {
         if let Some(recovery) = &mut self.recovery {
             recovery.update(ui, &self.tabs);
         }
-    }
-
-    fn close_requested(&mut self, window: Window) -> bool {
-        if window == settings::window_id() {
-            self.preferences.closed();
-            return true;
-        }
-        // Windows 可能先发关闭请求再重绘。留到编辑器消费完本轮输入后判断是否需要保存。
-        if !self.blocked() && self.pending.is_none() {
-            self.pending = Some(DocumentAction::Quit);
-            if let Some(waker) = &self.close_waker {
-                waker.wake();
-            }
-        }
-        false
     }
 }

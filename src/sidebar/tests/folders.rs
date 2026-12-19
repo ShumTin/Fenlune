@@ -46,6 +46,93 @@ fn toggle(h: &mut Harness<Fenlune>, name: &str) {
     settle_tree(h);
 }
 
+#[test]
+fn moving_branch_clips_children_and_keeps_actions_bound_to_the_right_file() {
+    let temp = tempdir().unwrap();
+    let root = temp.path().join("手记");
+    let nested = root.join("冬天");
+    fs::create_dir_all(&nested).unwrap();
+    for name in ["1.md", "2.md", "3.md"] {
+        fs::write(nested.join(name), "已收起的文件").unwrap();
+    }
+    let sibling = root.join("目录外.md");
+    fs::write(&sibling, "相邻文稿").unwrap();
+    let mut app = Fenlune::default();
+    app.sidebar.add_folder(root).unwrap();
+    let mut h = Harness::with(Setup::new().size(960, 760).motion(true), app);
+    let below = |h: &Harness<Fenlune>| folder_link(h, "目录外.md").center();
+    let start = below(&h);
+    let parent = folder_link(&h, "冬天").center();
+    h.click_at(parent);
+    h.advance(Duration::from_millis(40));
+    let part = below(&h);
+    h.settle();
+    let end = below(&h);
+    assert!(start.1 < part.1 && part.1 < end.1);
+    assert_eq!(folder_link(&h, "冬天").center(), parent);
+    h.click_at(parent);
+    h.advance(Duration::from_millis(24));
+    let child = folder_link(&h, "1.md");
+    assert!(child.node.is_disabled());
+    assert!(
+        !h.app
+            .sidebar
+            .entries
+            .iter()
+            .any(|e| e.path.starts_with(&nested) && e.path != nested)
+    );
+    h.click_at(child.center());
+    assert!(h.app.tabs.current().is_start());
+    let moving = below(&h);
+    h.click_at(parent);
+    assert_eq!(below(&h), moving);
+    h.advance(Duration::from_millis(18));
+    assert!(below(&h).1 > moving.1);
+    h.click_at(below(&h));
+    h.settle();
+    assert_eq!(
+        h.app.tabs.current().document.path.as_deref(),
+        Some(sibling.as_path())
+    );
+    assert_eq!(h.app.tabs.current().document.source, "相邻文稿");
+    assert!(h.app.sidebar.fold.is_none());
+}
+
+#[test]
+fn a_large_branch_reveals_rows_gradually_without_delaying_directory_state() {
+    let temp = tempdir().unwrap();
+    let root = temp.path().join("日记");
+    let nested = root.join("归档");
+    fs::create_dir_all(&nested).unwrap();
+    for i in 0..120 {
+        fs::write(nested.join(format!("记录{i:03}.md")), "原稿").unwrap();
+    }
+    let mut app = Fenlune::default();
+    app.sidebar.add_folder(root).unwrap();
+    let mut h = Harness::with(Setup::new().size(960, 880).motion(true), app);
+    let parent = folder_link(&h, "归档").center();
+    h.click_at(parent);
+    h.advance(Duration::from_millis(8));
+    folder_link(&h, "记录000.md");
+    assert!(h.find(Role::Link, "记录009.md").is_none());
+    assert!(
+        h.app
+            .sidebar
+            .entries
+            .iter()
+            .any(|e| e.path.ends_with("记录119.md"))
+    );
+    h.settle();
+    folder_link(&h, "记录009.md");
+    h.click_at(parent);
+    h.advance(Duration::from_millis(64));
+    assert!(folder_link(&h, "记录000.md").node.is_disabled());
+    assert!(h.find(Role::Link, "记录009.md").is_none());
+    assert_eq!(h.app.sidebar.entries.len(), 2);
+    h.settle();
+    assert!(h.find(Role::Link, "记录000.md").is_none());
+}
+
 fn roots(h: &Harness<Fenlune>) -> Vec<PathBuf> {
     h.app
         .sidebar
@@ -143,10 +230,13 @@ fn startup_defers_profile_until_after_first_frame_and_skips_hidden_group() {
 
     let app = start(temp.path());
     assert!(app.sidebar.entries.is_empty());
-    let mut h = window(app);
+    let mut h = Harness::with(Setup::new().size(1040, 880).motion(true), app);
+    let header = h.get(Role::Button, "文件夹").rect();
     assert!(h.app.sidebar.entries.is_empty());
     h.advance(Duration::from_millis(40));
+    assert_eq!(h.get(Role::Button, "文件夹").rect(), header);
     h.settle();
+    assert_eq!(h.get(Role::Button, "文件夹").rect(), header);
     assert_eq!(roots(&h), std::slice::from_ref(&root));
     assert!(!h.app.sidebar.groups.folders_open);
     assert!(h.find(Role::Link, "项目").is_none());

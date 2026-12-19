@@ -71,6 +71,11 @@ pub(crate) enum View {
     Split,
 }
 
+pub(crate) struct PageMetrics {
+    pub body_font: FontKind,
+    pub slide_width: Option<f32>,
+}
+
 impl View {
     pub(crate) fn next(self) -> Self {
         match self {
@@ -419,7 +424,7 @@ impl Editor {
         ui: &mut Ui<'_>,
         source: &mut String,
         previous: View,
-        body_font: FontKind,
+        metrics: PageMetrics,
         title: &mut title::FileTitle,
         gallery: &mut Gallery<'_>,
     ) -> Option<TextUpdate> {
@@ -487,7 +492,9 @@ impl Editor {
             if self.view.shows_source() && self.search.current().is_some() {
                 theme.selection = selection_tint(theme);
             }
-            let input = ui.with_theme(theme, |ui| self.source_field(ui, &mut input_text, title));
+            let input = ui.with_theme(theme, |ui| {
+                self.source_field(ui, &mut input_text, title, metrics.slide_width)
+            });
             history::observe(&mut self.core, ui, &input);
             let opening = self.input.is_none() && !source.is_empty();
             if opening {
@@ -552,7 +559,8 @@ impl Editor {
                 return change;
             }
             let positioning = self.active.is_some_and(|p| p.positioning);
-            let Some((list, index)) = self.preview(ui, source, &input, body_font, title, gallery)
+            let Some((list, index)) =
+                self.preview(ui, source, &input, metrics.body_font, title, gallery)
             else {
                 return change;
             };
@@ -710,9 +718,15 @@ impl Editor {
         ui: &mut Ui<'_>,
         source: &mut String,
         title: &mut title::FileTitle,
+        slide_width: Option<f32>,
     ) -> Response {
         let width = ui.window_size().0;
         let limit = self.settings.layout.width.limit(ui);
+        // 全文输入框在宽度变化时要重新折行。滑动期间沿用侧栏展开时的栏宽，分栏中线和预览仍跟随窗口。
+        let pane_width = slide_width.map(|w| match self.view {
+            View::Split => (w - 1.) / 2.,
+            _ => w,
+        });
         let pane = ui.column().fill();
         let pane = if self.view.shows_source() {
             pane
@@ -720,7 +734,7 @@ impl Editor {
             pane.absolute().inset(0).offset(-width, 0)
         };
         let (input, area) = pane.children_with_response(|ui| {
-            source_area(ui, limit, |ui| {
+            source_area(ui, limit, pane_width, |ui| {
                 match self.view {
                     View::Source => title.show(ui, limit),
                     View::Split => title.show_reading(ui, limit),
@@ -814,15 +828,20 @@ fn source_bounds(ui: &Ui<'_>, input: &Response) -> Rect {
     bounds
 }
 
-fn source_area<T>(ui: &mut Ui<'_>, limit: f32, build: impl FnOnce(&mut Ui<'_>) -> T) -> T {
-    ui.column()
-        .fill()
-        .self_center()
-        .max_w(limit + 2. * PAGE_PADDING_X)
-        .px(PAGE_PADDING_X)
-        .pt(28)
-        .pb(18)
-        .children(build)
+fn source_area<T>(
+    ui: &mut Ui<'_>,
+    limit: f32,
+    pane_width: Option<f32>,
+    build: impl FnOnce(&mut Ui<'_>) -> T,
+) -> T {
+    let max = limit + 2. * PAGE_PADDING_X;
+    let page = ui.column().fill();
+    let page = if let Some(w) = pane_width.filter(|w| *w < max) {
+        page.self_start().max_w(w)
+    } else {
+        page.self_center().max_w(max)
+    };
+    page.px(PAGE_PADDING_X).pt(28).pb(18).children(build)
 }
 
 fn page(

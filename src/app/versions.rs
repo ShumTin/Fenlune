@@ -25,6 +25,7 @@ pub(super) struct Versions {
     settings: Option<Settings>,
     startup_pending: bool,
     worker: Option<Worker>,
+    closing: Option<Box<Browser>>,
 }
 
 impl Versions {
@@ -34,6 +35,7 @@ impl Versions {
             settings,
             startup_pending: settings.is_some(),
             worker: None,
+            closing: None,
         }
     }
 

@@ -1,10 +1,10 @@
 use std::ops::Range;
 
-use cpui::{Key, Response, Ui};
+use cpui::{Key, Motion, Response, Ui};
 use fenlune_editor::Edit;
 
 use crate::reader::{TextHighlight, hit};
-use crate::style::{Icon, Palette, tooltip};
+use crate::style::{Icon, Palette, ease_out, reveal_opacity, tooltip};
 
 use super::{Editor, View};
 
@@ -270,12 +270,21 @@ impl Search {
             .response()
     }
 
-    fn find_bar(&mut self, ui: &mut Ui<'_>, source: &str, revision: u64, input: &Response) -> bool {
-        self.observe_selection(ui, source, input);
+    fn find_bar(
+        &mut self,
+        ui: &mut Ui<'_>,
+        source: &str,
+        revision: u64,
+        input: &Response,
+        share: f32,
+    ) -> bool {
+        if self.mode.is_some() {
+            self.observe_selection(ui, source, input);
+        }
         let opening = std::mem::take(&mut self.opening);
         // 窄窗只把选项和导航移到下一行，计数始终紧跟查找框。
         let compact = ui.available_width() < 365. * ui.theme().text_scale;
-        let (field, close, mut reveal) = search_row(ui, |ui| {
+        let (field, close, mut reveal) = search_row(ui, share, |ui| {
             let field = self.query_field(ui);
             if opening {
                 ui.focus(&field);
@@ -283,7 +292,7 @@ impl Search {
             }
             self.focused = opening || field.focused();
             let mut reveal = opening || field.changed() || self.resume_at.is_some();
-            if reveal || self.revision != revision {
+            if self.mode.is_some() && (reveal || self.revision != revision) {
                 self.refresh(source, revision);
             }
             self.match_count(ui);
@@ -297,7 +306,9 @@ impl Search {
             (field, close, reveal)
         });
         if compact {
-            reveal |= search_row(ui, |ui| self.match_controls(ui, source, revision, &field));
+            reveal |= search_row(ui, share, |ui| {
+                self.match_controls(ui, source, revision, &field)
+            });
         }
         if reveal && let Some(range) = self.current() {
             // 自动定位的命中不能取代用户在正文中手动选定的范围。
@@ -308,8 +319,18 @@ impl Search {
     }
 
     fn match_count(&self, ui: &mut Ui<'_>) {
-        let count = self.matches.len();
-        let pos = if count == 0 { 0 } else { self.index + 1 };
+        // 收起时命中范围已清空，只保留最后显示的数字，避免短暂跳到 0/0。
+        let (pos, count) = ui.local_mut(
+            "match-count",
+            || (0, 0),
+            |last| {
+                if self.mode.is_some() {
+                    let count = self.matches.len();
+                    *last = (if count == 0 { 0 } else { self.index + 1 }, count);
+                }
+                *last
+            },
+        );
         let size = if count >= 10_000 {
             11.
         } else {
@@ -383,7 +404,8 @@ impl Search {
             .small()
             .response();
         self.focused |= field.focused();
-        let disabled = self.matches.is_empty()
+        let disabled = self.mode != Some(Mode::Replace)
+            || self.matches.is_empty()
             || !self.ignore_case && self.query == self.replacement
             || !ui.input().preedit.is_empty();
         let one = Icon::REPLACE
@@ -443,39 +465,67 @@ impl Editor {
     }
 
     pub(crate) fn search_bar(&mut self, ui: &mut Ui<'_>, source: &str, revision: u64) {
-        let (Some(mode), Some(input)) = (self.search.mode, self.input) else {
+        let Some(input) = self.input else {
             return;
         };
-        if self.view == View::Read {
+        if self.view == View::Read && self.search.mode.is_some() {
             self.search.close();
-            return;
-        }
-        if ui.input().preedit.is_empty() && ui.key_pressed(Key::Escape) {
+        } else if self.search.mode.is_some()
+            && ui.input().preedit.is_empty()
+            && ui.key_pressed(Key::Escape)
+        {
             ui.take_key(Key::Escape);
             self.search.close();
             self.activate();
+        }
+        let open = self.search.mode.is_some();
+        let replacing = self.search.mode == Some(Mode::Replace);
+        let hide = Motion::new(0.15).ease_in_out();
+        let reveal = ui.animate_with(
+            "find",
+            f32::from(open),
+            if open { ease_out(0.22) } else { hide },
+        );
+        let extra = ui.animate_with(
+            "replace",
+            f32::from(replacing),
+            if replacing { ease_out(0.16) } else { hide },
+        );
+        if !open && reveal == 0. {
             return;
         }
-        let close = self.search.find_bar(ui, source, revision, &input);
+        // 保持输入框的原始高度和身份。展开第一帧就能输入，收起第一帧就把焦点交还正文。
+        let close = ui.column().w_fill().disabled(!open).children(|ui| {
+            let close = self.search.find_bar(ui, source, revision, &input, reveal);
+            if !close && (replacing || extra > 0.) {
+                let edit =
+                    ui.column().w_fill().disabled(!replacing).children(|ui| {
+                        search_row(ui, extra, |ui| self.search.replace_row(ui, source))
+                    });
+                if let Some(edit) = edit {
+                    self.apply_edit(ui, edit);
+                    self.activate();
+                }
+            }
+            close
+        });
         if close {
             self.search.close();
             self.activate();
-        } else if mode == Mode::Replace
-            && let Some(edit) = search_row(ui, |ui| self.search.replace_row(ui, source))
-        {
-            self.apply_edit(ui, edit);
-            self.activate();
+            ui.request_repaint();
         }
-        let line = ui.theme().border;
+        let line = ui.theme().border.alpha(reveal);
         ui.row().w_fill().h(1).bg(line);
     }
 }
 
-fn search_row<R>(ui: &mut Ui<'_>, build: impl FnOnce(&mut Ui<'_>) -> R) -> R {
+fn search_row<R>(ui: &mut Ui<'_>, share: f32, build: impl FnOnce(&mut Ui<'_>) -> R) -> R {
     let height = (ui.theme().control_height_sm + 8.).max(36.);
     ui.row()
         .w_fill()
-        .h(height)
+        .h((height * share).round())
+        .opacity(reveal_opacity(share))
+        .overflow_hidden()
         .px(12)
         .gap(4)
         .items_center()

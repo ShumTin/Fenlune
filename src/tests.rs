@@ -11,6 +11,8 @@ use crate::workflow::Flow;
 
 mod conflict;
 mod longform;
+mod motion;
+mod popup;
 mod tabs;
 mod titles;
 mod views;

@@ -1,25 +1,26 @@
 use std::path::Path;
+use std::time::Duration;
 
 use cpui::{
-    Align, FillRule, Painter, Path as Curve, Response, Scrollbar, StrokeStyle, Theme, Ui,
+    Color, FillRule, Painter, Path as Curve, Response, Scrollbar, Side, StrokeStyle, Theme, Ui,
     accesskit::Role,
 };
 
 use crate::app::shortcuts::Binding;
-use crate::style::{Icon, Palette, menu_row, tooltip};
+use crate::style::{Icon, Palette, ease_out, menu_row, popup, reveal_opacity, tooltip};
 use crate::workflow::{Command, file_menu};
 
 pub(crate) const HEIGHT: f32 = 41.0;
 const TAB_HEIGHT: f32 = 35.0;
 const FLARE: f32 = 10.0;
 const BUTTON: f32 = 30.0;
+const TOGGLE_WIDTH: f32 = BUTTON + 9.;
 const COMPACT_FILES: f32 = 76.0;
 const FILE_BUTTONS: f32 = 194.0;
 pub(crate) const CAPTION: f32 = 40.0;
 pub(crate) const WINDOW_CONTROLS_WIDTH: f32 = 3.0 * CAPTION;
 
 pub(crate) enum SidebarLayout {
-    Hidden,
     Floating,
     Docked(f32),
 }
@@ -44,21 +45,66 @@ pub(crate) enum TitleAction {
 
 struct DragTab(u64);
 
+struct SelectionSlide {
+    from: f32,
+    to: f32,
+    start: Duration,
+}
+
+// 文稿标签按格、设置导航按像素移动。距离不影响时长，目标超出视口时直接定位。
+pub(crate) fn selection_position(ui: &mut Ui<'_>, target: f32, visible: f32) -> f32 {
+    if ui.theme().motion <= 0. || visible <= 1. {
+        return target;
+    }
+    let now = ui.elapsed();
+    let motion = ease_out(0.15);
+    let rest = || SelectionSlide {
+        from: target,
+        to: target,
+        start: now,
+    };
+    let slot = ui.local_mut("selection-slide", rest, |slide| {
+        let elapsed = (now - slide.start).as_secs_f32();
+        let t = motion.easing.at(elapsed / motion.seconds);
+        let current = if t < 1. {
+            slide.from + (slide.to - slide.from) * t
+        } else {
+            slide.to
+        };
+        if (target - current).abs() >= visible {
+            *slide = rest();
+            return target;
+        }
+        if slide.to != target {
+            *slide = SelectionSlide {
+                from: current,
+                ..rest()
+            };
+        }
+        current
+    });
+    if slot != target {
+        ui.request_repaint();
+    }
+    slot
+}
+
 pub(crate) fn title_bar(
     ui: &mut Ui<'_>,
     tabs: &[TabInfo<'_>],
     active: u64,
     sidebar: SidebarLayout,
+    reveal: f32,
 ) -> Option<TitleAction> {
     let palette = Palette::get(ui);
     let width = ui.window_size().0;
-    let left = match sidebar {
-        // 标签自带左侧圆弧，开关只需保留窗口一侧的边距。
-        SidebarLayout::Hidden => BUTTON + 9.,
+    let full = match sidebar {
         SidebarLayout::Floating if width < 600. => COMPACT_FILES,
         SidebarLayout::Floating => FILE_BUTTONS,
         SidebarLayout::Docked(width) => width,
     };
+    let edge = (full * reveal).round();
+    let left = edge.max(TOGGLE_WIDTH);
     let room = width - left - 2.0 * BUTTON - WINDOW_CONTROLS_WIDTH - 12.0;
 
     ui.stack()
@@ -69,29 +115,25 @@ pub(crate) fn title_bar(
             ui.column().fill().justify_end().children(|ui| {
                 ui.row().w_fill().h(1).bg(palette.edge);
             });
-            if let SidebarLayout::Docked(sidebar_width) = sidebar {
+            if matches!(sidebar, SidebarLayout::Docked(_)) && edge > 0. {
                 ui.column()
                     .absolute()
-                    .left(sidebar_width - 1.)
+                    .left(edge - 1.)
                     .inset_y(0)
                     .w(1)
                     .bg(palette.line);
             }
             ui.row().fill().items_center().drag_window().children(|ui| {
                 let selected = tabs.iter().position(|tab| tab.id == active)?;
-                let action = match sidebar {
-                    SidebarLayout::Hidden => ui
-                        .row()
-                        .w(left)
-                        .items_center()
-                        .justify_end()
-                        .children(|ui| ui.with_theme(controls(ui), sidebar_button)),
-                    _ => file_controls(ui, left, &tabs[selected]),
-                };
+                let action = file_controls(ui, full, left, &tabs[selected]);
                 let strip = tab_strip(ui, tabs, selected, room);
                 let chosen = tab_controls(ui, tabs, active);
                 ui.spacer();
-                window_controls(ui);
+                // 标题栏底部还有一像素分隔线。按钮顶对齐，最大化后屏幕右上角也能命中。
+                ui.row()
+                    .size(WINDOW_CONTROLS_WIDTH, CAPTION)
+                    .self_start()
+                    .children(window_controls);
                 action.or(strip).or(chosen)
             })
         })
@@ -116,7 +158,7 @@ fn sidebar_button(ui: &mut Ui<'_>) -> Option<TitleAction> {
         .then_some(TitleAction::ToggleSidebar)
 }
 
-fn file_controls(ui: &mut Ui<'_>, width: f32, tab: &TabInfo<'_>) -> Option<TitleAction> {
+fn file_controls(ui: &mut Ui<'_>, width: f32, left: f32, tab: &TabInfo<'_>) -> Option<TitleAction> {
     let compact = width == COMPACT_FILES;
     // 侧栏拖窄后先收紧按钮间距，避免侧栏开关压到第一个标签。
     let (padding, gap) = if compact {
@@ -126,46 +168,70 @@ fn file_controls(ui: &mut Ui<'_>, width: f32, tab: &TabInfo<'_>) -> Option<Title
     } else {
         (12, 4)
     };
-    ui.row()
-        .w(width)
-        .h_fill()
-        .items_center()
-        .px(padding)
-        .gap(gap)
-        .children(|ui| {
-            let mut action = file_menu(ui, tab).map(TitleAction::File);
-            ui.with_theme(controls(ui), |ui| {
-                if !compact {
-                    if Icon::FILE_PLUS
-                        .button(ui, Binding::New.hint(ui, "新建"))
-                        .with(|b| b.sidebar_size())
-                        .aria_label("新建文稿")
-                        .clicked()
-                    {
-                        action = Some(TitleAction::File(Command::New));
-                    }
-                    if Icon::FOLDER_OPEN
-                        .button(ui, Binding::Open.hint(ui, "打开"))
-                        .with(|b| b.sidebar_size())
-                        .aria_label("打开文稿")
-                        .clicked()
-                    {
-                        action = Some(TitleAction::File(Command::Open));
-                    }
-                    if Icon::SAVE
-                        .button(ui, Binding::Save.hint(ui, "保存"))
-                        .with(|b| b.sidebar_size())
-                        .aria_label("保存当前文稿")
-                        .disabled(tab.start)
-                        .clicked()
-                    {
-                        action = Some(TitleAction::File(Command::Save));
-                    }
-                }
+    // 开关始终可以反向点击，其他按钮随侧栏从窗口左侧进出。
+    let share = (left - TOGGLE_WIDTH) / (width - TOGGLE_WIDTH);
+    ui.row().w(left).h_fill().overflow_hidden().children(|ui| {
+        ui.row()
+            .absolute()
+            .right(0)
+            .inset_y(0)
+            .w(width)
+            .items_center()
+            .pl(padding)
+            .pr((padding as f32 * share).round())
+            .gap(gap)
+            .children(|ui| {
+                let opacity = reveal_opacity(share);
+                let action = if opacity > 0. {
+                    ui.row()
+                        .items_center()
+                        .gap(gap)
+                        .opacity(opacity)
+                        .children(|ui| {
+                            let menu = file_menu(ui, tab).map(TitleAction::File);
+                            if compact {
+                                return menu;
+                            }
+                            ui.with_theme(controls(ui), |ui| file_buttons(ui, tab))
+                                .or(menu)
+                        })
+                } else {
+                    None
+                };
                 ui.spacer();
-                sidebar_button(ui).or(action)
+                ui.with_theme(controls(ui), sidebar_button).or(action)
             })
-        })
+    })
+}
+
+fn file_buttons(ui: &mut Ui<'_>, tab: &TabInfo<'_>) -> Option<TitleAction> {
+    let mut action = None;
+    if Icon::FILE_PLUS
+        .button(ui, Binding::New.hint(ui, "新建"))
+        .with(|b| b.sidebar_size())
+        .aria_label("新建文稿")
+        .clicked()
+    {
+        action = Some(TitleAction::File(Command::New));
+    }
+    if Icon::FOLDER_OPEN
+        .button(ui, Binding::Open.hint(ui, "打开"))
+        .with(|b| b.sidebar_size())
+        .aria_label("打开文稿")
+        .clicked()
+    {
+        action = Some(TitleAction::File(Command::Open));
+    }
+    if Icon::SAVE
+        .button(ui, Binding::Save.hint(ui, "保存"))
+        .with(|b| b.sidebar_size())
+        .aria_label("保存当前文稿")
+        .disabled(tab.start)
+        .clicked()
+    {
+        action = Some(TitleAction::File(Command::Save));
+    }
+    action
 }
 
 fn tab_controls(ui: &mut Ui<'_>, tabs: &[TabInfo<'_>], active: u64) -> Option<TitleAction> {
@@ -188,10 +254,7 @@ fn tab_controls(ui: &mut Ui<'_>, tabs: &[TabInfo<'_>], active: u64) -> Option<Ti
         ..ui.theme()
     };
     let chosen = ui.with_theme(theme, |ui| {
-        ui.popover(&menu)
-            .align(Align::End)
-            .children(|ui| all_tabs(ui, tabs, active))
-            .flatten()
+        popup::popover(ui, &menu, Side::Bottom, |ui| all_tabs(ui, tabs, active)).flatten()
     });
     chosen.or(new.then_some(TitleAction::NewTab))
 }
@@ -220,10 +283,36 @@ pub(crate) fn window_controls(ui: &mut Ui<'_>) {
         {
             ui.set_window_maximized(!maximized);
         }
-        if Icon::X.button(ui, "关闭窗口").tab_stop(false).clicked() {
+        if close_window_button(ui) {
             ui.request_close();
         }
     });
+}
+
+fn close_window_button(ui: &mut Ui<'_>) -> bool {
+    let theme = Theme {
+        muted: ui.theme().danger,
+        ..ui.theme()
+    };
+    ui.stack().size(CAPTION, CAPTION).children(|ui| {
+        let close = ui.with_theme(theme, |ui| {
+            ui.button("")
+                .ghost()
+                .w_fill()
+                .aria_label("关闭窗口")
+                .tab_stop(false)
+                .response()
+        });
+        // 叉号和按钮底色同步过渡，仍由 CPUI 按钮处理悬停与点击。
+        let hover = ui.animate("close-ink", f32::from(close.hovered()));
+        let ink = theme.foreground.mix(Color::hex(0xffffff), hover);
+        ui.row()
+            .fill()
+            .center()
+            .children(|ui| Icon::X.show(ui, ink));
+        tooltip(ui, &close, "关闭窗口");
+        close.clicked()
+    })
 }
 
 fn tab_strip(
@@ -238,6 +327,7 @@ fn tab_strip(
     let width = (space / count).floor().min(196.0);
     let viewport = count * width + 2.0 * FLARE;
     let left = selected as f32 * width;
+    let indicator = (selection_position(ui, selected as f32, count) * width).round();
     let (action, area) = ui
         .scroll()
         .flex_row()
@@ -249,7 +339,7 @@ fn tab_strip(
                 .children(|ui| {
                     // 轮廓作为底层装饰，伸入相邻标签的圆弧不参与命中测试。
                     let palette = Palette::get(ui);
-                    ui.row().fill().pl(left).children(|ui| {
+                    ui.row().fill().pl(indicator).children(|ui| {
                         ui.canvas(width + 2.0 * FLARE, HEIGHT)
                             .pointer_events_none()
                             .paint(|p| outline(p, palette));
@@ -258,7 +348,7 @@ fn tab_strip(
                         .fill()
                         .px(FLARE)
                         .pt(HEIGHT - TAB_HEIGHT)
-                        .children(|ui| tab_row(ui, tabs, selected, width))
+                        .children(|ui| tab_row(ui, tabs, selected, width, indicator))
                 })
         });
     // 仅在选中页、排序或可见宽度变化时跟随，用户可以手动滚动到其他标签。
@@ -285,19 +375,27 @@ fn tab_row(
     tabs: &[TabInfo<'_>],
     selected: usize,
     width: f32,
+    indicator: f32,
 ) -> Option<TitleAction> {
     let mut action = None;
     let palette = Palette::get(ui);
+    // 滑动中的轮廓经过哪一格，就让开该处的分隔线。到位后再显出导航项的悬停底色。
+    let center = indicator + width / 2.;
+    let shade = reveal_opacity(1. - (indicator - selected as f32 * width).abs() / width);
     for (index, tab) in tabs.iter().enumerate() {
-        if index > 0 && index != selected && index != selected + 1 {
+        let distance = (index as f32 * width - center).abs() - width / 2.;
+        if index > 0 && distance > 0. {
             ui.column()
                 .absolute()
                 .left(index as f32 * width + FLARE)
                 .top(16)
                 .size(1, 16)
+                .opacity((distance / FLARE).min(1.))
                 .bg(palette.edge);
         }
-        let result = ui.key(tab.id, |ui| document_tab(ui, tab, tabs[selected].id, width));
+        let result = ui.key(tab.id, |ui| {
+            document_tab(ui, tab, tabs[selected].id, width, shade)
+        });
         action = action.or(result);
     }
     action
@@ -435,12 +533,17 @@ fn document_tab(
     tab: &TabInfo<'_>,
     active: u64,
     width: f32,
+    shade: f32,
 ) -> Option<TitleAction> {
     let ((label, close), whole) = ui
         .stack()
         .size(width, TAB_HEIGHT)
         .children_with_response(|ui| {
-            let label = tab.label(ui, active);
+            let label = ui
+                .stack()
+                .fill()
+                .opacity(shade)
+                .children(|ui| tab.label(ui, active));
             ui.row()
                 .fill()
                 .items_center()

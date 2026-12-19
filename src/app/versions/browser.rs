@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{
     Arc,
     mpsc::{self, Receiver, TryRecvError},
@@ -15,7 +15,7 @@ use crate::workflow::Flow;
 use super::compare::{Comparison, Report, Request};
 use super::policy::Entry;
 use super::worker::Job;
-use super::{Versions, preview};
+use super::{Settings, Versions, preview};
 
 const SHEET: &str = "document-history";
 
@@ -35,6 +35,11 @@ enum Action {
     Close,
     Select(Entry),
     Restore,
+}
+
+struct Sheet {
+    visible: bool,
+    action: Option<Action>,
 }
 
 impl Fenlune {
@@ -70,55 +75,57 @@ impl Fenlune {
         ui.request_repaint();
     }
 
-    pub(crate) fn history_prompt(&mut self, ui: &mut Ui<'_>) {
+    pub(crate) fn history_prompt(&mut self, ui: &mut Ui<'_>) -> bool {
+        let settings = self.versions.settings;
         let Flow::History(browser) = &mut self.flow else {
-            return;
+            // CPUI 会让已关闭的侧窗失去交互。只保留滑出所需的内容，不再读取快照或处理操作。
+            if let Some(mut closing) = self.versions.closing.take()
+                && matches!(self.flow, Flow::Idle)
+                && closing.show(ui, settings).visible
+            {
+                self.versions.closing = Some(closing);
+            }
+            return false;
         };
+        self.versions.closing = None;
         browser.poll();
-        let theme = ui.theme();
-        let small = ui.window_size().1 < 380. * theme.text_scale;
-        let spacing = if small { 3. } else { 6. };
-        let action = ui.with_theme(Theme { spacing, ..theme }, |ui| {
-            let empty = match self.versions.settings {
-                None => "暂无历史版本。本机配置不可用，已暂停记录和清理。",
-                Some(s) if s.enabled => "暂无历史版本。有更改并成功保存后，会在本机记录快照。",
-                Some(_) => "暂无历史版本。当前选择了「不保留」，保存时不会新增快照。",
-            };
-            browser.show(ui, empty)
-        });
+        let action = browser.show(ui, settings).action;
         if !ui.dialog_dismissed(SHEET) {
             match action {
-                None => return,
+                None => return true,
                 Some(Action::Select(entry)) => {
                     browser.selected = Some(entry);
                     browser.load(ui, &mut self.versions);
-                    return;
+                    return true;
                 }
                 _ => {}
             }
         }
         ui.close_dialog(SHEET);
-        let Flow::History(mut browser) = std::mem::take(&mut self.flow) else {
-            return;
+        let Flow::History(browser) = std::mem::take(&mut self.flow) else {
+            return false;
         };
         if matches!(action, Some(Action::Restore))
-            && let Some(comparison) = browser.preview.take()
-            && let Err(reason) = self.restore_snapshot(browser.path, comparison)
+            && let Some(comparison) = &browser.preview
+            && let Err(reason) = self.restore_snapshot(&browser.path, comparison)
         {
             self.flow = Flow::Notice(reason);
+        } else if ui.theme().motion > 0. {
+            self.versions.closing = Some(browser);
         }
         self.tabs.current_mut().editor.activate();
         ui.request_repaint();
+        true
     }
 
-    fn restore_snapshot(&mut self, path: PathBuf, comparison: Comparison) -> Result<(), String> {
+    fn restore_snapshot(&mut self, path: &Path, comparison: &Comparison) -> Result<(), String> {
         let opened = self
             .tabs
-            .open(&path, self.tabs.editing.default_view)
+            .open(path, self.tabs.editing.default_view)
             .map_err(|err| format!("无法打开文稿，未恢复历史版本。\n{err}"))?
             .is_some();
         if opened {
-            self.sidebar.opened(&path);
+            self.sidebar.opened(path);
         }
         let tab = self.tabs.current_mut();
         if tab.document.source != *comparison.current {
@@ -178,13 +185,28 @@ impl Browser {
         self.pending = None;
     }
 
-    fn show(&mut self, ui: &mut Ui<'_>, empty: &str) -> Option<Action> {
+    fn show(&mut self, ui: &mut Ui<'_>, settings: Option<Settings>) -> Sheet {
+        let theme = ui.theme();
+        let small = ui.window_size().1 < 380. * theme.text_scale;
+        let spacing = if small { 3. } else { 6. };
+        let empty = match settings {
+            None => "暂无历史版本。本机配置不可用，已暂停记录和清理。",
+            Some(s) if s.enabled => "暂无历史版本。有更改并成功保存后，会在本机记录快照。",
+            Some(_) => "暂无历史版本。当前选择了「不保留」，保存时不会新增快照。",
+        };
+        ui.with_theme(Theme { spacing, ..theme }, |ui| self.sheet(ui, empty))
+    }
+
+    fn sheet(&mut self, ui: &mut Ui<'_>, empty: &str) -> Sheet {
         let scale = ui.theme().text_scale;
         let size = (ui.window_size().0 * 0.92).clamp(680., 1440. * scale);
-        ui.sheet(SHEET)
+        let mut visible = false;
+        let action = ui
+            .sheet(SHEET)
             .size(size)
             .title("历史版本")
             .children(|ui| {
+                visible = true;
                 if Icon::X
                     .small_button(ui, "关闭历史版本")
                     .absolute()
@@ -279,7 +301,8 @@ impl Browser {
                     selected.or(action)
                 })
             })
-            .flatten()
+            .flatten();
+        Sheet { visible, action }
     }
 
     fn content(&mut self, ui: &mut Ui<'_>, empty: &str) -> Option<Action> {

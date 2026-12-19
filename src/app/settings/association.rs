@@ -2,6 +2,7 @@ use cpui::Ui;
 use fenlune::Edition;
 use fenlune::integration::{Association, Status};
 
+use crate::style::popup;
 use crate::workflow::Reveal;
 
 use super::{Panel, Target, group, heading};
@@ -132,9 +133,7 @@ impl Panel {
             ),
         };
         let height = (ui.window_size().1 - 184.).clamp(60., 280.);
-        let decision = ui
-            .dialog(PROMPT)
-            .title(title)
+        let decision = popup::dialog(ui, PROMPT, title)
             .children(|ui| {
                 ui.scroll().w_fill().max_h(height).children(|ui| {
                     ui.text(&message);

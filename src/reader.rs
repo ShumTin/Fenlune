@@ -8,7 +8,7 @@ use pulldown_cmark::{
     CodeBlockKind, Event, HeadingLevel, LinkType, OffsetIter, Options, Parser, Tag, TagEnd,
 };
 
-use crate::style::{Icon, LineSpacing, text_metrics};
+use crate::style::{Icon, LineSpacing, popup, text_metrics};
 
 pub(crate) use self::code::source_line;
 pub(crate) use self::picture::Picture;
@@ -1082,8 +1082,7 @@ impl Block {
                 .w_fill()
                 .children_with_response(|ui| ui.with_theme(theme.with_font_size(size), draw));
             ui.with_theme(theme.with_font_size(13.), |ui| {
-                ui.context_menu(&area)
-                    .children(|ui| self.copy_code_item(ui))
+                popup::context_menu(ui, &area, |ui| self.copy_code_item(ui))
             });
         } else {
             draw(ui);

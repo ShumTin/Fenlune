@@ -1,6 +1,6 @@
 use cpui::{Response, Ui};
 
-use crate::style::Icon;
+use crate::style::{Icon, popup};
 
 use super::{Entry, EntryKind, FileAction, ItemAction, SideAction, Sidebar};
 
@@ -17,9 +17,7 @@ impl Sidebar {
             .file_name()
             .unwrap_or(entry.path.as_os_str())
             .to_string_lossy();
-        let (first, choice) = ui
-            .dialog(FILE_MENU)
-            .title(name)
+        let (first, choice) = popup::dialog(ui, FILE_MENU, name)
             .children(|ui| ui.column().w_fill().gap(2).children(|ui| entry.actions(ui)))?;
         if opening {
             ui.focus(&first);

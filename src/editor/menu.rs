@@ -5,7 +5,7 @@ use fenlune_editor::{Edit, splice};
 
 use crate::app::shortcuts::Binding;
 use crate::reader::{Reader, hit};
-use crate::style::{Icon, menu_row, tooltip};
+use crate::style::{Icon, menu_row, popup, tooltip};
 
 use super::commands::LineAction;
 use super::format::{HEADINGS, Mark};
@@ -234,10 +234,7 @@ pub(super) fn submenu<T>(
     let theme = ui.theme();
     let image = icon.bitmap(ui, theme.foreground);
     menu_row(ui, Some(Icon::CHEVRON_RIGHT), |ui| {
-        ui.submenu(label)
-            .icon(&image)
-            .children(|ui| ui.with_theme(theme, content))
-            .flatten()
+        popup::submenu(ui, label, &image, |ui| ui.with_theme(theme, content)).flatten()
     })
 }
 
@@ -355,7 +352,7 @@ fn context_menu<R>(
 ) -> Option<R> {
     // 菜单统一使用界面字号，不跟随标题或正文字号放大。
     let theme = ui.theme().with_font_size(13.);
-    ui.with_theme(theme, |ui| ui.context_menu(field).children(items))
+    ui.with_theme(theme, |ui| popup::context_menu(ui, field, items))
 }
 
 pub(super) fn title_menu(ui: &mut Ui<'_>, field: &Response, name: &str) -> bool {

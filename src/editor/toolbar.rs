@@ -1,10 +1,10 @@
-use cpui::{Align, Side, Theme, Ui};
+use cpui::{Side, Theme, Ui};
 
 use crate::app::Directions;
 use crate::app::shortcuts::Binding;
 use crate::document::Document;
 use crate::reader::html::Html;
-use crate::style::{Icon, Palette, menu_row, tooltip};
+use crate::style::{Icon, Palette, menu_row, popup, tooltip};
 use crate::workflow::{Command, ExportFormat};
 
 use super::format::Mark;
@@ -108,26 +108,23 @@ impl Editor {
                     } else {
                         Side::Bottom
                     };
-                    ui.popover(&more)
-                        .side(side)
-                        .align(Align::End)
-                        .children(|ui| {
-                            let mut menu = ui.theme();
-                            let extra = if directions.back || directions.forward {
-                                38.
-                            } else {
-                                0.
-                            };
-                            let room = ((ui.window_size().1 - 56. - extra) / 10.).floor();
-                            menu.row_height = menu.row_height.min(room.max(menu.font_size + 6.));
-                            ui.with_theme(menu, |ui| {
-                                ui.column()
-                                    .min_w(184)
-                                    .children(|ui| self.document_menu(ui, document, directions))
-                            })
+                    popup::popover(ui, &more, side, |ui| {
+                        let mut menu = ui.theme();
+                        let extra = if directions.back || directions.forward {
+                            38.
+                        } else {
+                            0.
+                        };
+                        let room = ((ui.window_size().1 - 56. - extra) / 10.).floor();
+                        menu.row_height = menu.row_height.min(room.max(menu.font_size + 6.));
+                        ui.with_theme(menu, |ui| {
+                            ui.column()
+                                .min_w(184)
+                                .children(|ui| self.document_menu(ui, document, directions))
                         })
-                        .flatten()
-                        .or(action)
+                    })
+                    .flatten()
+                    .or(action)
                 })
         })
     }
@@ -355,8 +352,7 @@ fn mark_buttons(ui: &mut Ui<'_>, items: &[(Icon, &str, Mark, Binding)]) -> Optio
 
 fn marks(ui: &mut Ui<'_>) -> Option<Mark> {
     let button = Icon::HEADING_1.small_button(ui, "标题").response();
-    ui.dropdown_menu(&button)
-        .children(headings)
+    popup::dropdown(ui, &button, headings)
         .flatten()
         .or(mark_buttons(ui, &EMPHASIS))
         .or(highlight(ui))
@@ -365,23 +361,22 @@ fn marks(ui: &mut Ui<'_>) -> Option<Mark> {
 
 fn narrow_marks(ui: &mut Ui<'_>) -> Option<Mark> {
     let button = Icon::ELLIPSIS.small_button(ui, "更多格式").response();
-    ui.dropdown_menu(&button)
-        .children(|ui| {
-            let mut chosen = menu_row(ui, Some(Icon::CHEVRON_RIGHT), |ui| {
-                let image = Icon::HEADING_1.bitmap(ui, ui.theme().foreground);
-                ui.submenu("标题").icon(&image).children(headings).flatten()
-            });
-            for (icon, label, mark, binding) in EMPHASIS.into_iter().chain(MORE_MARKS) {
-                let shortcut = binding.key(ui);
-                if icon
-                    .menu(ui, label)
-                    .when_some(shortcut, |item, key| item.shortcut(key))
-                    .clicked()
-                {
-                    chosen = Some(mark);
-                }
+    popup::dropdown(ui, &button, |ui| {
+        let mut chosen = menu_row(ui, Some(Icon::CHEVRON_RIGHT), |ui| {
+            let image = Icon::HEADING_1.bitmap(ui, ui.theme().foreground);
+            popup::submenu(ui, "标题", &image, headings).flatten()
+        });
+        for (icon, label, mark, binding) in EMPHASIS.into_iter().chain(MORE_MARKS) {
+            let shortcut = binding.key(ui);
+            if icon
+                .menu(ui, label)
+                .when_some(shortcut, |item, key| item.shortcut(key))
+                .clicked()
+            {
+                chosen = Some(mark);
             }
-            chosen
-        })
-        .flatten()
+        }
+        chosen
+    })
+    .flatten()
 }

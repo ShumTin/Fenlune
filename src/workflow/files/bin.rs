@@ -8,7 +8,7 @@ use crate::file::{
     self,
     trash::{DeleteMethod, SelectedFile, TrashItem, TrashSettings},
 };
-use crate::style::{Palette, tooltip};
+use crate::style::{Palette, popup, tooltip};
 use crate::workflow::{Flow, Picker};
 
 use super::{FileResult, ReturnTo, close_button};
@@ -146,8 +146,7 @@ impl TrashDialog {
         }
         let scale = ui.theme().text_scale;
         let height = (ui.window_size().1 - 148. - (scale - 1.).max(0.) * 52.).clamp(78., 440.);
-        ui.dialog(TRASH)
-            .title("Fenlune 回收站")
+        popup::dialog(ui, TRASH, "Fenlune 回收站")
             .children(|ui| {
                 if close_button(ui, "关闭回收站") {
                     return Some(Action::Close);

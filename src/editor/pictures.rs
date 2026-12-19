@@ -6,7 +6,7 @@ use fenlune_editor::splice;
 
 use crate::document::images;
 use crate::reader::Picture;
-use crate::style::{Icon, Palette, STANDARD_WIDTH, tooltip};
+use crate::style::{Icon, Palette, STANDARD_WIDTH, popup, tooltip};
 
 pub(crate) use self::cache::Cache as ImageCache;
 use self::cache::{Preview, Source};
@@ -126,8 +126,9 @@ impl<'a> Gallery<'a> {
             }
             let theme = ui.theme().with_font_size(13.);
             let menu = ui.with_theme(theme, |ui| {
-                ui.context_menu(&area)
-                    .children(|ui| self.menu(ui, picture, path.as_deref(), size))
+                popup::context_menu(ui, &area, |ui| {
+                    self.menu(ui, picture, path.as_deref(), size)
+                })
             });
             if let Some(choice) = menu {
                 self.captured = true;

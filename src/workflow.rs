@@ -14,7 +14,7 @@ use crate::editor::{ImageAction, ImagePreview, Link, LinkDecision, image_referen
 use crate::file::FileError;
 use crate::reader::Picture;
 use crate::sidebar::Entry;
-use crate::style::Icon;
+use crate::style::{Icon, popup};
 
 pub(crate) use self::delivery::{Delivery, Format as ExportFormat};
 #[cfg(windows)]
@@ -186,7 +186,7 @@ pub(crate) fn file_menu(ui: &mut Ui<'_>, tab: &TabInfo<'_>) -> Option<Command> {
         .with(|b| b.sidebar_size())
         .response();
     let mut command = None;
-    ui.dropdown_menu(&trigger).children(|ui| {
+    popup::dropdown(ui, &trigger, |ui| {
         for (action, label, icon, binding) in commands() {
             if action == Command::Settings {
                 ui.menu_separator();
@@ -666,8 +666,7 @@ impl Fenlune {
     }
 
     pub(crate) fn prompt(&mut self, ui: &mut Ui<'_>) {
-        if matches!(self.flow, Flow::History(_)) {
-            self.history_prompt(ui);
+        if self.history_prompt(ui) {
             return;
         }
         if matches!(self.flow, Flow::Checked(_)) {
@@ -696,9 +695,7 @@ impl Fenlune {
             ui.open_dialog(PROMPT);
         }
         let height = (ui.window_size().1 - 184.).clamp(60., 280.);
-        let choice = ui
-            .dialog(PROMPT)
-            .title(title)
+        let choice = popup::dialog(ui, PROMPT, title)
             .children(|ui| {
                 ui.scroll().w_fill().max_h(height).children(|ui| {
                     ui.text(&message);

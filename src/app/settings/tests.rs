@@ -22,6 +22,7 @@ mod about;
 mod association;
 mod fonts;
 mod history;
+mod motion;
 mod reset;
 mod shortcuts;
 mod trash;

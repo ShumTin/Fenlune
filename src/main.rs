@@ -8,7 +8,9 @@ use cpui::Options;
 #[cfg(windows)]
 use fenlune::integration::update;
 #[cfg(windows)]
-use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONWARNING, MB_OK, MessageBoxW};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    MB_ICONWARNING, MB_OK, MessageBoxW, SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW,
+};
 #[cfg(windows)]
 use windows_sys::core::w;
 
@@ -56,13 +58,14 @@ fn launch(path: Option<PathBuf>, local_data: Option<PathBuf>) -> Fenlune {
 }
 
 fn window_options(app: &Fenlune) -> Options {
+    let (light, dark) = window_themes();
     let options = Options::new(tabs::NEW_TAB)
         .min_size(app::MIN_WINDOW_WIDTH, app::MIN_WINDOW_HEIGHT)
         .decorations(false)
         .appearance(app.appearance())
         .locale(style::locale())
         .fonts(style::fonts())
-        .themes(style::light(), style::dark());
+        .themes(light, dark);
     match app.window.normal {
         Some(r) => options
             .size(r.w, r.h)
@@ -70,6 +73,25 @@ fn window_options(app: &Fenlune) -> Options {
             .maximized(app.window.maximized),
         None => options.size(app::INITIAL_SIZE.0, app::INITIAL_SIZE.1),
     }
+}
+
+fn window_themes() -> (cpui::Theme, cpui::Theme) {
+    let themes = (style::light(), style::dark());
+    #[cfg(windows)]
+    {
+        // 启动时读取 Windows 的动画效果设置。查询失败时保留主题默认值。
+        let mut enabled = 1i32;
+        let ok = unsafe {
+            SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut enabled).cast(), 0)
+        };
+        if ok != 0 && enabled == 0 {
+            let (mut light, mut dark) = themes;
+            light.motion = 0.;
+            dark.motion = 0.;
+            return (light, dark);
+        }
+    }
+    themes
 }
 
 #[cfg(windows)]

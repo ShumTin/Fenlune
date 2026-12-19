@@ -10,7 +10,7 @@ use pulldown_cmark::{Event, Tag, TagEnd};
 use crate::document::images;
 use crate::file;
 use crate::reader::{events, links, outline};
-use crate::style::{Palette, tooltip};
+use crate::style::{Palette, popup, tooltip};
 use crate::workflow::files::close_button;
 use crate::workflow::links::{Destination, destination, document_path};
 
@@ -244,8 +244,7 @@ impl Report {
         let extra = (scale - 1.).max(0.);
         let row = 56. + 34. * extra;
         let height = (ui.window_size().1 - 148. - 52. * extra).clamp(row, 440.);
-        ui.dialog(DIALOG)
-            .title("检查当前文稿")
+        popup::dialog(ui, DIALOG, "检查当前文稿")
             .children(|ui| {
                 if close_button(ui, "关闭检查结果") {
                     return Some(Choice::Close);

@@ -6,7 +6,7 @@ use cpui::{
     Bitmap, Color, Element, LineCap, LineJoin, MenuItem, Path, Response, StrokeStyle, Theme, Ui,
     Widget,
 };
-use zeno::{Cap, Command, Join, Mask, PathData, Stroke, Transform};
+use zeno::{Angle, Cap, Command, Join, Mask, PathData, Stroke, Transform};
 
 use super::{Palette, tooltip};
 
@@ -152,9 +152,22 @@ impl Icon {
     }
 
     pub fn show_sized(self, ui: &mut Ui<'_>, color: Color, size: f32) {
+        self.draw(ui, color, size, placement(size));
+    }
+
+    pub fn disclosure(ui: &mut Ui<'_>, color: Color, size: f32, turn: f32) {
+        let scale = size / GRID;
+        let rotation =
+            Transform::rotation(Angle::from_degrees(90. * turn)).then_scale(scale, scale);
+        // 旋转后把图标原点阵的中心放回画布中央。
+        let center = rotation.transform_point((12., 12.).into());
+        let transform = rotation.then_translate(size / 2. - center.x, size / 2. - center.y);
+        Self::CHEVRON_RIGHT.draw(ui, color, size, transform);
+    }
+
+    fn draw(self, ui: &mut Ui<'_>, color: Color, size: f32, transform: Transform) {
         // 叠在按钮上的图标只绘制，不截获底层按钮的悬停和点击。
         ui.canvas(size, size).pointer_events_none().paint(|p| {
-            let transform = placement(size);
             let mut path = Path::new();
             for command in self.commands() {
                 match command.transform(&transform) {
@@ -203,7 +216,47 @@ pub(crate) fn menu_row<R>(
 
 #[cfg(test)]
 mod tests {
+    use cpui::{App, Color, Ui};
+    use cpui_test::{Harness, Setup};
+
     use super::Icon;
+
+    struct Arrows;
+
+    impl App for Arrows {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            ui.row().children(|ui| {
+                let ink = Color::hex(0);
+                Icon::CHEVRON_RIGHT.show_sized(ui, ink, 24.);
+                for turn in [0., 0.5, 1.] {
+                    Icon::disclosure(ui, ink, 24., turn);
+                }
+                Icon::CHEVRON_DOWN.show_sized(ui, ink, 24.);
+            });
+        }
+    }
+
+    #[test]
+    fn rotating_chevron_stays_visible_and_matches_both_lucide_endpoints() {
+        for scale in [1., 1.25, 2.] {
+            let h = Harness::with(Setup::new().size(120, 24).scale(scale), Arrows);
+            let frame = h.snapshot();
+            let size = frame.height as usize;
+            let cell = |i: usize| {
+                frame
+                    .pixels
+                    .chunks_exact(size * 5)
+                    .flat_map(|row| &row[i * size..(i + 1) * size])
+                    .map(|p| p & 255 < 150)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(cell(0), cell(1));
+            assert_eq!(cell(3), cell(4));
+            let middle = cell(2);
+            assert!(middle.iter().filter(|&&ink| ink).count() > 12);
+            assert!(middle != cell(0) && middle != cell(4));
+        }
+    }
 
     #[test]
     fn list_keeps_a_visible_dot_beside_each_line() {

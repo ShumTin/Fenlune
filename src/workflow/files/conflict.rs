@@ -5,7 +5,7 @@ use cpui::Ui;
 
 use crate::app::Fenlune;
 use crate::file::{Format, Snapshot};
-use crate::style::tooltip;
+use crate::style::{popup, tooltip};
 use crate::workflow::{Picker, Save};
 
 use super::{FileResult, Flow, ReturnTo};
@@ -50,8 +50,7 @@ impl Conflict {
             "查看磁盘内容"
         };
         let height = (ui.window_size().1 - 204. - 54. * extra).clamp(48., 440.);
-        ui.dialog(CONFLICT)
-            .title(title)
+        popup::dialog(ui, CONFLICT, title)
             .children(|ui| {
                 ui.row().w_fill().gap(8).items_center().children(|ui| {
                     let name = self.path.file_name().unwrap_or_default().to_string_lossy();

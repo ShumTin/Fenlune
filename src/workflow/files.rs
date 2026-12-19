@@ -7,7 +7,7 @@ use cpui::Ui;
 use crate::app::Fenlune;
 use crate::file::trash::{DeleteMethod, SelectedFile, TrashSettings};
 use crate::sidebar::{FILE_MENU, FileAction, SideAction};
-use crate::style::{Icon, Palette, tooltip};
+use crate::style::{Icon, Palette, popup, tooltip};
 use crate::tabs::Tabs;
 
 use super::{Choice, Flow};
@@ -252,7 +252,7 @@ impl Fenlune {
                 if !ui.is_dialog_open(PENDING) {
                     ui.open_dialog(PENDING);
                 }
-                ui.dialog(PENDING).title("正在处理文件").children(|ui| {
+                popup::dialog(ui, PENDING, "正在处理文件").children(|ui| {
                     ui.text("请稍候…");
                 });
                 return;
@@ -340,8 +340,7 @@ impl Rename {
         }
         let extra = (ui.theme().text_scale - 1.).max(0.);
         let height = (ui.window_size().1 - 208. - 70. * extra).clamp(42., 155.);
-        ui.dialog(RENAME)
-            .title("重命名文件")
+        popup::dialog(ui, RENAME, "重命名文件")
             .children(|ui| {
                 let muted = Palette::get(ui).muted;
                 ui.scroll().w_fill().max_h(height).children(|ui| {
@@ -429,8 +428,7 @@ impl Deletion {
             .to_string_lossy();
         let extra = (ui.theme().text_scale - 1.).max(0.);
         let height = (ui.window_size().1 - 152. - 52. * extra).clamp(65., 280.);
-        ui.dialog(DELETE)
-            .title(title)
+        popup::dialog(ui, DELETE, title)
             .children(|ui| {
                 if close_button(ui, "关闭删除确认") {
                     return Some(Choice::Cancel);

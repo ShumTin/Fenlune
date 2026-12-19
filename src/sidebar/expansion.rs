@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::vec::Drain;
 
 use super::{Entry, EntryKind, Sidebar};
 
@@ -49,15 +50,15 @@ impl Sidebar {
         Ok(())
     }
 
-    pub(super) fn collapse(&mut self, index: usize) {
+    pub(super) fn collapse(&mut self, index: usize) -> Drain<'_, Entry> {
         let entry = &self.entries[index];
         let root = entry.root();
         if let Some(folder) = self.session.roots.iter_mut().find(|item| item.path == root) {
             // 收起父级只改变父级自己，隐藏的子目录仍保留各自的状态。
             folder.expanded.remove(&entry.path);
         }
-        self.hide_children(index);
         self.entries[index].kind = EntryKind::Collapsed;
+        self.hide_children(index)
     }
 
     pub(super) fn close_folder(&mut self, index: usize) {
@@ -71,13 +72,13 @@ impl Sidebar {
         self.save_folder_state();
     }
 
-    fn hide_children(&mut self, index: usize) {
+    fn hide_children(&mut self, index: usize) -> Drain<'_, Entry> {
         let depth = self.entries[index].depth;
         let start = index + 1;
         let count = self.entries[start..]
             .iter()
             .take_while(|e| e.depth > depth)
             .count();
-        self.entries.drain(start..start + count);
+        self.entries.drain(start..start + count)
     }
 }

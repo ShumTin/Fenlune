@@ -8,7 +8,7 @@ use super::{DocumentAction, Fenlune, TitleAction};
 mod wordmark;
 
 impl Fenlune {
-    pub(super) fn start_page(&mut self, ui: &mut Ui<'_>) {
+    pub(super) fn start_page(&mut self, ui: &mut Ui<'_>, reveal: f32) {
         let command = ui
             .column()
             .fill()
@@ -26,7 +26,7 @@ impl Fenlune {
         if let Some(command) = command {
             self.pending = Some(DocumentAction::Title(TitleAction::File(command)));
         }
-        if !self.docked(ui) && !self.floating && !self.delivery.visible() {
+        if reveal == 0. && !self.delivery.visible() {
             // 窄窗放大文字时，设置按钮靠左避开居中的操作按钮。
             let narrow = ui.window_size().0 < 300. * ui.theme().text_scale;
             ui.row()

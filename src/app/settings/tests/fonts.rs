@@ -261,6 +261,37 @@ fn separate_families_round_trip_and_can_be_reset_together_or_individually() {
 }
 
 #[test]
+fn font_search_stays_in_place_when_the_list_empties_during_opening() {
+    let dir = tempdir().unwrap();
+    let mut h = panel(dir.path());
+    h.click(Role::Button, "选择界面字体");
+    let geometry = |h: &Harness<Fenlune>| {
+        (
+            h.only(Role::Dialog).rect(),
+            h.get(Role::TextInput, "搜索本机字体").rect(),
+        )
+    };
+    let opening = geometry(&h);
+    h.advance(Duration::from_millis(42));
+    h.type_text("没有这一种字体XYZ");
+    let until = Instant::now() + Duration::from_secs(15);
+    while h.find(Role::Label, "正在读取本机字体…").is_some() && Instant::now() < until {
+        thread::sleep(Duration::from_millis(5));
+        h.frame();
+    }
+    h.get(Role::Label, "没有匹配的本机字体");
+    assert_eq!(geometry(&h), opening);
+    h.key(Key::SelectAll);
+    h.key(Key::Backspace);
+    h.settle();
+    assert!(h.find(Role::Label, "没有匹配的本机字体").is_none());
+    assert_eq!(geometry(&h), opening);
+    h.key(Key::Escape);
+    h.settle();
+    assert!(!dir.path().join("settings.json").exists());
+}
+
+#[test]
 fn picker_can_close_without_saving_and_failed_save_keeps_previous_value() {
     let dir = tempdir().unwrap();
     let root = dir.path();

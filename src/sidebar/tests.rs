@@ -500,6 +500,38 @@ fn tree_files_align_with_sibling_folder_icons_and_keep_the_whole_row_active() {
 }
 
 #[test]
+fn dark_file_selection_is_distinct_from_the_hovered_neighbor() {
+    let dir = tempdir().unwrap();
+    let mut app = Fenlune::default();
+    for name in ["未命名2.md", "未命名.md"] {
+        let path = dir.path().join(name);
+        fs::write(&path, "正文").unwrap();
+        app.open(path);
+    }
+    let setup = Setup::new()
+        .size(960, 640)
+        .theme(style::dark())
+        .motion(true);
+    let mut h = Harness::with(setup, app);
+    let brightness = |h: &Harness<Fenlune>, name: &str| {
+        let rect = h.get(Role::Link, name).rect();
+        let frame = h.snapshot();
+        let x = rect.right() as usize - 12;
+        let y = rect.y as usize + 8;
+        frame.pixels[y * frame.width as usize + x] & 255
+    };
+    h.settle();
+    let base = brightness(&h, "未命名2.md");
+    let selected = brightness(&h, "未命名.md");
+    h.hover(Role::Link, "未命名2.md");
+    h.settle();
+    let hover = brightness(&h, "未命名2.md");
+    assert!(selected > hover && hover > base);
+    assert!(selected - hover > hover - base);
+    assert_eq!(brightness(&h, "未命名.md"), selected);
+}
+
+#[test]
 fn large_file_names_keep_the_folder_readable_and_the_selection_aligned() {
     let dir = tempdir().unwrap();
     let root = dir.path().join("随笔");

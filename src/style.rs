@@ -1,10 +1,9 @@
 use std::fmt::Display;
 
-use cpui::FontSystem;
 use cpui::accesskit::Role;
 use cpui::{
-    Color, Element, Font, FontKind, FontSet, FontSpec, FontStack, Locale, Place, Rect, Response,
-    Sizing, Text, Theme, Ui, Widget,
+    Color, Element, Font, FontKind, FontSet, FontSpec, FontStack, FontSystem, Locale, Motion,
+    Place, Rect, Response, Sizing, Text, Theme, Ui, Widget,
 };
 use cpui_render::Renderer;
 #[cfg(all(test, windows))]
@@ -14,8 +13,20 @@ use serde::{Deserialize, Serialize};
 pub(crate) use self::icon::{Icon, menu_row};
 
 mod icon;
+pub(crate) mod popup;
 
 pub(crate) const CODE_SCALE: f32 = 0.85;
+
+// 横轴匀速，纵轴为 Winc 的三次缓出。反向、重绘和关闭动效都交给 CPUI。
+pub(crate) fn ease_out(seconds: f32) -> Motion {
+    Motion::new(seconds).cubic_bezier(1. / 3., 1., 2. / 3., 1.)
+}
+
+// 空间展开七成后再淡入内容，避免在窄缝里露出半截文字或图标。
+pub(crate) fn reveal_opacity(share: f32) -> f32 {
+    let t = ((share - 0.7) / 0.3).clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
 
 pub(crate) fn tooltip(ui: &mut Ui<'_>, target: &Response, text: impl Display) {
     ui.tooltip_with(target, &text).children(|ui| {
@@ -261,7 +272,7 @@ const DARK: Palette = Palette {
     accent: Color::hex(0xdadada),
     brand: Color::hex(0x9eb7fa),
     dirty: Color::hex(0xcccccc),
-    select: Color::hex(0x363636),
+    select: Color::hex(0x404040),
     find_current: Color::hex(0x904c08),
     find_other: Color::hex(0x204e68),
 };
@@ -303,7 +314,7 @@ pub(crate) fn dark() -> Theme {
         muted: Color::hex(0x2b2b2b),
         tooltip: Color::hex(0x030303),
         tooltip_foreground: Color::hex(0xfafafa),
-        selection: Color::hex(0x404040),
+        selection: DARK.select,
         ..DARK.theme(Theme::dark())
     }
 }

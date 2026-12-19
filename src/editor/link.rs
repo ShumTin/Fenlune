@@ -7,6 +7,7 @@ use fenlune_editor::{Edit, splice};
 use crate::document::Document;
 pub(super) use crate::document::images::address;
 use crate::reader::{InlineStyle, Reader, hit};
+use crate::style::popup;
 
 use super::Editor;
 use super::live::line_metrics;
@@ -72,9 +73,7 @@ impl Link {
         if opening {
             ui.open_dialog(DIALOG);
         }
-        let choice = ui
-            .dialog(DIALOG)
-            .title("插入链接")
+        let choice = popup::dialog(ui, DIALOG, "插入链接")
             .children(|ui| {
                 let empty = self.label.is_empty();
                 let name = ui
