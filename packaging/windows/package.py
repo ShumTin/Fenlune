@@ -93,12 +93,10 @@ def installer_files(compiler):
         nsis = nsis.parent
     application = (BINS / APP).read_bytes()
     project, notice, third_party = bundled_notices(application)
-    guide = (HERE / "使用说明.md").read_text(encoding="utf-8").replace("{VERSION}", VERSION).encode()
     nsis_license = "NSIS  ·  安装器许可\n\n".encode() + (nsis / "COPYING").read_bytes()
     return {
         APP: application,
         ENGINE: (BINS / ENGINE).read_bytes(),
-        "使用说明.md": guide,
         "LICENSE": project,
         "NOTICE": NOTICE_DIVIDER.join([notice, third_party, nsis_license]),
     }

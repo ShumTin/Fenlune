@@ -13,7 +13,7 @@ Fenlune 是一款面向 Windows x64 的本地 Markdown 编辑器，使用 Rust �
 | 安装版 | 运行 `Fenlune-<版本>-windows-x64-setup.exe`。默认装到当前用户的 `%LOCALAPPDATA%\Programs\Fenlune`，也可选择有写入权限的本机目录。首次安装默认创建开始菜单快捷方式，桌面快捷方式和 `.md` 打开方式可选。 |
 | 便携版 | 直接运行 `Fenlune.exe`，无需安装或解压。移动或改名后仍使用同一 Windows 用户的原有数据。首次运行不会登记文件关联。 |
 
-安装完成后，安装目录包含 `Fenlune.exe`、`Uninstall Fenlune.exe`、`使用说明.md`、`LICENSE`、`NOTICE` 和 `data` 文件夹。便携版只需要 `Fenlune.exe`。
+安装完成后，安装目录包含 `Fenlune.exe`、`Uninstall Fenlune.exe`、`LICENSE`、`NOTICE` 和 `data` 文件夹。便携版只需要 `Fenlune.exe`。
 
 ### 双击打开 Markdown
 
@@ -35,9 +35,9 @@ Fenlune 是一款面向 Windows x64 的本地 Markdown 编辑器，使用 Rust �
 
 ### 手动升级与卸载
 
-先保存文稿并退出要更新的版本。安装版重新运行安装程序，在原位置升级，默认沿用之前的快捷方式和关联选项。便携版只需更换 EXE。alpha.67 和更早版本请先手动升级一次。
+先保存文稿并退出要更新的版本。安装版重新运行安装程序，在原位置升级，默认沿用之前的快捷方式和关联选项。升级时会移除旧版安装器写入且内容未变的 `使用说明.md`，保留用户自行创建或修改的同名文件。便携版只需更换 EXE。alpha.67 和更早版本请先手动升级一次。
 
-可从 Windows「已安装的应用」卸载 Fenlune。卸载会核对安装记录和文件内容，只清理该安装版的程序、未改动的随附文档、快捷方式与登记。用户改过的文档、安装目录下的 `data`、文稿、图片、自定义目录及便携版数据均保留。
+可从 Windows「已安装的应用」卸载 Fenlune。卸载会核对安装记录和文件内容，只清理该安装版的程序、未改动的许可文件、快捷方式与登记。用户改过的文档、安装目录下的 `data`、文稿、图片、自定义目录及便携版数据均保留。
 
 ## 开始写作
 
@@ -410,7 +410,7 @@ cargo test --release --locked
 python -B packaging/windows/package.py "C:\Program Files (x86)\NSIS\Bin\makensis.exe"
 ```
 
-[打包脚本](packaging/windows/package.py)以静态 CRT 构建并测试，核对程序内置的许可和声明，从安装包中提取主程序、安装辅助程序和三份文档逐一核对，并在终端打印 SHA-256 校验值。默认输出到 `target\Fenlune-<版本>-windows-x64\`，仅输出便携版 `Fenlune.exe` 和安装程序 `Fenlune-<版本>-windows-x64-setup.exe`。已有同名目录时，可在编译器路径后指定新目录。安装器内的 `fenlune-setup.exe` 仅供安装过程临时使用。
+[打包脚本](packaging/windows/package.py)以静态 CRT 构建并测试，核对程序内置的许可和声明，从安装包中提取主程序、安装辅助程序、`LICENSE` 和 `NOTICE` 逐一核对，并在终端打印 SHA-256 校验值。默认输出到 `target\Fenlune-<版本>-windows-x64\`，仅输出便携版 `Fenlune.exe` 和安装程序 `Fenlune-<版本>-windows-x64-setup.exe`。已有同名目录时，可在编译器路径后指定新目录。安装器内的 `fenlune-setup.exe` 仅供安装过程临时使用。
 
 更新运行时依赖或图标许可后，运行 `python -B packaging/windows/notices.py`，同步更新 [内置第三方声明](assets/third-party.zlib)。打包时会按当前 Windows x64 依赖树核对解压后的正文。
 
@@ -427,7 +427,7 @@ python -B packaging/windows/package.py "C:\Program Files (x86)\NSIS\Bin\makensis
 
 Windows 资源管理器和任务栏中的[应用图标](assets/fenlune.svg)沿用[起始页字标](src/app/welcome/wordmark.rs)的 F 和四角星。[构建脚本](build.rs)将 [16 至 256 像素的多尺寸 ICO](assets/fenlune.ico) 嵌入 `Fenlune.exe`。分发时只需复制 EXE。修改 SVG 原稿后，需同步更新 ICO 再构建。
 
-[Markdown 文档图标](assets/markdown-doc.svg)单独嵌入资源组 2，应用图标仍用资源组 1。[图标生成脚本](packaging/windows/artwork.cjs)使用 Node.js 和 `@resvg/resvg-js` 2.6.2 生成 [18 档 ICO](assets/markdown-doc.ico) 和安装向导插画。仅在修改图稿时需要执行 `node packaging/windows/artwork.cjs`。
+两版都将[Markdown 文档图标](assets/markdown-doc.svg)嵌入 `Fenlune.exe` 的资源组 2，应用图标使用资源组 1。`.md` 的 `DefaultIcon` 通过 `-2` 引用文档图标，无需单独的 ICO 文件。[图标生成脚本](packaging/windows/artwork.cjs)使用 Node.js 和 `@resvg/resvg-js` 2.6.2 生成 [18 档 ICO](assets/markdown-doc.ico) 和安装向导插画。仅在修改图稿时需要执行 `node packaging/windows/artwork.cjs`。
 
 工具栏和菜单中的界面图标来自 Lucide，许可说明见 [Lucide 与 Feather 许可](src/style/icon/LICENSE)。
 

@@ -33,7 +33,7 @@ struct Item {
 }
 
 impl Locations {
-    fn items(&self) -> [Item; 7] {
+    fn items(&self) -> [Item; 6] {
         let installed = |source, receipt| Item {
             target: self.folder.join(source),
             source,
@@ -42,7 +42,6 @@ impl Locations {
         [
             installed(APP, "ProgramHash"),
             installed(REMOVER, "UninstallerHash"),
-            installed("使用说明.md", "GuideHash"),
             installed("LICENSE", "LicenseHash"),
             installed("NOTICE", "NoticeHash"),
             Item {
@@ -153,12 +152,21 @@ impl Locations {
         let association = Association::installed(self.folder.join(APP));
         let mut files = Files::default();
         let mut changes = Changes::new(user);
-        for item in self.items() {
-            let source = media.join(item.source);
-            let owner = user.read(INSTALL, item.receipt)?;
-            if fresh && owner.is_some() {
+        let receipt = |key: &str| {
+            let hash = user.read(INSTALL, key)?;
+            if fresh && hash.is_some() {
                 return Err(io::Error::other("发现未完成的安装记录，已停止写入。"));
             }
+            Ok(hash)
+        };
+        // 升级时只回收旧安装器登记且未经修改的说明，失败时随其余文件一起回滚。
+        if let Some(hash) = receipt("GuideHash")? {
+            files.retire(&self.folder.join("使用说明.md"), &hash)?;
+            changes.remove_matching(Entry::new(INSTALL, "GuideHash", hash))?;
+        }
+        for item in self.items() {
+            let source = media.join(item.source);
+            let owner = receipt(item.receipt)?;
             if item.source.ends_with(".lnk") && !source.try_exists()? {
                 if let Some(hash) = owner {
                     files.retire(&item.target, &hash)?;

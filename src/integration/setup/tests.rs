@@ -14,7 +14,7 @@ use super::{
     read_record,
 };
 
-const DOCUMENTS: [&str; 3] = ["使用说明.md", "LICENSE", "NOTICE"];
+const DOCUMENTS: [&str; 2] = ["LICENSE", "NOTICE"];
 
 fn paths(root: &Path) -> Locations {
     let layout = Locations {
@@ -84,12 +84,16 @@ fn upgrade_and_removal_preserve_notes_custom_files_and_the_other_edition() {
     let desktop = locations.desktop.join("Fenlune.lnk");
     assert_eq!(fs::read(&desktop).unwrap(), b"desktop");
     assert_documents(&locations.folder, &first);
+    assert!(!locations.folder.join("使用说明.md").exists());
+    assert!(!locations.folder.join("markdown-doc.ico").exists());
+    assert!(user.read(INSTALL, "GuideHash").unwrap().is_none());
     let notes = [
         "data/settings.json",
         "data/trash-index.json",
         "data/recovery/saved.draft",
         "data/trash/旧文.md",
         "文稿.md",
+        "使用说明.md",
         "assets/图.png",
     ];
     for note in notes {
@@ -137,6 +141,44 @@ fn upgrade_and_removal_preserve_notes_custom_files_and_the_other_edition() {
             fs::read(locations.folder.join(note)).unwrap(),
             note.as_bytes()
         );
+    }
+}
+
+#[test]
+fn upgrade_retires_only_an_unmodified_guide_and_rolls_back_its_receipt_on_failure() {
+    for contents in ["旧版说明", "自己修改的说明"] {
+        let root = tempdir().unwrap();
+        let hive = Hive::new(&root.path().join("test.dat"));
+        let user = Registry(hive.0);
+        let locations = paths(root.path());
+        let old = media(root.path(), "old");
+        let new = media(root.path(), "new");
+        locations.deploy(user, &old, Markdown::Omit, "old").unwrap();
+        let guide = locations.folder.join("使用说明.md");
+        fs::write(&guide, contents).unwrap();
+        let hash = digest("旧版说明".as_bytes()).unwrap();
+        let mut previous = Changes::new(user);
+        previous
+            .put(Entry::new(INSTALL, "GuideHash", &hash))
+            .unwrap();
+        previous.commit();
+
+        let notice = locations.folder.join("NOTICE");
+        fs::write(&notice, "用户修改过的声明").unwrap();
+        assert!(locations.deploy(user, &new, Markdown::Omit, "new").is_err());
+        assert_eq!(fs::read_to_string(&guide).unwrap(), contents);
+        assert_eq!(user.read(INSTALL, "GuideHash").unwrap(), Some(hash));
+
+        fs::copy(old.join("NOTICE"), &notice).unwrap();
+        locations.deploy(user, &new, Markdown::Omit, "new").unwrap();
+        assert!(user.read(INSTALL, "GuideHash").unwrap().is_none());
+        if contents == "旧版说明" {
+            assert!(!guide.exists());
+        } else {
+            assert_eq!(fs::read_to_string(&guide).unwrap(), contents);
+            locations.remove(user).unwrap();
+            assert_eq!(fs::read_to_string(&guide).unwrap(), contents);
+        }
     }
 }
 
@@ -190,7 +232,7 @@ fn foreign_and_edited_documents_are_preserved_and_failed_deployments_roll_back()
     let edited = locations.folder.join("NOTICE");
     fs::write(&edited, "用户修改过的声明").unwrap();
     assert!(locations.deploy(user, &new, Markdown::Omit, "new").is_err());
-    for name in [APP, REMOVER, "使用说明.md", "LICENSE"] {
+    for name in [APP, REMOVER, "LICENSE"] {
         assert_eq!(
             fs::read(locations.folder.join(name)).unwrap(),
             fs::read(old.join(name)).unwrap()
