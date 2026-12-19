@@ -1,17 +1,18 @@
 use std::ops::Range;
 
 use cpui::{Action as _, Font, Key, KeyCode, Response, Shortcut, Ui};
+use fenlune_editor::{Edit, splice};
 
 use crate::app::shortcuts::Binding;
 use crate::reader::{Reader, hit};
 use crate::style::{Icon, menu_row, tooltip};
 
-use super::format::{Edit, HEADINGS, Mark};
+use super::format::{HEADINGS, Mark};
 use super::insert::Insert;
 use super::link::Link;
 use super::live::line_metrics;
 use super::table::Position;
-use super::{Editor, HistoryAction, ImageAction, View, paste, source_bounds};
+use super::{Editor, ImageAction, PendingEdit, View, paste, source_bounds};
 
 #[derive(Clone, Copy)]
 pub(crate) enum EditCommand {
@@ -421,15 +422,6 @@ fn source_hit(ui: &mut Ui<'_>, field: &Response, source: &str, selection: &Range
     ui.local(key, || selection.end)
 }
 
-pub(super) fn splice(target: Range<usize>, text: &str) -> Edit {
-    let caret = target.start + text.len();
-    Edit {
-        target,
-        text: text.to_owned(),
-        selection: caret..caret,
-    }
-}
-
 impl Editor {
     pub(super) fn text_shortcuts(&mut self, ui: &mut Ui<'_>, source: &str) {
         let input = ui.input();
@@ -473,18 +465,18 @@ impl Editor {
         };
         let action = match binding {
             Binding::Undo => {
-                self.history_action = Some(HistoryAction::Undo);
+                self.pending_edit = Some(PendingEdit::Undo);
                 return;
             }
             Binding::Redo => {
-                self.history_action = Some(HistoryAction::Redo);
+                self.pending_edit = Some(PendingEdit::Redo);
                 return;
             }
             Binding::Cut => Action::Cut,
             Binding::Copy => Action::Copy,
             _ => Action::SelectAll,
         };
-        let selection = self.selection(ui);
+        let selection = self.selection();
         if selection.start == selection.end && !matches!(action, Action::SelectAll) {
             return;
         }
@@ -531,7 +523,7 @@ impl Editor {
     }
 
     pub(crate) fn execute(&mut self, ui: &mut Ui<'_>, source: &str, command: EditCommand) {
-        let selection = self.selection(ui);
+        let selection = self.selection();
         self.perform(ui, source, Request::Command(command, selection));
     }
 
@@ -584,7 +576,7 @@ impl Editor {
             self.reader = Some(Reader::parse(source));
         }
         let Some(reader) = &self.reader else { return };
-        let selection = self.selection(ui);
+        let selection = self.selection();
         let context = Context {
             source,
             reader,

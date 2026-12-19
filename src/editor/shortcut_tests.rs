@@ -160,7 +160,7 @@ fn custom_indent_does_not_depend_on_shift_or_interfere_with_cell_navigation() {
     h.type_text("段落");
     h.shortcut(Shortcut::command('j').shift());
     h.settle();
-    assert_eq!(source(&h), "  段落");
+    assert_eq!(source(&h), "\t段落");
     h.shortcut(Shortcut::command('j'));
     h.settle();
     assert_eq!(source(&h), "段落");

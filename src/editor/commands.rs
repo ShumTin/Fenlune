@@ -1,50 +1,46 @@
 use std::ops::Range;
 
 use cpui::{Key, Ui};
+use fenlune_editor::{Edit, LineEdits, indent, outdent, splice};
 
 use crate::app::shortcuts::Binding;
 use crate::reader::{Block, Reader};
 
-use super::format::{Edit, last_selected};
-use super::menu::splice;
 use super::{Editor, EditorSettings, View};
 
-impl Edit {
-    // 输入第三个反引号时一次写入两行。沿用原插入点，语言名仍写在首行。
-    pub(super) fn complete_fence(&mut self, source: &str, reader: &Reader) {
-        if !self.target.is_empty() || !self.text.starts_with('`') || self.text.contains('\n') {
-            return;
-        }
-        let at = self.target.start;
-        if !matches!(source.as_bytes().get(at), None | Some(b'\n')) {
-            return;
-        }
-        let start = source[..at].rfind('\n').map_or(0, |i| i + 1);
-        let line = &source[start..at];
-        let ticks = line.trim_start_matches(' ');
-        let indent = &line[..line.len() - ticks.len()];
-        let info = self.text.trim_start_matches('`');
-        let width = ticks.len() + self.text.len() - info.len();
-        if width < 3 || indent.len() > 3 || !ticks.bytes().all(|b| b == b'`') || info.contains('`')
-        {
-            return;
-        }
-        if let Some(block) = Line::new(line, start, reader).block
-            && !block.editable()
-        {
-            // 继续敲第四个反引号时，只同步紧邻且完全匹配的空围栏。
-            if !block.is_code()
-                || block.range.start != start
-                || source.get(at + 1..block.range.end) != Some(line)
-            {
-                return;
-            }
-            self.target.end = block.range.end;
-        }
-        self.text.push('\n');
-        self.text.push_str(indent);
-        self.text.extend(std::iter::repeat_n('`', width));
+// 输入第三个反引号时一次写入两行。沿用原插入点，语言名仍写在首行。
+pub(super) fn complete_fence(edit: &mut Edit, source: &str, reader: &Reader) {
+    if !edit.target.is_empty() || !edit.text.starts_with('`') || edit.text.contains('\n') {
+        return;
     }
+    let at = edit.target.start;
+    if !matches!(source.as_bytes().get(at), None | Some(b'\n')) {
+        return;
+    }
+    let start = source[..at].rfind('\n').map_or(0, |i| i + 1);
+    let line = &source[start..at];
+    let ticks = line.trim_start_matches(' ');
+    let indent = &line[..line.len() - ticks.len()];
+    let info = edit.text.trim_start_matches('`');
+    let width = ticks.len() + edit.text.len() - info.len();
+    if width < 3 || indent.len() > 3 || !ticks.bytes().all(|b| b == b'`') || info.contains('`') {
+        return;
+    }
+    if let Some(block) = Line::new(line, start, reader).block
+        && !block.editable()
+    {
+        // 继续敲第四个反引号时，只同步紧邻且完全匹配的空围栏。
+        if !block.is_code()
+            || block.range.start != start
+            || source.get(at + 1..block.range.end) != Some(line)
+        {
+            return;
+        }
+        edit.target.end = block.range.end;
+    }
+    edit.text.push('\n');
+    edit.text.push_str(indent);
+    edit.text.extend(std::iter::repeat_n('`', width));
 }
 
 // 同一块可能含多行，行内位置相对当前行，提交时再换算为全文位置。
@@ -134,7 +130,7 @@ impl<'a> Line<'a> {
             }
             if line[body..].trim().is_empty() {
                 return shift_items(source, reader, &(caret..caret), ListLevel::outdent)
-                    .filter(has_indent_change)
+                    .filter(Edit::changes_text)
                     .or_else(|| Some(self.exit(item.start)));
             }
             if !settings.continue_lists {
@@ -241,31 +237,6 @@ impl ListLevel<'_> {
     }
 }
 
-fn line_edit(source: &str, selection: &Range<usize>) -> Edit {
-    let low = selection.start.min(selection.end);
-    let first = source[..low].rfind('\n').map_or(0, |i| i + 1);
-    Edit {
-        target: first..first,
-        text: String::new(),
-        selection: selection.clone(),
-    }
-}
-
-fn has_indent_change(edit: &Edit) -> bool {
-    !edit.target.is_empty() || !edit.text.is_empty()
-}
-
-fn selected_lines(source: &str, first: usize, last: usize) -> impl Iterator<Item = (usize, &str)> {
-    source[first..]
-        .split('\n')
-        .scan(first, |start, raw| {
-            let at = *start;
-            *start += raw.len() + 1;
-            Some((at, raw))
-        })
-        .take_while(move |(start, _)| *start <= last)
-}
-
 // 混合选区沿用列表规则。同一组的子项跟随所选上级等量移动。
 fn shift_items<'a>(
     source: &'a str,
@@ -273,12 +244,11 @@ fn shift_items<'a>(
     selection: &Range<usize>,
     step: impl Fn(&ListLevel<'a>, &Reader) -> isize,
 ) -> Option<Edit> {
-    let mut edit = line_edit(source, selection);
+    let mut lines = LineEdits::new(source, selection);
     let mut found = false;
     let mut group: Option<ListLevel> = None;
     let mut delta = 0;
-    for (start, raw) in selected_lines(source, edit.target.start, last_selected(source, selection))
-    {
+    for (start, raw) in lines.selected() {
         let line = Line::new(raw, start, reader);
         let Some(level) = line.level(source) else {
             group = None;
@@ -296,82 +266,26 @@ fn shift_items<'a>(
         if delta != 0 {
             let start = marker.saturating_add_signed(delta.min(0));
             let spaces = " ".repeat(delta.max(0) as usize);
-            append_indent(&mut edit, source, selection, start..marker, &spaces);
+            lines.replace_prefix(start..marker, &spaces);
         }
     }
-    found.then_some(edit)
-}
-
-fn outdent(raw: &str, limit: usize) -> usize {
-    if raw.starts_with('\t') {
-        1
-    } else {
-        raw.bytes().take(limit).take_while(|&b| b == b' ').count()
-    }
-}
-
-fn shift_text<'a>(
-    source: &str,
-    selection: &Range<usize>,
-    step: impl Fn(&str) -> (usize, &'a str),
-) -> Edit {
-    let mut edit = line_edit(source, selection);
-    for (start, raw) in selected_lines(source, edit.target.start, last_selected(source, selection))
-    {
-        let (remove, prefix) = step(raw);
-        if remove != 0 || !prefix.is_empty() {
-            append_indent(&mut edit, source, selection, start..start + remove, prefix);
-        }
-    }
-    edit
-}
-
-fn append_indent(
-    edit: &mut Edit,
-    source: &str,
-    selection: &Range<usize>,
-    range: Range<usize>,
-    prefix: &str,
-) {
-    let (at, marker) = (range.start, range.end);
-    edit.text.push_str(&source[edit.target.end..at]);
-    edit.text.push_str(prefix);
-    edit.target.end = marker;
-    // 整行选择包含新增缩进，行内的两个端点保持原方向并跟随文字。
-    for (offset, mapped) in [
-        (selection.start, &mut edit.selection.start),
-        (selection.end, &mut edit.selection.end),
-    ] {
-        if offset > at || offset == at && offset == selection.start.max(selection.end) {
-            *mapped = edit.target.start + edit.text.len() + offset.saturating_sub(marker);
-        }
-    }
+    found.then(|| lines.finish())
 }
 
 impl Editor {
     pub(super) fn indent_key(&mut self, ui: &mut Ui<'_>, source: &str, action: Binding) {
-        let selection = self.selection(ui);
-        let width = self.settings.indent as usize;
+        let selection = self.selection();
         let reader = self.reader.as_ref().filter(|_| self.view != View::Source);
         let edit = if action == Binding::Outdent {
             reader
                 .and_then(|r| shift_items(source, r, &selection, ListLevel::outdent))
-                .unwrap_or_else(|| {
-                    shift_text(source, &selection, |line| (outdent(line, width), ""))
-                })
+                .unwrap_or_else(|| outdent(source, &selection))
         } else {
             reader
                 .and_then(|r| shift_items(source, r, &selection, ListLevel::indent))
-                .unwrap_or_else(|| {
-                    let prefix = if self.settings.use_tabs {
-                        "\t".to_owned()
-                    } else {
-                        " ".repeat(width)
-                    };
-                    shift_text(source, &selection, |_| (0, &prefix))
-                })
+                .unwrap_or_else(|| indent(source, &selection))
         };
-        if has_indent_change(&edit) {
+        if edit.changes_text() {
             ui.take_key(Key::Tab);
             self.apply_edit(ui, edit);
             self.activate();
@@ -381,7 +295,7 @@ impl Editor {
     pub(super) fn enter_key(&mut self, ui: &mut Ui<'_>, source: &str) {
         let input = ui.input();
         let Some(reader) = &self.reader else { return };
-        let selected = self.selection(ui);
+        let selected = self.selection();
         let edit = {
             // 只保护整张选中的图片。标记中或跨段的普通文字选区仍由原生输入框处理。
             let range = selected.start.min(selected.end)..selected.start.max(selected.end);

@@ -4,7 +4,7 @@ use cpui::{Appearance, Theme, Ui};
 
 use crate::app::versions;
 use crate::document::images::{Location, RemoteImages, Settings};
-use crate::editor::{DEFAULT_INDENT, EditorSettings, TAB_COLUMNS, View};
+use crate::editor::{EditorSettings, View};
 use crate::file::trash::{DeleteMethod, TrashSettings};
 use crate::style::{BodyWidth, Icon, LineSpacing, Palette, tooltip};
 use crate::tabs::Tabs;
@@ -228,51 +228,6 @@ impl Panel {
                     ui.select(&mut editing.default_view, &views)
                         .w(width)
                         .aria_label("默认打开视图");
-                },
-            );
-            divider(ui);
-            self.setting(
-                ui,
-                Target::UseTabs,
-                "使用制表符",
-                "开启后按 Tab 插入制表符，关闭后插入空格。列表和表格保留原有按键规则。",
-                |ui| {
-                    ui.switch(&mut editing.use_tabs, "")
-                        .aria_label("使用制表符");
-                },
-            );
-            divider(ui);
-            self.setting(
-                ui,
-                Target::Indent,
-                "制表符宽度",
-                "设置制表位的列数，也是每级缩进使用的空格数。",
-                |ui| {
-                    let scale = ui.theme().text_scale;
-                    let width = (224. * scale).min(ui.available_width());
-                    let colors = Palette::get(ui);
-                    let track = Theme {
-                        muted: colors.edge,
-                        ..ui.theme()
-                    };
-                    ui.row().w(width).items_center().gap(9).children(|ui| {
-                        if Icon::ROTATE_CCW
-                            .small_button(ui, "恢复默认制表符宽度")
-                            .disabled(editing.indent == DEFAULT_INDENT)
-                            .clicked()
-                        {
-                            editing.indent = DEFAULT_INDENT;
-                        }
-                        ui.row().w(34. * scale).center().children(|ui| {
-                            ui.text(editing.indent)
-                                .font_medium()
-                                .text_color(colors.brand);
-                        });
-                        ui.with_theme(track, |ui| {
-                            ui.slider(&mut editing.indent, TAB_COLUMNS)
-                                .aria_label("制表符宽度");
-                        });
-                    });
                 },
             );
             for (target, title, hint, value) in [

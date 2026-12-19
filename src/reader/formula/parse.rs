@@ -1,4 +1,4 @@
-use antheia_md::math::{self, Node};
+use winc_preview::markdown::math::{self, Node};
 
 const INVALID: &str = "公式不完整，请检查括号和参数";
 const LIMIT: &str = "公式过长或嵌套过深，已保留源码";

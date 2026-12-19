@@ -1,12 +1,12 @@
 use std::fmt::Display;
 
-#[cfg(test)]
 use cpui::FontSystem;
 use cpui::accesskit::Role;
 use cpui::{
     Color, Element, Font, FontKind, FontSet, FontSpec, FontStack, Locale, Place, Rect, Response,
     Sizing, Text, Theme, Ui, Widget,
 };
+use cpui_render::Renderer;
 #[cfg(all(test, windows))]
 use cpui_test::{Harness, Setup};
 use serde::{Deserialize, Serialize};
@@ -170,6 +170,21 @@ pub(crate) struct Families {
 }
 
 impl Families {
+    pub(crate) fn body_kind(&self) -> FontKind {
+        if self.body.is_empty() {
+            FontKind::Ui
+        } else {
+            BODY
+        }
+    }
+
+    // 官方渲染器共享同一个字体系统。仅在选择变化时创建离屏渲染器，替换所有窗口的字体并清空旧的字形缓存。
+    pub(crate) fn install(&self, fonts: &FontSystem) -> Result<(), cpui_render::Error> {
+        let mut renderer = Renderer::offscreen(1., 1., 1., Color::hex(0))?;
+        renderer.set_font_system(fonts.clone());
+        renderer.set_fonts(&self.font_set())
+    }
+
     pub(crate) fn font_set(&self) -> FontSet {
         let mut set = fonts();
         if !self.interface.is_empty() {

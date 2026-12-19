@@ -6,8 +6,8 @@
 //! 间距和几何量的单位与 `math` 模块相同（逻辑像素，间距按字号的 1/18 计）。
 
 use super::{Color, Level, Stroke};
-use antheia_md::math::Class::{Bin, Close, Op, Open, Ord, Punct, Rel};
-use antheia_md::math::{Class, Font, Node};
+use winc_preview::markdown::math::Class::{Bin, Close, Op, Open, Ord, Punct, Rel};
+use winc_preview::markdown::math::{Class, Font, Node};
 
 /// 返回类别 `left` 后面接 `right` 时中间留多少（单位是字号的 1/18）。
 ///

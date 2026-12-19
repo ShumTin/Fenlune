@@ -2,15 +2,14 @@ use std::ops::Range;
 use std::path::Path;
 
 use cpui::{Font, Response, Ui};
+use fenlune_editor::{Edit, splice};
 
 use crate::document::Document;
 pub(super) use crate::document::images::address;
 use crate::reader::{InlineStyle, Reader, hit};
 
 use super::Editor;
-use super::format::Edit;
 use super::live::line_metrics;
-use super::menu::splice;
 use super::source_bounds;
 use super::table::cell_edit;
 

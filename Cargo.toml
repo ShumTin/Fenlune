@@ -1,8 +1,13 @@
 [package]
 name = "fenlune"
-version = "0.4.0-alpha.71"
+version = "0.4.0-alpha.72"
 edition = "2024"
 default-run = "fenlune"
+
+[workspace]
+members = ["crates/fenlune-editor"]
+default-members = [".", "crates/fenlune-editor"]
+resolver = "3"
 
 [[bin]]
 name = "fenlune-setup"
@@ -12,10 +17,10 @@ path = "packaging/windows/engine.rs"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 flate2 = "1.1"
 similar = "2.7"
-antheia-md = { git = "https://github.com/zzhlunark/antheia-MD", rev = "c0376358197b07279956cb8c73a880ff23147789" }
 base64 = "0.22.1"
-cpui = { version = "0.3.0", features = ["jpeg", "webp"] }
-cpui-render = "=0.3.0"
+cpui = { version = "0.4.0", features = ["jpeg", "webp"] }
+cpui-render = "0.4.0"
+fenlune-editor = { path = "crates/fenlune-editor" }
 miniz_oxide = "0.9.1"
 percent-encoding = "2.3.2"
 html5gum = "0.9.2"
@@ -30,7 +35,8 @@ subsetter = { version = "0.2.6", default-features = false }
 tempfile = "3.27.0"
 unicode-segmentation = "1.14.0"
 zeno = "0.3.3"
-# 与 Antheia 对齐，固定到 Winc 的 Apache-2.0 版本。
+# 公式解析与代码高亮共用同一版 Winc。
+winc-preview = { git = "https://github.com/DEEIX-AI/Winc", rev = "d92e169e1ad59ee0512ce444d9adfd29a1ac541d" }
 winc-syntax = { git = "https://github.com/DEEIX-AI/Winc", rev = "d92e169e1ad59ee0512ce444d9adfd29a1ac541d" }
 
 [target.'cfg(windows)'.dependencies]
@@ -43,11 +49,7 @@ windows-sys = { version = "0.61.2", features = ["Win32_Globalization", "Win32_Gr
 winresource = { version = "0.1.34", default-features = false }
 
 [dev-dependencies]
-cpui-test = "0.3.0"
-
-[patch.crates-io]
-cpui = { path = "vendor/cpui" }
-cpui-render = { path = "vendor/cpui-render" }
+cpui-test = "0.4.0"
 
 [profile.release]
 opt-level = "s"

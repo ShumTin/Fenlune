@@ -101,8 +101,6 @@ enum Target {
     LineSpacing,
     AutoPair,
     ContinueLists,
-    UseTabs,
-    Indent,
     Binding(Binding),
     #[cfg(windows)]
     Association,
@@ -133,9 +131,7 @@ impl Target {
             | Self::BodyWidth
             | Self::LineSpacing
             | Self::AutoPair
-            | Self::ContinueLists
-            | Self::UseTabs
-            | Self::Indent => Page::Editor,
+            | Self::ContinueLists => Page::Editor,
             Self::Binding(..) => Page::Keys,
             #[cfg(windows)]
             Self::Association | Self::Update => Page::About,
@@ -745,12 +741,6 @@ impl Panel {
                 "正文行距",
                 "编辑器 排版 行高 紧凑 标准 宽松 spacing",
                 Target::LineSpacing,
-            ),
-            ("使用制表符", "编辑器 空格 tab 缩进 indent", Target::UseTabs),
-            (
-                "制表符宽度",
-                "编辑器 缩进宽度 空格 tab indent",
-                Target::Indent,
             ),
             (
                 "自动配对 Markdown 符号",

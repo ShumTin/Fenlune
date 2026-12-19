@@ -1,9 +1,9 @@
 use std::ops::Range;
 
 use cpui::{Color, Key, Response, TextSelection, Ui};
+use fenlune_editor::{Edit, splice};
 
 use crate::editor::Editor;
-use crate::editor::format::Edit;
 use crate::reader::{Bullet, ListMarker};
 
 use super::line_metrics;
@@ -15,7 +15,7 @@ impl Editor {
         let (Some(full), Some(reader)) = (self.input, &self.reader) else {
             return;
         };
-        let selection = self.selection(ui);
+        let selection = self.selection();
         let caret = selection.end;
         let Some(b) = reader
             .blocks
@@ -29,9 +29,9 @@ impl Editor {
             && (key == Key::Backspace && caret == b.content
                 || key == Key::Delete && caret == b.marker)
         {
-            ui.select_text(&full, b.marker..b.content);
-            ui.focus(&full);
-            self.active = None;
+            ui.take_key(key);
+            self.apply_edit(ui, splice(b.marker..b.content, ""));
+            self.activate();
             return;
         }
         if !collapsed && !input.shift {

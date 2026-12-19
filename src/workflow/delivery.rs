@@ -322,7 +322,7 @@ impl Fenlune {
         ui.close_dialog(DIALOG);
         self.flow = Flow::Idle;
         if let Some(Choice::Go(span)) = choice {
-            self.follow(self.location(ui), Some(span.start));
+            self.follow(self.location(), Some(span.start));
             self.tabs.current_mut().editor.reveal(span);
         } else {
             self.tabs.current_mut().editor.activate();

@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -9,7 +10,7 @@ use crate::reader::formula::{self, MathBox, Mode};
 use crate::reader::{Fragment, hit};
 use crate::style::{body_font, code_size};
 
-use super::{Layout, Span, baseline};
+use super::{Layout, Line, Span, baseline};
 
 pub(super) struct Placed {
     math: Rc<MathBox>,
@@ -21,14 +22,6 @@ impl Placed {
     pub(super) fn paint(&self, painter: &mut Painter<'_>, x: f32, baseline: f32) {
         self.math.paint(painter, x + self.pad, baseline, self.scale);
     }
-}
-
-pub(super) struct Line {
-    spans: Range<usize>,
-    bytes: Range<usize>,
-    top: f32,
-    bottom: f32,
-    caret: Rect,
 }
 
 // 从一份分行结果绘制、定位鼠标和放置输入法光标。公式在行内作为整体参与折行。
@@ -82,7 +75,7 @@ impl<'a> Layout<'a> {
             start: 0,
             first: 0,
             layout: Layout {
-                text: String::new(),
+                text: Cow::Owned(String::new()),
                 spans: Vec::new(),
                 backgrounds: Vec::new(),
                 height: 0.,
@@ -92,7 +85,7 @@ impl<'a> Layout<'a> {
         };
         for &part in parts {
             let start = flow.layout.text.len();
-            flow.layout.text.push_str(part.text);
+            flow.layout.text.to_mut().push_str(part.text);
             if let Some(expression) = part.math {
                 match formula::screen(ui, expression) {
                     Ok(math) => {
@@ -163,24 +156,25 @@ impl<'a> Layout<'a> {
     }
 
     pub(crate) fn cursor(&self, fonts: &FontSystem, pos: usize) -> (Rect, Range<usize>) {
-        let line = self
-            .lines
-            .iter()
-            .rev()
-            .find(|l| l.bytes.start <= pos)
-            .unwrap_or(&self.lines[0]);
+        let row = self.lines.partition_point(|line| line.bytes.start <= pos);
+        let line = &self.lines[row.saturating_sub(1)];
         let mut caret = line.caret;
         for span in &self.spans[line.spans.clone()] {
             let text = span.part.text;
             let offset = pos.saturating_sub(span.start);
-            if offset >= text.len() {
-                caret.x = span.rect.right();
+            if offset > text.len()
+                || offset == text.len() && pos < line.bytes.end && !span.part.code
+            {
                 continue;
             }
-            caret.x = span.rect.x;
-            if span.formula.is_none() && text != "\t" {
-                caret.x += fonts.caret_x(span.font, text, TextDirection::of(text), offset);
-            }
+            // 双向文本的逻辑行尾可能在左侧。行内代码末端的光标留在代码留白内。
+            caret.x = if span.formula.is_none() && text != "\t" {
+                span.rect.x + fonts.caret_x(span.font, text, TextDirection::of(text), offset)
+            } else if offset == text.len() {
+                span.rect.right()
+            } else {
+                span.rect.x
+            };
             break;
         }
         (caret, line.bytes.clone())
@@ -310,7 +304,7 @@ impl<'a> Flow<'_, 'a> {
                 self.start = offset;
             } else if piece.ends_with('\t') {
                 let digit = self.fonts.measure(face, "0");
-                let stop = self.fonts.tab_stop(self.used, digit);
+                let stop = cpui_render::tab_stop(self.used, digit);
                 self.piece(
                     Fragment { text: "\t", ..part },
                     offset - 1,

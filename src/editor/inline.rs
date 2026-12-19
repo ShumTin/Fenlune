@@ -1,16 +1,12 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
-use cpui::{Align, Font, Key, Rect, TextSelection, Ui};
+use cpui::{Align, Font, FontKind, Key, Rect, TextSelection, Ui};
+use fenlune_editor::{Edit, replacement_at};
 
 use crate::reader::formula::Expression;
 use crate::reader::table::Cell;
-use crate::reader::{
-    Block, Fragment, Inline, InlineStyle, LinkTarget, TextHighlight, draw_fragments, hit, mixed,
-};
-
-use super::format::Edit;
-use super::history::replacement;
+use crate::reader::{Block, Fragment, Inline, InlineStyle, LinkTarget, TextHighlight, hit, mixed};
 
 #[derive(PartialEq)]
 enum Edge {
@@ -61,7 +57,9 @@ impl<'a> Projection<'a> {
         block: Option<&'a Block>,
         selected: Range<usize>,
     ) -> Self {
-        let inline = block.map_or(&[][..], |b| b.inline.as_slice());
+        let inline = block
+            .filter(|b| b.editable())
+            .map_or(&[][..], |b| b.inline.as_slice());
         let mut markers = Vec::new();
         // 光标在标记内或选区与其相交就展开。停在起始标记之前或结束标记之后时收起。
         for part in inline {
@@ -144,8 +142,13 @@ impl<'a> Projection<'a> {
         }
     }
 
-    pub fn mixed(&self) -> bool {
-        !self.formulas.is_empty() || !self.code.is_empty()
+    // 跟随界面字体的纯文本与原生输入框字形相同，无须为同一段文字再次折行和绘制。
+    pub fn uses_body_layout(&self, font: FontKind) -> bool {
+        self.block.is_none_or(Block::editable)
+            && (font != FontKind::Ui
+                || !self.markers.is_empty()
+                || !self.formulas.is_empty()
+                || self.block.is_some_and(Block::is_heading))
     }
 
     pub fn formula_preview(&self, ui: &mut Ui<'_>) {
@@ -239,10 +242,6 @@ impl<'a> Projection<'a> {
         }
         projection.project_formulas(cell.formulas(), range.end, selected);
         projection
-    }
-
-    pub fn styled(&self) -> bool {
-        !self.markers.is_empty() || self.block.is_some_and(Block::is_heading)
     }
 
     fn hidden(&self) -> impl Iterator<Item = &Marker> {
@@ -404,18 +403,8 @@ impl<'a> Projection<'a> {
     }
 
     pub fn edit(&self, full: TextSelection, value: &str, caret: usize) -> Edit {
-        // 先按光标和未改动的后缀确定编辑位置，避免重复文字分属不同样式时删错字符。
-        let start = self.visible(full.range().start).min(caret);
-        let (range, inserted) = if let Some(end) = self.text.len().checked_sub(value.len() - caret)
-            && start <= end
-            && self.text.get(..start) == value.get(..start)
-            && self.text.get(end..) == value.get(caret..)
-            && let Some(inserted) = value.get(start..caret)
-        {
-            (start..end, inserted)
-        } else {
-            replacement(&self.text, value)
-        };
+        let start = self.visible(full.range().start);
+        let (range, inserted) = replacement_at(&self.text, value, start, caret);
         let target = if range.is_empty() {
             let pos = if range.start == self.visible(full.caret) {
                 full.caret.max(self.start)
@@ -574,10 +563,11 @@ impl<'a> Projection<'a> {
     }
 
     pub fn layout(&self, ui: &mut Ui<'_>, highlights: &[TextHighlight]) -> mixed::Layout<'_> {
-        mixed::Layout::live(ui, &self.highlighted(ui, highlights))
-    }
-
-    pub fn show_styles(&self, ui: &mut Ui<'_>, highlights: &[TextHighlight]) {
-        draw_fragments(ui, &self.highlighted(ui, highlights)).aria_value("");
+        mixed::Layout::editing(
+            ui,
+            &self.highlighted(ui, highlights),
+            &self.text,
+            &self.code,
+        )
     }
 }

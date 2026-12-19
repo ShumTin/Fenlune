@@ -103,11 +103,7 @@ impl FileTitle {
     fn input(&mut self, ui: &mut Ui<'_>, face: Font) -> Response {
         let mut theme = ui.theme();
         let idle = self.state == TitleState::Idle;
-        let face = if idle {
-            face
-        } else {
-            crate::style::body_font(face.size)
-        };
+        let face = if idle { face } else { Font::ui(face.size) };
         let composing = !idle && !ui.input().preedit.is_empty();
         // 输入框保留光标、选区和组词，文字与正文的一级标题复用同一套粗体绘制。
         if !composing {
@@ -118,7 +114,6 @@ impl FileTitle {
         let field = ui.with_theme(theme, |ui| {
             let available = ui.available_width();
             ui.text_input(&mut self.text)
-                .font(crate::style::BODY)
                 .aria_label("文件名")
                 .placeholder("未命名")
                 .unframed()

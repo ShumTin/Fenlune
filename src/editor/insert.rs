@@ -1,6 +1,7 @@
+use fenlune_editor::{Edit, last_selected};
 use std::ops::Range;
 
-use super::format::{Edit, code_marker, last_selected};
+use super::format::code_marker;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Insert {

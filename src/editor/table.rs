@@ -1,6 +1,7 @@
 use std::ops::Range;
 
 use cpui::{Key, Shortcut, Ui};
+use fenlune_editor::{Edit, splice};
 use pulldown_cmark::Alignment;
 
 use crate::app::shortcuts::Binding;
@@ -9,9 +10,8 @@ use crate::reader::{Block, Reader};
 use crate::style::{Icon, menu_row};
 
 use super::Editor;
-use super::format::Edit;
 use super::live::at_vertical_edge;
-use super::menu::{Request, splice, submenu};
+use super::menu::{Request, submenu};
 use super::pairs::escaped;
 
 mod scroll;
@@ -431,7 +431,7 @@ impl Column {
 
 impl Editor {
     pub(super) fn insert_row_below(&mut self, ui: &mut Ui<'_>, source: &str) {
-        let selection = self.selection(ui);
+        let selection = self.selection();
         let reader = self.reader.get_or_insert_with(|| Reader::parse(source));
         if let Some(position) = Position::at(reader, &selection) {
             let edit = position.insert_below();
@@ -472,7 +472,7 @@ impl Editor {
         let Some(reader) = &self.reader else {
             return false;
         };
-        let selection = self.selection(ui);
+        let selection = self.selection();
         let request =
             if let Some(position) = Position::at(reader, &selection) {
                 match action {
@@ -519,7 +519,7 @@ impl Editor {
         let Some(reader) = &self.reader else {
             return false;
         };
-        let selection = self.selection(ui);
+        let selection = self.selection();
         let Some(position) = Position::at(reader, &selection) else {
             if selection.start != selection.end || key == Key::Right && ui.input().shift {
                 return false;

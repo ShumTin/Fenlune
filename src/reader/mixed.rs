@@ -1,21 +1,66 @@
+use std::borrow::Cow;
+use std::cell::RefCell;
+use std::ops::Range;
+use std::rc::Rc;
+
 use cpui::accesskit::Role;
 use cpui::{Align, Color, CursorIcon, Font, Metrics, Painter, Rect, Sizing, Ui};
 
-use self::flow::{Line, Placed};
+use self::flow::Placed;
 use super::{Fragment, Weight, hit};
 use crate::style::code_size;
 
 mod flow;
 
-// CPUI 的富文本只能给整段设置字号。含行内代码的段落改用命中测试的分行结果，
-// 按正文基线绘制各片段，输入和剪贴板仍由原生文本框处理。
+// 即时正文与含行内代码、公式的阅读段落共用命中测试的分行结果。
+// 各片段按正文基线绘制，输入和剪贴板由原生文本框处理。
 pub(crate) struct Layout<'a> {
-    text: String,
+    text: Cow<'a, str>,
     spans: Vec<Span<'a>>,
     backgrounds: Vec<Rect>,
     height: f32,
     lines: Vec<Line>,
     warning: Option<&'static str>,
+}
+
+struct Line {
+    spans: Range<usize>,
+    bytes: Range<usize>,
+    top: f32,
+    bottom: f32,
+    caret: Rect,
+}
+
+// 即时输入一次可能触发多轮布局。只为活动段落保留最近一次折行，选区和高亮仍逐帧绘制。
+#[derive(Default)]
+struct WrapCache {
+    revision: u64,
+    size: f32,
+    width: f32,
+    text: String,
+    code: Vec<Range<usize>>,
+    rows: Vec<Vec<hit::Piece>>,
+}
+
+impl WrapCache {
+    fn update(&mut self, ui: &Ui<'_>, text: &str, code: &[Range<usize>], width: f32) {
+        let revision = ui.font_system().revision();
+        let size = ui.theme().font_size;
+        if self.revision == revision
+            && self.size == size
+            && self.width == width
+            && self.text == text
+            && self.code == code
+        {
+            return;
+        }
+        self.revision = revision;
+        self.size = size;
+        self.width = width;
+        text.clone_into(&mut self.text);
+        code.clone_into(&mut self.code);
+        self.rows = hit::layout(ui, text, hit::Content::Inline(code), width);
+    }
 }
 
 struct Span<'a> {
@@ -38,6 +83,30 @@ pub(super) fn baseline(m: &Metrics) -> f32 {
 }
 
 impl<'a> Layout<'a> {
+    pub fn editing(
+        ui: &mut Ui<'_>,
+        parts: &[Fragment<'a>],
+        text: &'a str,
+        code: &[Range<usize>],
+    ) -> Self {
+        let advance = (ui.theme().font_size * 1.5).round();
+        let width = ui.available_width();
+        if parts.iter().any(|part| part.math.is_some()) {
+            return Self::formulas(ui, parts, width, advance, Align::Start);
+        }
+        let cache = ui.local("active-paragraph-wrap", Rc::<RefCell<WrapCache>>::default);
+        let mut cached = cache.borrow_mut();
+        cached.update(ui, text, code, width);
+        Self::from_rows(
+            ui,
+            parts,
+            Cow::Borrowed(text),
+            &cached.rows,
+            advance,
+            Align::Start,
+        )
+    }
+
     pub fn live(ui: &mut Ui<'_>, parts: &[Fragment<'a>]) -> Self {
         let advance = (ui.theme().font_size * 1.5).round();
         Self::new(ui, parts, advance, Align::Start)
@@ -59,6 +128,18 @@ impl<'a> Layout<'a> {
         }
         let width = ui.available_width();
         let rows = hit::layout(ui, &text, hit::Content::Inline(&code), width);
+        Self::from_rows(ui, parts, Cow::Owned(text), &rows, advance, align)
+    }
+
+    fn from_rows(
+        ui: &mut Ui<'_>,
+        parts: &[Fragment<'a>],
+        text: Cow<'a, str>,
+        rows: &[Vec<hit::Piece>],
+        advance: f32,
+        align: Align,
+    ) -> Self {
+        let width = ui.available_width();
         let fonts = ui.font_system();
         let size = ui.theme().font_size;
         let body = fonts.metrics(crate::style::body_font(size));
@@ -70,15 +151,19 @@ impl<'a> Layout<'a> {
         let bg_top = (baseline(&body) - mono.ascent - pad).clamp(0., line - bg_height);
         let advance = advance.max(line);
         let height = advance * rows.len().saturating_sub(1) as f32 + line;
-        let mut spans = Vec::new();
+        let mut spans = Vec::with_capacity(rows.len());
+        let mut lines = Vec::with_capacity(rows.len());
+        let mut row_start = 0;
         let mut backgrounds: Vec<Rect> = Vec::new();
         let (mut i, mut start) = (0, 0);
-        for (row, pieces) in rows.into_iter().enumerate() {
+        for (row, pieces) in rows.iter().enumerate() {
             let y = row as f32 * advance;
+            let first = spans.len();
+            let end = pieces.last().map_or(row_start, |part| part.bytes.end);
             let ink = pieces.last().map_or(0., hit::Piece::end);
             let inset = hit::line_inset(align, width, ink);
             for piece in pieces {
-                if let Some(bg) = piece.background {
+                if let Some(bg) = &piece.background {
                     let bg = bg.start + inset..bg.end + inset;
                     // 制表位会切开测宽片段，但底色在同一行内连续。
                     if let Some(last) = backgrounds.last_mut()
@@ -123,13 +208,22 @@ impl<'a> Layout<'a> {
                     from = to;
                 }
             }
+            // 同一帧的光标和绘制共用折行结果。硬换行占一个字节，软折行不占字节。
+            lines.push(Line {
+                spans: first..spans.len(),
+                bytes: row_start..end,
+                top: y,
+                bottom: y + advance,
+                caret: Rect::new(inset, y, 1., advance),
+            });
+            row_start = end + usize::from(text.as_bytes().get(end) == Some(&b'\n'));
         }
         Self {
             text,
             spans,
             backgrounds,
             height,
-            lines: Vec::new(),
+            lines,
             warning: None,
         }
     }

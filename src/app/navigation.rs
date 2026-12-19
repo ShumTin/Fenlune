@@ -139,12 +139,12 @@ impl Fenlune {
         available(stack, &self.tabs).then_some(command)
     }
 
-    pub(crate) fn location(&self, ui: &Ui<'_>) -> Location {
+    pub(crate) fn location(&self) -> Location {
         let tab = self.tabs.current();
         Location {
             id: tab.id,
             revision: tab.revision,
-            selection: tab.editor.location(ui),
+            selection: tab.editor.location(),
         }
     }
 
@@ -161,7 +161,7 @@ impl Fenlune {
 
     pub(crate) fn go_back(&mut self, ui: &mut Ui<'_>) {
         if let Some(place) = take_open(&mut self.navigation.back, &self.tabs) {
-            let current = self.location(ui);
+            let current = self.location();
             push(&mut self.navigation.forward, current);
             self.visit(ui, place);
         }
@@ -169,7 +169,7 @@ impl Fenlune {
 
     pub(crate) fn go_forward(&mut self, ui: &mut Ui<'_>) {
         if let Some(place) = take_open(&mut self.navigation.forward, &self.tabs) {
-            let current = self.location(ui);
+            let current = self.location();
             push(&mut self.navigation.back, current);
             self.visit(ui, place);
         }

@@ -181,16 +181,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "antheia-md"
-version = "0.3.0"
-source = "git+https://github.com/zzhlunark/antheia-MD?rev=c0376358197b07279956cb8c73a880ff23147789#c0376358197b07279956cb8c73a880ff23147789"
-dependencies = [
- "memchr",
- "pulldown-cmark",
- "thin-vec",
-]
-
-[[package]]
 name = "arrayref"
 version = "0.3.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -572,7 +562,9 @@ dependencies = [
 
 [[package]]
 name = "cpui"
-version = "0.3.0"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "84d00bfa1dcbe909d6ae939596cb83786968f9e6edbf2a396a1adf7562f338da"
 dependencies = [
  "accesskit",
  "accesskit_winit",
@@ -603,19 +595,21 @@ dependencies = [
 
 [[package]]
 name = "cpui-icons"
-version = "0.3.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f63a7ea9b38a3a60225b4bcc35848dcb41e599135b6683959005cc82cd494d40"
+checksum = "8ccf4337ecee30083cf63be2bc59805b708d2466b1298ba06e1ba81e3bed8300"
 
 [[package]]
 name = "cpui-render"
-version = "0.3.0"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eda992b4da2267af9122f86652979506c04db09d23554ece58d6700149b06ea2"
 dependencies = [
  "fontconfig",
  "harfrust",
  "libc",
  "memmap2",
- "miniz_oxide",
+ "miniz_oxide 0.9.1",
  "ndk",
  "objc2 0.6.5",
  "objc2-core-foundation",
@@ -636,15 +630,16 @@ dependencies = [
  "web-time",
  "windows-sys 0.59.0",
  "winit",
+ "x11rb",
  "yeslogic-fontconfig-sys",
  "zeno",
 ]
 
 [[package]]
 name = "cpui-test"
-version = "0.3.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a51cfb538addd115e9aa87e008e071295d605fdc262d76d9aa9500a05c61403d"
+checksum = "a9db5524dca5424a936067d74dc47bcfa3b6860335c9ef9b1120e51e8ea99547"
 dependencies = [
  "cpui",
  "cpui-render",
@@ -804,19 +799,28 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
-name = "fenlune"
-version = "0.4.0-alpha.71"
+name = "fdeflate"
+version = "0.3.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1e6853b52649d4ac5c0bd02320cddc5ba956bdb407c4b75a2c6b75bf51500f8c"
 dependencies = [
- "antheia-md",
+ "simd-adler32",
+]
+
+[[package]]
+name = "fenlune"
+version = "0.4.0-alpha.72"
+dependencies = [
  "base64",
  "chrono",
  "cpui",
  "cpui-render",
  "cpui-test",
+ "fenlune-editor",
  "flate2",
  "html5gum",
  "icu_segmenter",
- "miniz_oxide",
+ "miniz_oxide 0.9.1",
  "pdf-writer",
  "percent-encoding",
  "pulldown-cmark",
@@ -829,6 +833,7 @@ dependencies = [
  "subsetter",
  "tempfile",
  "unicode-segmentation",
+ "winc-preview",
  "winc-syntax",
  "windows",
  "windows-core",
@@ -836,6 +841,10 @@ dependencies = [
  "winresource",
  "zeno",
 ]
+
+[[package]]
+name = "fenlune-editor"
+version = "0.1.0"
 
 [[package]]
 name = "find-msvc-tools"
@@ -850,8 +859,43 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "626d4928326b646e70f65ed36fc7cf9f206bdb68a0019ee7c6b4709da4e084c4"
 dependencies = [
  "crc32fast",
- "miniz_oxide",
+ "miniz_oxide 0.9.1",
  "zlib-rs",
+]
+
+[[package]]
+name = "fluent-bundle"
+version = "0.16.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "01203cb8918f5711e73891b347816d932046f95f54207710bda99beaeb423bf4"
+dependencies = [
+ "fluent-langneg",
+ "fluent-syntax",
+ "intl-memoizer",
+ "intl_pluralrules",
+ "rustc-hash",
+ "self_cell",
+ "smallvec",
+ "unic-langid",
+]
+
+[[package]]
+name = "fluent-langneg"
+version = "0.13.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7eebbe59450baee8282d71676f3bfed5689aeab00b27545e83e5f14b1195e8b0"
+dependencies = [
+ "unic-langid",
+]
+
+[[package]]
+name = "fluent-syntax"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "54f0d287c53ffd184d04d8677f590f4ac5379785529e5e08b1c8083acdd5c198"
+dependencies = [
+ "memchr",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -981,6 +1025,15 @@ dependencies = [
  "libc",
  "r-efi",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "gif"
+version = "0.14.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ee8cfcc411d9adbbaba82fb72661cc1bcca13e8bba98b364e62b2dba8f960159"
+dependencies = [
+ "weezl",
 ]
 
 [[package]]
@@ -1156,6 +1209,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "intl-memoizer"
+version = "0.5.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "310da2e345f5eb861e7a07ee182262e94975051db9e4223e909ba90f392f163f"
+dependencies = [
+ "type-map",
+ "unic-langid",
+]
+
+[[package]]
+name = "intl_pluralrules"
+version = "7.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "078ea7b7c29a2b4df841a7f6ac8775ff6074020c6776d48491ce2268e068f972"
+dependencies = [
+ "unic-langid",
+]
+
+[[package]]
 name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1313,6 +1385,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "488016bfae457b036d996092f6cb448677611ce4449e970ceaf42695203f218a"
 dependencies = [
  "autocfg",
+]
+
+[[package]]
+name = "miniz_oxide"
+version = "0.8.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1fa76a2c86f704bdb222d66965fb3d63269ce38518b83cb0575fca855ebb6316"
+dependencies = [
+ "adler2",
+ "simd-adler32",
 ]
 
 [[package]]
@@ -1820,6 +1902,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 
 [[package]]
+name = "png"
+version = "0.18.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "60769b8b31b2a9f263dae2776c37b1b28ae246943cf719eb6946a1db05128a61"
+dependencies = [
+ "bitflags 2.13.2",
+ "crc32fast",
+ "fdeflate",
+ "flate2",
+ "miniz_oxide 0.8.9",
+]
+
+[[package]]
 name = "polling"
 version = "3.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1968,6 +2063,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "roxmltree"
+version = "0.20.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c20b6793b5c2fa6553b250154b78d6d0db37e72700ae35fad9387a46f487c97"
+
+[[package]]
 name = "rustc-hash"
 version = "2.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2038,6 +2139,12 @@ dependencies = [
  "smithay-client-toolkit",
  "tiny-skia",
 ]
+
+[[package]]
+name = "self_cell"
+version = "1.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2ab42ca02749e120097e328d91d415325bdf43b1c72c4c8badf37375fe40a813"
 
 [[package]]
 name = "semver"
@@ -2330,12 +2437,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "thin-vec"
-version = "0.2.21"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d6a4b9ba8738cb4a4f399d37e266becfd475e75eb73425b87a05a2f2039ba63e"
-
-[[package]]
 name = "thiserror"
 version = "1.0.69"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2498,6 +2599,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31"
 
 [[package]]
+name = "type-map"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cb30dbbd9036155e74adad6812e9898d03ec374946234fbcebd5dfc7b9187b90"
+dependencies = [
+ "rustc-hash",
+]
+
+[[package]]
 name = "uds_windows"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2506,6 +2616,24 @@ dependencies = [
  "memoffset",
  "tempfile",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "unic-langid"
+version = "0.9.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a28ba52c9b05311f4f6e62d5d9d46f094bd6e84cb8df7b3ef952748d752a7d05"
+dependencies = [
+ "unic-langid-impl",
+]
+
+[[package]]
+name = "unic-langid-impl"
+version = "0.9.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dce1bf08044d4b7a94028c93786f8566047edc11110595914de93362559bc658"
+dependencies = [
+ "tinystr",
 ]
 
 [[package]]
@@ -2761,6 +2889,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "weezl"
+version = "0.1.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a28ac98ddc8b9274cb41bb4d9d4d5c425b6020c50c46f25559911905610b4a88"
+
+[[package]]
+name = "winc-backend"
+version = "0.0.0"
+source = "git+https://github.com/DEEIX-AI/Winc?rev=d92e169e1ad59ee0512ce444d9adfd29a1ac541d#d92e169e1ad59ee0512ce444d9adfd29a1ac541d"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "winc-core"
 version = "0.0.0"
 source = "git+https://github.com/DEEIX-AI/Winc?rev=d92e169e1ad59ee0512ce444d9adfd29a1ac541d#d92e169e1ad59ee0512ce444d9adfd29a1ac541d"
@@ -2775,6 +2917,37 @@ dependencies = [
 name = "winc-emoji"
 version = "0.0.0"
 source = "git+https://github.com/DEEIX-AI/Winc?rev=d92e169e1ad59ee0512ce444d9adfd29a1ac541d#d92e169e1ad59ee0512ce444d9adfd29a1ac541d"
+
+[[package]]
+name = "winc-i18n"
+version = "0.0.0"
+source = "git+https://github.com/DEEIX-AI/Winc?rev=d92e169e1ad59ee0512ce444d9adfd29a1ac541d#d92e169e1ad59ee0512ce444d9adfd29a1ac541d"
+dependencies = [
+ "fluent-bundle",
+ "sys-locale",
+ "unic-langid",
+]
+
+[[package]]
+name = "winc-preview"
+version = "0.0.0"
+source = "git+https://github.com/DEEIX-AI/Winc?rev=d92e169e1ad59ee0512ce444d9adfd29a1ac541d#d92e169e1ad59ee0512ce444d9adfd29a1ac541d"
+dependencies = [
+ "gif",
+ "image-webp",
+ "memchr",
+ "miniz_oxide 0.8.9",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "png",
+ "pulldown-cmark",
+ "roxmltree",
+ "winc-backend",
+ "winc-i18n",
+ "windows",
+ "zeno",
+ "zune-jpeg",
+]
 
 [[package]]
 name = "winc-syntax"

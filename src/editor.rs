@@ -1,16 +1,15 @@
 use std::ops::Range;
 
 use cpui::accesskit::Role;
-use cpui::{CursorIcon, Element, Key, Rect, Response, Shortcut, TextInput, Ui};
+use cpui::{CursorIcon, Element, FontKind, Key, Rect, Response, Shortcut, TextInput, Ui};
+pub(crate) use fenlune_editor::TextUpdate;
+use fenlune_editor::{Edit, EditorCore};
 use serde::{Deserialize, Serialize};
 
 use crate::app::shortcuts::Binding;
 use crate::reader::{Reader, hit};
 use crate::style::{PageLayout, Palette};
 
-use self::format::Edit;
-use self::history::History;
-pub(crate) use self::history::TextUpdate;
 pub(crate) use self::link::image_reference;
 pub(crate) use self::link::{Decision as LinkDecision, Link};
 use self::live::Paragraph;
@@ -83,16 +82,11 @@ impl View {
     }
 }
 
-pub(crate) const DEFAULT_INDENT: u8 = 2;
-pub(crate) const TAB_COLUMNS: std::ops::RangeInclusive<u8> = 1..=8;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct EditorSettings {
     pub default_view: View,
     pub auto_pair: bool,
     pub continue_lists: bool,
-    pub indent: u8,
-    pub use_tabs: bool,
     pub layout: PageLayout,
 }
 
@@ -102,14 +96,13 @@ impl Default for EditorSettings {
             default_view: View::default(),
             auto_pair: true,
             continue_lists: true,
-            indent: DEFAULT_INDENT,
-            use_tabs: false,
             layout: PageLayout::default(),
         }
     }
 }
 
-enum HistoryAction {
+enum PendingEdit {
+    Replace(Edit),
     Undo,
     Redo,
 }
@@ -134,22 +127,24 @@ pub(crate) struct Editor {
     active: Option<live::ActiveParagraph>,
     drag: Option<live::Drag>,
     focus_pending: bool,
+    pub(crate) pending_input: bool,
     jump_to: Option<Range<usize>>,
-    history: History,
-    history_action: Option<HistoryAction>,
-    snapshot: Option<String>,
+    core: EditorCore,
+    pending_edit: Option<PendingEdit>,
+    // 只给当前标签保留输入控件的工作副本，文稿正文由内核提交。
+    input_text: Option<String>,
 }
 
 impl Editor {
     pub(crate) fn relinked(&mut self, old: String, new: &str) {
-        self.history.relink(old, new);
+        self.core.relink(old, new);
         self.rebuild_after_replace();
     }
 
-    pub(crate) fn restore_version(&mut self, ui: &Ui<'_>, source: &mut String, restored: &str) {
-        let before = self.location(ui);
-        self.history.split();
-        self.history.record(source, restored, before, 0..0);
+    pub(crate) fn restore_version(&mut self, source: &mut String, restored: &str) {
+        self.core.select(source, self.location());
+        self.core.split();
+        self.core.reconcile(source, restored, 0..0);
         if self.view == View::Read {
             self.view = View::Live;
         }
@@ -158,7 +153,7 @@ impl Editor {
     }
 
     fn rebuild_after_replace(&mut self) {
-        self.snapshot = None;
+        self.input_text = None;
         self.reader = None;
         self.live_rows.clear();
         self.search.invalidate();
@@ -166,14 +161,14 @@ impl Editor {
     }
 
     pub fn saved(&mut self) {
-        self.history.split();
+        self.core.split();
     }
 
     pub fn activate(&mut self) {
         self.focus_pending = true;
         self.active = None;
         self.drag = None;
-        self.history.split();
+        self.core.split();
     }
 
     pub fn jump(&mut self, offset: usize) {
@@ -187,7 +182,7 @@ impl Editor {
         self.page_scroll = None;
     }
 
-    pub(crate) fn location(&self, ui: &Ui<'_>) -> Range<usize> {
+    pub(crate) fn location(&self) -> Range<usize> {
         if self.view == View::Read
             && let Some((row, _)) = self.page_scroll
             && let Some(block) = self.reader.as_ref().and_then(|r| r.blocks.get(row))
@@ -195,11 +190,11 @@ impl Editor {
             let at = block.range.start;
             return at..at;
         }
-        self.selection(ui)
+        self.selection()
     }
 
-    pub fn caret(&self, ui: &Ui<'_>) -> usize {
-        self.selection(ui).end
+    pub fn caret(&self) -> usize {
+        self.selection().end
     }
 
     pub fn outline(&self, source: &str) -> Vec<crate::reader::Heading> {
@@ -209,10 +204,8 @@ impl Editor {
             .unwrap_or_else(|| crate::reader::outline(source))
     }
 
-    pub(crate) fn selection(&self, ui: &Ui<'_>) -> Range<usize> {
-        self.input
-            .and_then(|r| ui.text_selection(&r))
-            .map_or(0..0, |s| s.anchor..s.caret)
+    pub(crate) fn selection(&self) -> Range<usize> {
+        self.core.selection()
     }
 
     fn editing_field(&self) -> Option<Response> {
@@ -227,10 +220,11 @@ impl Editor {
     }
 
     fn apply_edit(&mut self, ui: &mut Ui<'_>, edit: Edit) {
+        // 工具栏和快捷键交给内核提交，原生控件只同步提交后的选区。
         if let Some(input) = self.input {
-            ui.replace_text(&input, edit.target, &edit.text);
-            ui.select_text(&input, edit.selection);
+            ui.select_text(&input, edit.selection.clone());
         }
+        self.pending_edit = Some(PendingEdit::Replace(edit));
     }
 
     fn document_boundary(&mut self, ui: &mut Ui<'_>, len: usize) {
@@ -250,11 +244,7 @@ impl Editor {
             if !ui.input().preedit.is_empty() || !ui.input().text.is_empty() {
                 return;
             }
-            let anchor = if extend {
-                self.selection(ui).start
-            } else {
-                end
-            };
+            let anchor = if extend { self.selection().start } else { end };
             self.reveal(anchor..end);
         }
     }
@@ -362,81 +352,46 @@ impl Editor {
         self.reveal(start..end);
     }
 
-    pub fn inactive(&mut self, ui: &mut Ui<'_>, source: &mut String) {
-        if self.snapshot.take().is_some()
-            && self.view.shows_source()
-            && let Some(input) = self.input
-        {
+    pub fn inactive(&mut self, ui: &Ui<'_>) {
+        let Some(input) = self.input.take() else {
+            return;
+        };
+        if self.view.shows_source() {
             self.scroll = Some(ui.scroll_offset(&input));
         }
-        let width = ui.window_size().0;
-        let limit = self.settings.layout.width.limit(ui);
-        // 保留控件标识和原宽度，后台文稿不接收输入，也无需重新折行。
-        ui.row()
-            .absolute()
-            .inset(0)
-            .offset(-width, 0)
-            .overflow_hidden()
-            .children(|ui| {
-                ui.column().fill().children(|ui| {
-                    source_area(ui, limit, |ui| {
-                        hidden_input(ui.textarea(source).mono().unframed().h_fill().read_only());
-                    })
-                });
-                if self.view == View::Split {
-                    ui.column().w(1);
-                    ui.column().fill();
-                }
-            });
+        // 选区和撤销栈属于文稿。后台标签无需创建屏外控件或继续持有全文副本。
+        self.input_text = None;
+        self.active = None;
+        self.drag = None;
+        self.core.end_composition();
     }
 
-    fn replay(&mut self, ui: &mut Ui<'_>, source: &mut String) -> Option<TextUpdate> {
+    fn commit_pending(&mut self, ui: &mut Ui<'_>, source: &mut String) -> Option<TextUpdate> {
         let input = self.input?;
         let field = self.editing_field();
         for (key, command) in [
-            (Key::Undo, HistoryAction::Undo),
-            (Key::Redo, HistoryAction::Redo),
+            (Key::Undo, PendingEdit::Undo),
+            (Key::Redo, PendingEdit::Redo),
         ] {
             if field.is_some_and(|r| ui.key_pressed_on(&r, key)) {
-                self.history_action = Some(command);
+                self.pending_edit = Some(command);
             }
             ui.take_key(key);
         }
-        let command = self.history_action.take()?;
-        if self.view == View::Read || !ui.input().preedit.is_empty() {
-            return None;
-        }
-        let (range, change) = match command {
-            HistoryAction::Undo => self.history.undo(source),
-            HistoryAction::Redo => self.history.redo(source),
+        let command = self.pending_edit.take()?;
+        let change = match command {
+            PendingEdit::Replace(edit) => self.core.apply(source, edit),
+            _ if self.view == View::Read || !ui.input().preedit.is_empty() => None,
+            PendingEdit::Undo => self.core.undo(source),
+            PendingEdit::Redo => self.core.redo(source),
         }?;
-        ui.select_text(&input, range);
-        // 撤销和重做时只将本次差量同步到旧稿，避免复制整篇长文。
-        if let (
-            Some(old),
-            TextUpdate::Line {
-                inserted,
-                removed_bytes,
-                ..
-            },
-        ) = (&mut self.snapshot, &change)
-        {
-            old.replace_range(
-                inserted.start..inserted.start + removed_bytes,
-                &source[inserted.clone()],
-            );
-        } else {
-            self.snapshot = None;
+        ui.select_text(&input, self.core.selection());
+        // 只把本次差量同步给输入控件，大文稿不需要重新复制。
+        if let Some(buffer) = &mut self.input_text {
+            change.sync_text(buffer, source);
         }
         self.activate();
         Some(change)
-    }
-
-    fn record(&mut self, ui: &Ui<'_>, source: &str, before: Range<usize>) -> TextUpdate {
-        let after = self.selection(ui);
-        self.snapshot.as_mut().map_or(TextUpdate::Rebuild, |old| {
-            self.history.record(old, source, before, after)
-        })
     }
 
     fn update_reader(&mut self, source: &str, change: &TextUpdate) {
@@ -460,9 +415,11 @@ impl Editor {
         ui: &mut Ui<'_>,
         source: &mut String,
         previous: View,
+        body_font: FontKind,
         title: &mut title::FileTitle,
         gallery: &mut Gallery<'_>,
     ) -> Option<TextUpdate> {
+        self.pending_input = false;
         let naming = title.state == title::TitleState::Blur;
         // 点击导航控件可能早于本帧文字写回，保留组词或刚上屏时的输入目标。
         if !naming
@@ -471,7 +428,9 @@ impl Editor {
             && input.focused()
             && (!ui.input().preedit.is_empty() || !ui.input().text.is_empty())
         {
+            let submitted = !ui.input().text.is_empty();
             ui.focus(&input);
+            self.pending_input = submitted && ui.input().text.is_empty();
         }
         if previous != self.view {
             self.reading_picture = 0..0;
@@ -490,10 +449,10 @@ impl Editor {
             }
         }
         self.document_boundary(ui, source.len());
-        let replayed = if naming {
+        let committed = if naming {
             None
         } else {
-            self.replay(ui, source)
+            self.commit_pending(ui, source)
         };
         let jump = self.jump_to.take();
         if let (Some(selection), Some(input)) = (&jump, self.input) {
@@ -513,18 +472,18 @@ impl Editor {
             self.view == View::Live && self.active.is_some_and(|p| p.uses_document_keys(ui));
         if forward && let Some(input) = self.input {
             ui.focus(&input);
+            self.pending_input = true;
             self.active = None;
         }
-        let before = self.selection(ui);
-        let caret = before.end;
-        self.snapshot.get_or_insert_with(|| source.clone());
+        let caret = self.caret();
+        let mut input_text = self.input_text.take().unwrap_or_else(|| source.clone());
         // 分栏时源码与阅读列表平分空间，其他视图仍复用相同的全文输入框。
         ui.row().fill().overflow_hidden().children(|ui| {
-            let input = self.source_field(ui, source, title);
-            self.history.observe(ui, &input);
+            let input = self.source_field(ui, &mut input_text, title);
+            history::observe(&mut self.core, ui, &input);
             let opening = self.input.is_none() && !source.is_empty();
             if opening {
-                ui.select_text(&input, jump.clone().unwrap_or(0..0));
+                ui.select_text(&input, jump.clone().unwrap_or_else(|| self.selection()));
             }
             if self.view.shows_source() && input.focused() {
                 self.follow_reflow(ui, &input);
@@ -533,17 +492,24 @@ impl Editor {
             if focus && self.view == View::Live {
                 ui.focus(&input);
             }
+            let selection = ui
+                .text_selection(&input)
+                .map(|s| s.anchor..s.caret)
+                .unwrap_or_else(|| self.selection());
             let change = if input.changed() {
-                let edit = self.record(ui, source, before);
-                // 同一帧既撤销又输入，后一处偏移针对的是中间版本。
-                Some(if replayed.is_some() {
-                    TextUpdate::Rebuild
-                } else {
-                    edit
-                })
+                let edit = self.core.reconcile(source, &input_text, selection);
+                // 同一帧既执行命令又输入，后一处偏移针对的是中间版本。
+                match (committed, edit) {
+                    (Some(_), Some(_)) => Some(TextUpdate::Rebuild),
+                    (first, second) => first.or(second),
+                }
             } else {
-                replayed
+                if !opening {
+                    self.core.select(source, selection);
+                }
+                committed
             };
+            self.input_text = Some(input_text);
             let changed = change.is_some();
             let rows_before = self.live_rows.len();
             if let Some(edit) = &change {
@@ -552,7 +518,7 @@ impl Editor {
             }
             if self.view.shows_source() {
                 if input.hovered() && !ui.dropped_files().is_empty() {
-                    self.image_action = pictures::dropped(ui, self.caret(ui));
+                    self.image_action = pictures::dropped(ui, self.caret());
                 }
                 self.source_link(ui, source, &input);
                 self.source_menu(ui, source, &input);
@@ -571,16 +537,17 @@ impl Editor {
                 self.scroll = (previous.shows_source() && self.view == View::Read)
                     .then(|| ui.scroll_offset(&input));
             }
-            // CPUI 首次创建输入框时光标在文末，待定位生效后再判断首段能否即时编辑。
-            if opening && self.view == View::Live {
+            // CPUI 0.4 在控件声明后才转交焦点和暂存的按键。先让全文接收跨段操作，避免局部输入框抢回焦点。
+            if opening && self.view == View::Live || forward && !input.focused() {
                 return change;
             }
             let positioning = self.active.is_some_and(|p| p.positioning);
-            let Some((list, index)) = self.preview(ui, source, &input, title, gallery) else {
+            let Some((list, index)) = self.preview(ui, source, &input, body_font, title, gallery)
+            else {
                 return change;
             };
             let moved = (self.view == View::Split || input.focused() || self.search.focused)
-                && caret != self.caret(ui);
+                && caret != self.caret();
             let font_size = ui.theme().font_size;
             let resized = self.page_font_size != font_size
                 || self.page_layout != self.settings.layout
@@ -647,6 +614,7 @@ impl Editor {
         ui: &mut Ui<'_>,
         source: &str,
         input: &Response,
+        body_font: FontKind,
         title: &mut title::FileTitle,
         gallery: &mut Gallery<'_>,
     ) -> Option<(Response, usize)> {
@@ -699,11 +667,12 @@ impl Editor {
             selection,
             &self.search,
             self.settings,
+            body_font,
         )?;
         let index = paragraph.index;
         let result = paragraph.show(ui, input, self.active, &mut self.drag, title, gallery);
         if let Some(active) = result.active {
-            self.history.observe(ui, &active.input);
+            history::observe(&mut self.core, ui, &active.input);
         }
         if result.link_hovered {
             ui.set_cursor(CursorIcon::Pointer);
@@ -776,12 +745,12 @@ impl Editor {
             } else if y >= rect.bottom() {
                 source.len()
             } else {
-                self.caret(ui)
+                ui.text_selection(&input).map_or(self.caret(), |s| s.caret)
             };
             // 按下和松开可能在同一帧，等全文选区生效时再聚焦。
             self.focus_pending = true;
             let anchor = if ui.input().shift {
-                self.selection(ui).start
+                self.selection().start
             } else {
                 offset
             };

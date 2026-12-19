@@ -19,7 +19,7 @@ struct Writing {
 impl App for Writing {
     fn ui(&mut self, ui: &mut Ui<'_>) {
         self.app.ui(ui);
-        self.selection = self.app.tabs.current().editor.selection(ui);
+        self.selection = self.app.tabs.current().editor.selection();
     }
 }
 

@@ -334,7 +334,7 @@ fn tab_skips_the_delimiter_wraps_adds_a_row_and_leaves_source_mode_unchanged() {
     assert_eq!(text(&h), SAMPLE);
     select_view(&mut h, "源码视图");
     h.key(Key::Tab);
-    assert_eq!(text(&h), SAMPLE.replace("| **星**", "  | **星**"));
+    assert_eq!(text(&h), SAMPLE.replace("| **星**", "\t| **星**"));
 }
 
 #[test]

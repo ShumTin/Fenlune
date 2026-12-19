@@ -1,12 +1,13 @@
 use std::ops::Range;
 
 use cpui::{Key, Ui};
+use fenlune_editor::{Edit, splice};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::reader::{Block, Inline, InlineStyle, Reader};
 
-use super::format::{Edit, wrap};
-use super::menu::{Request, splice};
+use super::format::wrap;
+use super::menu::Request;
 use super::{Editor, View};
 
 impl Editor {
@@ -23,7 +24,7 @@ impl Editor {
         };
         if input.command
             || !input.preedit.is_empty()
-            || self.history.composing()
+            || self.core.composing()
             || !self.editing_field().is_some_and(|field| field.focused())
             || input
                 .shortcuts
@@ -33,7 +34,7 @@ impl Editor {
         {
             return;
         }
-        let selection = self.selection(ui);
+        let selection = self.selection();
         let start = selection.start.min(selection.end);
         let end = selection.start.max(selection.end);
         if self.view == View::Live

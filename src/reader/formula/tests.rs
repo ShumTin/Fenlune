@@ -185,7 +185,7 @@ fn measured_formulas_wrap_without_colliding_and_cache_tracks_the_font_system() {
     let first = render("x");
     let again = render("x");
     assert!(Rc::ptr_eq(&first, &again));
-    fonts.replace_fonts(&style::fonts()).unwrap();
+    style::Families::default().install(&fonts).unwrap();
     assert!(!Rc::ptr_eq(&first, &render("x")));
     for n in 0..150 {
         render(&format!("x^{n}"));

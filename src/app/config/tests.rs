@@ -16,8 +16,10 @@ fn fresh_profile_does_not_create_settings_until_the_first_change() {
     let root = tempdir().unwrap();
     assert!(load(root.path()).warning.is_none());
     assert!(!root.path().join(NAME).exists());
-    update(root.path(), |config| config.use_tabs = true).unwrap();
-    assert!(load(root.path()).config.use_tabs);
+    update(root.path(), |config| config.wheel_zoom = true).unwrap();
+    assert!(load(root.path()).config.wheel_zoom);
+    let data = saved(root.path());
+    assert!(data.get("use_tabs").is_none() && data.get("indent_width").is_none());
     let names: Vec<_> = fs::read_dir(root.path())
         .unwrap()
         .map(|f| f.unwrap().file_name())

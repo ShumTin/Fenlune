@@ -1,7 +1,7 @@
 // 基于 Antheia 0.3.0 的 antheia-typeset 数学排版（Apache-2.0），源自 Winc。
 // Fenlune 改用 CPUI 原生字形测量和绘图，调整了接口、样式及错误处理。
 
-//! 公式的排版：把 [`antheia_md::math::parse`] 解析出的树排成一块（宽、基线上方的高、下方的深和要画的
+//! 公式的排版：把 [`winc_preview::markdown::math::parse`] 解析出的树排成一块（宽、基线上方的高、下方的深和要画的
 //! 项）。
 //!
 //! 按 TeX 的排版规则简化：符号按类别（普通、运算、关系……）在中间留不同宽的空，上下标、
@@ -12,10 +12,10 @@
 
 use super::{Item, Mode, Stroke};
 use crate::style::BODY;
-use antheia_md::math::{Accent, Class, Font, Grid, Node};
 use cpui::{Color, Font as Face, FontKind, Frame, Rect};
 use support::polyline;
 use support::{drawn_delimiter, italic_letter, letter, named_color, single_glyph, spacing};
+use winc_preview::markdown::math::{Accent, Class, Font, Grid, Node};
 
 /// 括号用放大的字绘制时的最大放大倍数（无量纲，相对于字的自然高度）；更高的括号画出来。
 const GLYPH_STRETCH: f32 = 2.2;

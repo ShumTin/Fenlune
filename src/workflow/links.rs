@@ -62,7 +62,7 @@ impl Fenlune {
                 }
             }
             Ok(Destination::Document(path, section)) => {
-                let from = self.location(ui);
+                let from = self.location();
                 self.open(path);
                 let offset = section
                     .filter(|_| matches!(self.flow, Flow::Idle))
@@ -71,7 +71,7 @@ impl Fenlune {
             }
             Ok(Destination::Heading(section)) => {
                 if let Some(at) = self.heading_offset(&section) {
-                    self.follow(self.location(ui), Some(at));
+                    self.follow(self.location(), Some(at));
                 }
             }
             Err(message) => self.flow = Flow::Notice(message.into()),

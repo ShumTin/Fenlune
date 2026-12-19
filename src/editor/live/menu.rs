@@ -1,6 +1,7 @@
 use cpui::{Id, Key, Response, Ui};
+use fenlune_editor::splice;
 
-use crate::editor::menu::{Context, Request, splice};
+use crate::editor::menu::{Context, Request};
 use crate::editor::table::cell_edit;
 
 use super::{Paragraph, Projection};

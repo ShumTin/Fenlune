@@ -195,7 +195,7 @@ impl<'a> Paragraph<'a> {
             if self.text.as_bytes()[start] == b'\t' {
                 end = start + 1;
                 let digit = self.fonts.measure(self.font, "0");
-                x = self.fonts.tab_stop(x, digit);
+                x = cpui_render::tab_stop(x, digit);
             } else {
                 if let Some(tab) = self.text[start..end].find('\t') {
                     end = start + tab;

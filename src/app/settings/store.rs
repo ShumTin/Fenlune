@@ -5,7 +5,7 @@ use cpui::{Action, Appearance, Shortcut};
 use crate::app::config::{self, Config, DEFAULT_FONT};
 use crate::app::shortcuts::Binding;
 use crate::document::images::Settings;
-use crate::editor::{EditorSettings, TAB_COLUMNS};
+use crate::editor::EditorSettings;
 use crate::file::trash::TrashSettings;
 use crate::file::{self, FileError};
 use crate::style::{Families, PageLayout};
@@ -60,12 +60,6 @@ pub(super) fn preferences(
         default_view: data.default_view,
         auto_pair: data.auto_pair,
         continue_lists: data.continue_lists,
-        use_tabs: data.use_tabs,
-        indent: if TAB_COLUMNS.contains(&data.indent_width) {
-            data.indent_width
-        } else {
-            crate::editor::DEFAULT_INDENT
-        },
         layout: PageLayout {
             width: data.body_width,
             spacing: data.line_spacing,
@@ -164,12 +158,6 @@ pub(super) fn save_editor(
     config::update(root, |data| {
         if settings.default_view != previous.default_view {
             data.default_view = settings.default_view;
-        }
-        if settings.use_tabs != previous.use_tabs {
-            data.use_tabs = settings.use_tabs;
-        }
-        if settings.indent != previous.indent {
-            data.indent_width = settings.indent;
         }
         if settings.auto_pair != previous.auto_pair {
             data.auto_pair = settings.auto_pair;

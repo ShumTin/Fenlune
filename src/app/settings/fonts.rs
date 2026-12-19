@@ -1,7 +1,7 @@
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 
-use cpui::{Align, Key, Ui};
+use cpui::{Align, Key, Sizing, Ui};
 use cpui_render::{FontFamily, installed_fonts};
 
 use crate::style::{Families, Icon, Palette, tooltip};
@@ -78,18 +78,21 @@ pub(super) struct Picker {
 
 impl Preferences {
     pub(in super::super) fn sync_fonts(&mut self, ui: &mut Ui<'_>) {
-        if self.applied_fonts == self.look.fonts {
-            return;
+        if self.applied_fonts != self.look.fonts {
+            self.applied_fonts = self.look.fonts.clone();
+            if self.applied_fonts.install(ui.font_system()).is_err() {
+                ui.toast("无法加载所选字体，暂时沿用原字体").warning();
+            } else {
+                ui.waker().wake();
+            }
         }
-        self.applied_fonts = self.look.fonts.clone();
-        if ui
-            .font_system()
-            .replace_fonts(&self.applied_fonts.font_set())
-            .is_err()
-        {
-            ui.toast("无法加载所选字体，暂时沿用原字体").warning();
-        }
-        ui.request_repaint();
+        // 各窗口独立跟踪重绘区域。字体变化不一定改变布局，固定宽度的文字也要重画。
+        let revision = ui.font_system().revision();
+        ui.stack().absolute().inset(0).children(|ui| {
+            ui.custom_area(0, Sizing::FILL, Sizing::FILL)
+                .pointer_events_none()
+                .revision(revision);
+        });
     }
 
     pub(super) fn font_dialog(&mut self, ui: &mut Ui<'_>, fonts: &mut Families) {
@@ -231,11 +234,16 @@ impl Picker {
                 let names: Vec<_> = families
                     .iter()
                     .filter(|family| self.category != Category::Mono || family.monospaced)
-                    .map(|family| family.name.as_str())
-                    .filter(|name| {
-                        store::valid_family(name)
-                            && (term.is_empty() || name.to_lowercase().contains(&term))
+                    .filter(|family| {
+                        store::valid_family(&family.name)
+                            && (term.is_empty()
+                                || family.name.to_lowercase().contains(&term)
+                                || family
+                                    .aliases
+                                    .iter()
+                                    .any(|alias| alias.to_lowercase().contains(&term)))
                     })
+                    .map(|family| family.name.as_str())
                     .collect();
                 if names.is_empty() {
                     ui.text("没有匹配的本机字体").muted();

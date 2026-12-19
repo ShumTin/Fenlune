@@ -47,8 +47,6 @@ fn tab_indentation_keeps_the_source_until_a_command_and_undoes_as_one_edit() {
     for view in [View::Live, View::Split, View::Source] {
         let raw = "第一行\n  第二行\n末行";
         let mut h = draft(raw);
-        h.app.tabs.editing.use_tabs = true;
-        h.app.tabs.editing.indent = 3;
         let editor = &mut h.app.tabs.current_mut().editor;
         editor.view = view;
         editor.reveal(0..raw.find("末行").unwrap());
@@ -56,8 +54,6 @@ fn tab_indentation_keeps_the_source_until_a_command_and_undoes_as_one_edit() {
         h.key(Key::Tab);
         let indented = "\t第一行\n\t  第二行\n末行";
         assert_eq!(h.app.tabs.current().document.source, indented, "{view:?}");
-        h.app.tabs.editing.indent = 8;
-        h.app.tabs.editing.use_tabs = false;
         h.settle();
         assert_eq!(h.app.tabs.current().document.source, indented);
         h.shortcut(Shortcut::new(Key::Tab).shift());
@@ -73,8 +69,6 @@ fn tab_indentation_keeps_the_source_until_a_command_and_undoes_as_one_edit() {
 fn fenced_code_preserves_real_tabs_across_enter_and_outdent() {
     let raw = "~~~rust\n  let n = 1;\n~~~";
     let mut h = draft(raw);
-    h.app.tabs.editing.use_tabs = true;
-    h.app.tabs.editing.indent = 4;
     h.app
         .tabs
         .current_mut()
@@ -96,17 +90,16 @@ fn fenced_code_preserves_real_tabs_across_enter_and_outdent() {
 }
 
 #[test]
-fn four_space_indentation_round_trips_ranges_without_changing_list_or_table_navigation() {
+fn tab_indentation_round_trips_backwards_selections_without_changing_list_or_table_navigation() {
     for view in [View::Live, View::Split, View::Source] {
         let raw = "第一行\n  第二行\n末行";
         let mut h = draft(raw);
-        h.app.tabs.editing.indent = 4;
         let editor = &mut h.app.tabs.current_mut().editor;
         editor.view = view;
         editor.reveal(raw.find("末行").unwrap()..0);
         h.settle();
         h.key(Key::Tab);
-        let indented = "    第一行\n      第二行\n末行";
+        let indented = "\t第一行\n\t  第二行\n末行";
         assert_eq!(h.app.tabs.current().document.source, indented, "{view:?}");
         h.key(Key::Undo);
         assert_eq!(h.app.tabs.current().document.source, raw);
@@ -117,13 +110,9 @@ fn four_space_indentation_round_trips_ranges_without_changing_list_or_table_navi
         assert_eq!(h.app.tabs.current().document.source, "第一行\n第二行\n末行");
     }
     let mut h = draft("- 甲\n- 乙");
-    h.app.tabs.editing.use_tabs = true;
-    h.app.tabs.editing.indent = 4;
     h.key(Key::Tab);
     assert_eq!(h.app.tabs.current().document.source, "- 甲\n  - 乙");
     let mut h = draft("| 甲 | 乙 |\n| --- | --- |");
-    h.app.tabs.editing.use_tabs = true;
-    h.app.tabs.editing.indent = 4;
     h.app.tabs.current_mut().editor.jump(2);
     h.settle();
     h.key(Key::Tab);
@@ -213,7 +202,7 @@ fn tab_indents_the_current_line_in_every_editor_without_moving_focus() {
         h.settle();
         h.key(Key::Tab);
         h.type_text("第一行");
-        assert_eq!(h.app.tabs.current().document.source, "  第一行", "{view:?}");
+        assert_eq!(h.app.tabs.current().document.source, "\t第一行", "{view:?}");
         h.shortcut(Shortcut::new(Key::Tab).shift());
         h.type_text("。\n甲乙");
         h.key(Key::Left);
@@ -221,7 +210,7 @@ fn tab_indents_the_current_line_in_every_editor_without_moving_focus() {
         h.type_text("🌙");
         assert_eq!(
             h.app.tabs.current().document.source,
-            "第一行。\n  甲🌙乙",
+            "第一行。\n\t甲🌙乙",
             "{view:?}"
         );
     }
@@ -237,9 +226,9 @@ fn tab_shifts_selected_lines_once_and_keeps_the_trailing_line_outside() {
         h.app.tabs.current_mut().editor.reveal(selection);
         h.settle();
         h.key(Key::Tab);
-        let shifted = "前言\n\n```rs\n  甲🌙\n    乙\n丙\n```";
+        let shifted = "前言\n\n```rs\n\t甲🌙\n\t  乙\n丙\n```";
         assert_eq!(h.app.tabs.current().document.source, shifted);
-        assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("🌙\n    乙\n"));
+        assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("🌙\n\t  乙\n"));
         h.key(Key::Undo);
         assert_eq!(h.app.tabs.current().document.source, raw);
         h.key(Key::Redo);
@@ -256,7 +245,7 @@ fn shift_tab_handles_hard_tabs_short_indents_and_unindented_text() {
     select_view(&mut h, "源码视图");
     h.key(Key::SelectAll);
     h.shortcut(Shortcut::new(Key::Tab).shift());
-    assert_eq!(h.app.tabs.current().document.source, "甲\n乙\n丙\n 丁");
+    assert_eq!(h.app.tabs.current().document.source, "甲\n乙\n丙\n丁");
     h.key(Key::Undo);
     assert_eq!(h.app.tabs.current().document.source, "\t甲\n 乙\n丙\n   丁");
 }

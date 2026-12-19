@@ -47,7 +47,7 @@ fn general_reset_covers_hidden_and_visible_groups_preserving_other_pages_and_fil
     assert_eq!(h.app.tabs.images.shared(), Some(photos.as_path()));
     assert_eq!(h.app.tabs.trash.directory.as_deref(), Some(trash.as_path()));
     let editor = h.app.tabs.editing;
-    assert_eq!(editor.indent, 4);
+    assert!(!editor.auto_pair);
     let button = h.get(Role::Button, GENERAL).rect();
     h.scroll_at((640., 500.), 0., 1200.);
     h.settle();
@@ -91,7 +91,7 @@ fn reset_stays_on_its_page_at_minimum_size_and_search_and_about_have_none() {
         let root = dir.path();
         crate::app::config::seed(
             root,
-            serde_json::json!({"indent_width":4,"confirm_delete":false,"shortcuts":{"copy":"none","bold":"none"}}),
+            serde_json::json!({"auto_pair":false,"confirm_delete":false,"shortcuts":{"copy":"none","bold":"none"}}),
         );
         let mut h = panel(root);
         h.resize(MIN.0, MIN.1);

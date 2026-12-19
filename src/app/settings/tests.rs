@@ -57,8 +57,6 @@ fn editor_controls_fit_a_short_window_without_changing_document_font_size() {
     let mut previous = h.get(Role::Label, "设置").rect();
     for (role, name) in [
         (Role::ComboBox, "默认打开视图"),
-        (Role::Switch, "使用制表符"),
-        (Role::Slider, "制表符宽度"),
         (Role::Switch, "自动配对 Markdown 符号"),
         (Role::Switch, "回车延续列表和引用"),
     ] {
@@ -116,7 +114,9 @@ fn editor_controls_persist_independently_and_reset_only_the_editor() {
     h.click(Role::Button, "编辑器");
     h.settle();
     assert!(h.find(Role::Button, "恢复编辑器默认值").is_none());
-    assert_eq!(h.all(Role::Switch).len(), 3);
+    assert_eq!(h.all(Role::Switch).len(), 2);
+    assert!(h.find(Role::Switch, "使用制表符").is_none());
+    assert!(h.find(Role::Slider, "制表符宽度").is_none());
     assert!(
         h.app
             .preferences
@@ -129,8 +129,7 @@ fn editor_controls_persist_independently_and_reset_only_the_editor() {
     h.settle();
     h.click(Role::ListBoxOption, "阅读视图");
     h.settle();
-    set_tab_width_four(&mut h);
-    for name in ["使用制表符", "自动配对 Markdown 符号", "回车延续列表和引用"] {
+    for name in ["自动配对 Markdown 符号", "回车延续列表和引用"] {
         h.click(Role::Switch, name);
         h.settle();
     }
@@ -141,8 +140,6 @@ fn editor_controls_persist_independently_and_reset_only_the_editor() {
             default_view: View::Read,
             auto_pair: false,
             continue_lists: false,
-            indent: 4,
-            use_tabs: true,
             ..EditorSettings::default()
         }
     );
@@ -518,11 +515,11 @@ fn failed_writes_leave_themes_sizes_and_image_settings_in_sync_with_disk() {
 }
 
 #[test]
-fn invalid_editor_fields_fall_back_without_discarding_the_valid_ones() {
+fn obsolete_tab_settings_are_ignored_without_discarding_other_fields() {
     let dir = tempdir().unwrap();
     crate::app::config::seed(
         dir.path(),
-        serde_json::json!({"indent_width":9,"auto_pair":false,"continue_lists":false}),
+        serde_json::json!({"indent_width":1,"use_tabs":false,"auto_pair":false,"continue_lists":false}),
     );
     assert_eq!(
         panel(dir.path()).app.tabs.editing,
@@ -542,12 +539,12 @@ fn enter_in_settings_search_scrolls_to_the_entire_stacked_row() {
     h.click(Role::Button, "编辑器");
     h.settle();
     h.shortcut(Shortcut::command('f'));
-    h.type_text("缩进宽度");
+    h.type_text("正文行距");
     h.settle();
     h.key(Key::Enter);
     h.settle();
-    let label = h.get(Role::Label, "制表符宽度").rect();
-    let control = h.get(Role::Slider, "制表符宽度").rect();
+    let label = h.get(Role::Label, "正文行距").rect();
+    let control = h.get(Role::ComboBox, "正文行距").rect();
     assert!(
         label.y > 40. && control.bottom() <= MIN.1,
         "{label:?} {control:?}"
@@ -582,8 +579,6 @@ fn search_reveals_editor_controls_at_minimum_size_with_large_text() {
         ),
         ("正文宽度", "正文宽度", Role::ComboBox, Target::BodyWidth),
         ("正文行距", "正文行距", Role::ComboBox, Target::LineSpacing),
-        ("使用制表符", "使用制表符", Role::Switch, Target::UseTabs),
-        ("缩进宽度", "制表符宽度", Role::Slider, Target::Indent),
     ] {
         h.shortcut(Shortcut::command('f'));
         h.type_text(term);
@@ -598,17 +593,6 @@ fn search_reveals_editor_controls_at_minimum_size_with_large_text() {
             "{name} {rect:?}"
         );
     }
-    set_tab_width_four(&mut h);
-}
-
-fn set_tab_width_four(h: &mut Harness<Fenlune>) {
-    h.click(Role::Slider, "制表符宽度");
-    h.key(Key::Home);
-    for _ in 0..3 {
-        h.key(Key::Right);
-    }
-    h.settle();
-    assert_eq!(h.app.tabs.editing.indent, 4);
 }
 
 #[test]

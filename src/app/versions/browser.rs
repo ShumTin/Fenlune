@@ -103,7 +103,7 @@ impl Fenlune {
         };
         if matches!(action, Some(Action::Restore))
             && let Some(comparison) = browser.preview.take()
-            && let Err(reason) = self.restore_snapshot(ui, browser.path, comparison)
+            && let Err(reason) = self.restore_snapshot(browser.path, comparison)
         {
             self.flow = Flow::Notice(reason);
         }
@@ -111,12 +111,7 @@ impl Fenlune {
         ui.request_repaint();
     }
 
-    fn restore_snapshot(
-        &mut self,
-        ui: &Ui<'_>,
-        path: PathBuf,
-        comparison: Comparison,
-    ) -> Result<(), String> {
+    fn restore_snapshot(&mut self, path: PathBuf, comparison: Comparison) -> Result<(), String> {
         let opened = self
             .tabs
             .open(&path, self.tabs.editing.default_view)
@@ -134,7 +129,7 @@ impl Fenlune {
         }
         // 只修改内存中的正文，保留文件格式和磁盘基线，下一次主动保存仍会核对外部修改。
         tab.editor
-            .restore_version(ui, &mut tab.document.source, &comparison.old);
+            .restore_version(&mut tab.document.source, &comparison.old);
         tab.document.mark_restored();
         tab.edited();
         Ok(())

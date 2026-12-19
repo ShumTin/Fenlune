@@ -2,6 +2,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use cpui::{Bitmap, ClipboardImage, CursorIcon, Key, Rect, Response, Ui};
+use fenlune_editor::splice;
 
 use crate::document::images;
 use crate::reader::Picture;
@@ -11,7 +12,7 @@ pub(crate) use self::cache::Cache as ImageCache;
 use self::cache::{Preview, Source};
 pub(crate) use self::viewer::ImagePreview;
 use super::link::image_reference;
-use super::menu::{Request, splice};
+use super::menu::Request;
 use super::{Editor, View};
 
 mod cache;
@@ -402,7 +403,7 @@ impl Editor {
         let (Some(input), Some(reader)) = (self.input, &self.reader) else {
             return false;
         };
-        let selected = self.selection(ui);
+        let selected = self.selection();
         let caret = selected.end;
         if selected.start != caret && !ui.input().shift {
             return false;

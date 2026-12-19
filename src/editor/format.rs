@@ -1,5 +1,7 @@
 use std::ops::Range;
 
+use fenlune_editor::{Edit, last_selected};
+
 use crate::reader::formula::Mode;
 use crate::reader::{Inline, InlineStyle, Reader};
 
@@ -17,22 +19,6 @@ pub(crate) enum Mark {
 }
 
 pub(super) const HEADINGS: [&str; 6] = ["# ", "## ", "### ", "#### ", "##### ", "###### "];
-
-pub(super) struct Edit {
-    pub target: Range<usize>,
-    pub text: String,
-    pub selection: Range<usize>,
-}
-
-// 正反向选择都不包含恰好停在行首的下一行。
-pub(super) fn last_selected(source: &str, range: &Range<usize>) -> usize {
-    let end = range.start.max(range.end);
-    if range.start != range.end && source[..end].ends_with('\n') {
-        end - 1
-    } else {
-        end
-    }
-}
 
 impl Mark {
     pub fn at(source: &str, range: &Range<usize>, reader: &Reader) -> Option<Self> {

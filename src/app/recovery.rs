@@ -142,7 +142,7 @@ impl Recovery {
                 }
             }
             if matches!(copy.state, State::Pending | State::Failed) {
-                copy.caret = tab.editor.caret(ui);
+                copy.caret = tab.editor.caret();
                 changed = true;
             }
         }

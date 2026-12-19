@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use cpui::{Key, Rect, Response, Ui};
+use cpui::{FontKind, Key, Rect, Response, Ui};
 
 use super::{Projection, line_metrics};
 
@@ -9,6 +9,7 @@ struct Edge {
     line: Range<usize>,
     caret: Rect,
     width: f32,
+    revision: u64,
 }
 
 pub(super) fn line_end(
@@ -16,6 +17,7 @@ pub(super) fn line_end(
     field: Option<Response>,
     projection: &Projection<'_>,
     selection: &Range<usize>,
+    body_font: FontKind,
 ) -> Option<Rect> {
     let previous = ui.local_mut("wrap-end", || None::<Edge>, Option::take);
     let field = field.filter(Response::focused)?;
@@ -23,26 +25,48 @@ pub(super) fn line_end(
     if input.pressed || !input.text.is_empty() || !input.preedit.is_empty() {
         return None;
     }
-    if previous.is_none() && !projection.mixed() && input.keys.as_slice() != [Key::End] {
+    if previous.is_none()
+        && !projection.uses_body_layout(body_font)
+        && input.keys.as_slice() != [Key::End]
+    {
         return None;
     }
     let width = field.rect().w;
     let advance = line_metrics(ui).1;
-    let mut edge = previous
-        .filter(|e| e.line.end == selection.end && e.width == width && e.caret.h == advance);
+    let revision = ui.font_system().revision();
+    let measure = |pos| {
+        projection
+            .wrap_end(ui, pos, width, advance)
+            .map(|(line, caret)| Edge {
+                line,
+                caret,
+                width,
+                revision,
+            })
+    };
+    let mut edge = previous.filter(|e| e.line.end == selection.end);
+    if let Some(e) = &edge
+        && (e.revision != revision || e.width != width || e.caret.h != advance)
+    {
+        // 字体或窗口改变后，用前一个字符重新定位。只有仍在同一折行边界时才保留行尾光标。
+        edge = projection
+            .text
+            .get(..selection.end)
+            .and_then(|text| text.char_indices().next_back())
+            .and_then(|(pos, _)| measure(pos))
+            .filter(|new| new.line.end == selection.end);
+    }
     match input.keys.as_slice() {
         &[key @ (Key::Home | Key::End | Key::Up | Key::Down)] if !input.command => {
             if key == Key::End && edge.is_none() {
-                edge = projection
-                    .wrap_end(ui, selection.end, width, advance)
-                    .map(|(line, caret)| Edge { line, caret, width });
+                edge = measure(selection.end);
             }
             let pos = match (&edge, key) {
                 (Some(e), Key::End) => e.line.end,
                 (Some(e), Key::Home) => e.line.start,
-                _ if !projection.mixed() => return None,
+                _ if !projection.uses_body_layout(body_font) => return None,
                 _ => {
-                    // 混排行的行首、行尾和上下移动都使用真实字宽。
+                    // 正文的行首、行尾和上下移动都使用真实字宽。
                     let (caret, line) = match &edge {
                         Some(e) => (e.caret, e.line.clone()),
                         None => projection.cursor(ui, selection.end, width, advance),

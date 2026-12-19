@@ -1,12 +1,13 @@
 use std::ops::Range;
 
 use cpui::{Key, KeyCode, Shortcut, Ui};
+use fenlune_editor::splice;
 
 use crate::app::shortcuts::Binding;
 use crate::reader::{InlineStyle, Reader};
 
 use super::inline::Projection;
-use super::menu::{Request, splice};
+use super::menu::Request;
 use super::table::cell_edit;
 use super::{Editor, ImageAction, View, insert};
 
@@ -112,7 +113,7 @@ impl Editor {
         if plain && native {
             return;
         }
-        let selection = self.selection(ui);
+        let selection = self.selection();
         let target = selection.start.min(selection.end)..selection.start.max(selection.end);
         let reader = self.reader.get_or_insert_with(|| Reader::parse(source));
         let clipboard = (!native && input.text.is_empty())

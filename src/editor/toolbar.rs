@@ -1,4 +1,4 @@
-use cpui::{Align, Theme, Ui};
+use cpui::{Align, Side, Theme, Ui};
 
 use crate::app::Directions;
 use crate::app::shortcuts::Binding;
@@ -10,7 +10,7 @@ use crate::workflow::{Command, ExportFormat};
 use super::format::{HEADINGS, Mark};
 use super::insert::Insert;
 use super::menu::HEADING_ICONS;
-use super::{EditCommand, Editor, HistoryAction, View};
+use super::{EditCommand, Editor, PendingEdit, View};
 
 const HEADING_LABELS: [&str; 6] = [
     "一级标题",
@@ -86,7 +86,16 @@ impl Editor {
                     let more = Icon::ELLIPSIS_VERTICAL
                         .small_button(ui, "更多操作")
                         .response();
+                    // 短窗在按钮左侧使用完整的垂直空间，避免末项被下方的滚动视口截断。
+                    let side = if ui.window_size().1
+                        < more.rect().bottom() + ui.theme().row_height * 10. + 56.
+                    {
+                        Side::Left
+                    } else {
+                        Side::Bottom
+                    };
                     ui.popover(&more)
+                        .side(side)
                         .align(Align::End)
                         .children(|ui| {
                             let mut menu = ui.theme();
@@ -115,15 +124,15 @@ impl Editor {
                 "撤销",
                 Icon::UNDO_2,
                 Binding::Undo,
-                self.history.can_undo(),
-                HistoryAction::Undo,
+                self.core.can_undo(),
+                PendingEdit::Undo,
             ),
             (
                 "重做",
                 Icon::REDO_2,
                 Binding::Redo,
-                self.history.can_redo(),
-                HistoryAction::Redo,
+                self.core.can_redo(),
+                PendingEdit::Redo,
             ),
         ] {
             if icon
@@ -132,7 +141,7 @@ impl Editor {
                 .disabled(!enabled)
                 .clicked()
             {
-                self.history_action = Some(action);
+                self.pending_edit = Some(action);
             }
         }
         let line = ui.theme().border;

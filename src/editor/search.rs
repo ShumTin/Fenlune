@@ -1,6 +1,7 @@
 use std::ops::Range;
 
 use cpui::{Key, Response, Theme, Ui};
+use fenlune_editor::Edit;
 
 use crate::reader::TextHighlight;
 use crate::style::{Icon, Palette, tooltip};
@@ -317,7 +318,7 @@ impl Search {
         (first..cursor, text)
     }
 
-    fn replace_row(&mut self, ui: &mut Ui<'_>, source: &str, input: &Response) -> bool {
+    fn replace_row(&mut self, ui: &mut Ui<'_>, source: &str) -> Option<Edit> {
         let replace = Icon::REPLACE.bitmap(ui, Palette::get(ui).muted);
         let field = ui
             .text_input(&mut self.replacement)
@@ -343,7 +344,7 @@ impl Search {
             .disabled(disabled)
             .clicked();
         if disabled {
-            return false;
+            return None;
         }
         let (range, text) = if all {
             self.replace_all(source)
@@ -352,26 +353,25 @@ impl Search {
         {
             (range, self.replacement.clone())
         } else {
-            return false;
+            return None;
         };
-        self.resume_at = Some(if all {
-            range.start
-        } else {
-            range.start + text.len()
-        });
-        if source[range.clone()] != text {
-            if self.selection_only
-                && let Some(scope) = &self.selection
-            {
-                self.replaced_selection = Some(scope.start..scope.end - range.len() + text.len());
-            }
-            ui.replace_text(input, range, &text);
+        let caret = range.start + text.len();
+        self.resume_at = Some(if all { range.start } else { caret });
+        if self.selection_only
+            && let Some(scope) = &self.selection
+            && source[range.clone()] != text
+        {
+            self.replaced_selection = Some(scope.start..scope.end - range.len() + text.len());
         }
         self.matches.clear();
         self.ends.clear();
         // 连续按回车替换时保持输入框焦点，避免下一次回车在正文中插入换行。
         self.focused = field.submitted();
-        true
+        Some(Edit {
+            target: range,
+            text,
+            selection: caret..caret,
+        })
     }
 }
 
@@ -381,7 +381,7 @@ impl Editor {
             self.view = View::Source;
         }
         self.active = None;
-        self.history.split();
+        self.core.split();
         self.search.mode = Some(Mode::Find);
         self.search.opening = true;
     }
@@ -410,8 +410,9 @@ impl Editor {
             self.search.close();
             self.activate();
         } else if mode == Mode::Replace
-            && search_row(ui, |ui| self.search.replace_row(ui, source, &input))
+            && let Some(edit) = search_row(ui, |ui| self.search.replace_row(ui, source))
         {
+            self.apply_edit(ui, edit);
             self.activate();
         }
         let line = ui.theme().border;

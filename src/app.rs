@@ -191,7 +191,7 @@ impl Fenlune {
                 }
                 Err(err) => self.flow = Flow::Notice(format!("无法在该文件夹中新建文件。\n{err}")),
             },
-            SideAction::Jump(offset) => self.follow(self.location(ui), Some(offset)),
+            SideAction::Jump(offset) => self.follow(self.location(), Some(offset)),
             SideAction::Error(message) => self.flow = Flow::Notice(message),
         }
     }
@@ -209,7 +209,7 @@ impl Fenlune {
                     tab.id,
                     || tab.editor.outline(&tab.document.source),
                     tab.revision,
-                    tab.editor.caret(ui),
+                    tab.editor.caret(),
                 );
                 ui.row().w_fill().h(1).bg(colors.line);
                 let trash = ui
@@ -305,7 +305,7 @@ impl Fenlune {
                 ui.spacer();
                 ui.text(format_args!("{} 字", tab.characters));
                 if width >= 475. {
-                    let (row, col) = tab.position(tab.editor.caret(ui));
+                    let (row, col) = tab.position(tab.editor.caret());
                     ui.text(format_args!("行 {row}，列 {col}"));
                     ui.text(tab.document.encoding());
                 }
@@ -365,6 +365,7 @@ impl Fenlune {
                                         ui,
                                         source,
                                         previous,
+                                        self.preferences.look.fonts.body_kind(),
                                         &mut self.title,
                                         &mut gallery,
                                     ) {
@@ -372,7 +373,7 @@ impl Fenlune {
                                         tab.apply_edit(change);
                                     }
                                 } else {
-                                    tab.editor.inactive(ui, &mut tab.document.source);
+                                    tab.editor.inactive(ui);
                                 }
                             });
                         }
@@ -433,6 +434,7 @@ impl Fenlune {
             self.pending = Some(DocumentAction::View(self.tabs.current().editor.view.next()));
         }
         if !editing(ui)
+            && !self.tabs.current().editor.pending_input
             && let Some(action) = self.pending.as_ref()
         {
             ui.clear_focus();
@@ -487,7 +489,7 @@ impl Fenlune {
         let previous = self.tabs.current().editor.view;
         // 即时段落在本轮提交文字，CPUI 在同帧下一轮才把修改写进全文。
         // 先让输入控件接收文字，避免切换、保存或关闭读到旧内容。
-        let committing = editing(ui);
+        let committing = editing(ui) || self.tabs.current().editor.pending_input;
         self.prepare_view(ui);
         let mut side = None;
         let tabs = self.tabs.pages.iter().map(Tab::info).collect::<Vec<_>>();
@@ -611,7 +613,6 @@ impl App for Fenlune {
 
     fn ui(&mut self, ui: &mut Ui<'_>) {
         self.preferences.sync_fonts(ui);
-        ui.font_system().set_tab_columns(self.tabs.editing.indent);
         #[cfg(windows)]
         icon::install(ui);
         if ui.keymap() != &self.preferences.keymap {

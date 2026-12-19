@@ -248,7 +248,7 @@ impl Fenlune {
                 let target = Picker::Image {
                     id,
                     revision: tab.revision,
-                    placement: ImagePlacement::Insert(tab.editor.selection(ui)),
+                    placement: ImagePlacement::Insert(tab.editor.selection()),
                 };
                 self.pick(ui, target);
             }
