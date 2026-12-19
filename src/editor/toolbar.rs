@@ -7,32 +7,46 @@ use crate::reader::html::Html;
 use crate::style::{Icon, Palette, menu_row, tooltip};
 use crate::workflow::{Command, ExportFormat};
 
-use super::format::{HEADINGS, Mark};
+use super::format::Mark;
 use super::insert::Insert;
-use super::menu::HEADING_ICONS;
+use super::menu::HEADING_ITEMS;
 use super::{EditCommand, Editor, PendingEdit, View};
 
-const HEADING_LABELS: [&str; 6] = [
-    "一级标题",
-    "二级标题",
-    "三级标题",
-    "四级标题",
-    "五级标题",
-    "六级标题",
+const EMPHASIS: [(Icon, &str, Mark, Binding); 2] = [
+    (Icon::BOLD, "加粗", Mark::Inline("**"), Binding::Bold),
+    (Icon::ITALIC, "斜体", Mark::Inline("*"), Binding::Italic),
 ];
 
-const EMPHASIS: [(Icon, &str, Mark); 2] = [
-    (Icon::BOLD, "加粗", Mark::Inline("**")),
-    (Icon::ITALIC, "斜体", Mark::Inline("*")),
-];
-
-const MORE_MARKS: [(Icon, &str, Mark); 3] = [
-    (Icon::TEXT_QUOTE, "引用", Mark::Quote),
-    (Icon::LIST, "无序列表", Mark::Bullet),
-    (Icon::CODE_XML, "行内代码", Mark::Inline("`")),
+const MORE_MARKS: [(Icon, &str, Mark, Binding); 3] = [
+    (Icon::TEXT_QUOTE, "引用", Mark::Quote, Binding::Quote),
+    (Icon::LIST, "无序列表", Mark::Bullet, Binding::Bullet),
+    (
+        Icon::CODE_XML,
+        "行内代码",
+        Mark::Inline("`"),
+        Binding::InlineCode,
+    ),
 ];
 
 impl View {
+    fn binding(self) -> Binding {
+        match self {
+            Self::Live => Binding::LiveView,
+            Self::Read => Binding::ReadView,
+            Self::Split => Binding::SplitView,
+            Self::Source => Binding::SourceView,
+        }
+    }
+
+    pub(crate) fn shortcut(self, ui: &Ui<'_>) -> Option<Self> {
+        if Binding::View.pressed(ui) {
+            return Some(self.next());
+        }
+        [Self::Live, Self::Read, Self::Split, Self::Source]
+            .into_iter()
+            .find(|&view| view != self && view.binding().pressed(ui))
+    }
+
     fn title(self) -> &'static str {
         match self {
             Self::Live => "编辑视图",
@@ -162,7 +176,8 @@ impl Editor {
             self.execute(ui, source, EditCommand::Link);
         }
         let image = Icon::IMAGE
-            .small_button(ui, "插入图片")
+            .small_button(ui, Binding::Image.hint(ui, "插入图片"))
+            .aria_label("插入图片")
             .clicked()
             .then_some(Command::InsertImage);
         if Icon::TABLE
@@ -234,8 +249,10 @@ impl Editor {
         for view in [View::Read, View::Source, View::Split] {
             let selected = self.view == view;
             if menu_row(ui, selected.then_some(Icon::CHECK), |ui| {
+                let shortcut = view.binding().key(ui);
                 view.icon()
                     .menu(ui, view.title())
+                    .when_some(shortcut, |item, key| item.shortcut(key))
                     .checked(selected)
                     .clicked()
             }) {
@@ -244,14 +261,16 @@ impl Editor {
             }
         }
         ui.menu_separator();
-        if Icon::SQUARE_CHECK.menu(ui, "检查当前文稿").clicked() {
+        let check = Binding::CheckDocument.key(ui);
+        if Icon::SQUARE_CHECK
+            .menu(ui, "检查当前文稿")
+            .when_some(check, |item, key| item.shortcut(key))
+            .clicked()
+        {
             action = Some(Command::CheckDocument);
         }
-        for format in [
-            ExportFormat::Pdf,
-            ExportFormat::Html(Html::Standard),
-            ExportFormat::Html(Html::Offline),
-        ] {
+        for (format, binding) in ExportFormat::COMMANDS {
+            let shortcut = binding.key(ui);
             let hint = match format {
                 ExportFormat::Html(Html::Standard) => Some("打开页面时浏览器可能加载网络图片"),
                 ExportFormat::Html(Html::Offline) => Some("嵌入本地图片，网络图片保留为链接"),
@@ -259,6 +278,7 @@ impl Editor {
             };
             let button = Icon::FILE_DOWN
                 .menu(ui, format.label())
+                .when_some(shortcut, |item, key| item.shortcut(key))
                 .when_some(hint, |item, hint| item.aria_description(hint))
                 .response();
             if let Some(hint) = hint {
@@ -283,8 +303,10 @@ impl Editor {
             }
         }
         ui.menu_separator();
+        let reveal = Binding::Reveal.key(ui);
         if Icon::FOLDER_OPEN
             .menu(ui, "在系统资源管理器中显示")
+            .when_some(reveal, |item, key| item.shortcut(key))
             .disabled(document.path.is_none())
             .clicked()
         {
@@ -296,9 +318,14 @@ impl Editor {
 
 fn headings(ui: &mut Ui<'_>) -> Option<Mark> {
     let mut chosen = None;
-    for ((label, prefix), icon) in HEADING_LABELS.into_iter().zip(HEADINGS).zip(HEADING_ICONS) {
-        if icon.menu(ui, label).clicked() {
-            chosen = Some(Mark::Heading(prefix));
+    for (_, icon, mark, binding) in HEADING_ITEMS {
+        let shortcut = binding.key(ui);
+        if icon
+            .menu(ui, binding.label())
+            .when_some(shortcut, |item, key| item.shortcut(key))
+            .clicked()
+        {
+            chosen = Some(mark);
         }
     }
     chosen
@@ -312,10 +339,14 @@ fn highlight(ui: &mut Ui<'_>) -> Option<Mark> {
         .then_some(Mark::Inline("=="))
 }
 
-fn mark_buttons(ui: &mut Ui<'_>, items: &[(Icon, &str, Mark)]) -> Option<Mark> {
+fn mark_buttons(ui: &mut Ui<'_>, items: &[(Icon, &str, Mark, Binding)]) -> Option<Mark> {
     let mut chosen = None;
-    for &(icon, label, mark) in items {
-        if icon.small_button(ui, label).clicked() {
+    for &(icon, label, mark, binding) in items {
+        if icon
+            .small_button(ui, binding.hint(ui, label))
+            .aria_label(label)
+            .clicked()
+        {
             chosen = Some(mark);
         }
     }
@@ -340,8 +371,13 @@ fn narrow_marks(ui: &mut Ui<'_>) -> Option<Mark> {
                 let image = Icon::HEADING_1.bitmap(ui, ui.theme().foreground);
                 ui.submenu("标题").icon(&image).children(headings).flatten()
             });
-            for (icon, label, mark) in EMPHASIS.into_iter().chain(MORE_MARKS) {
-                if icon.menu(ui, label).clicked() {
+            for (icon, label, mark, binding) in EMPHASIS.into_iter().chain(MORE_MARKS) {
+                let shortcut = binding.key(ui);
+                if icon
+                    .menu(ui, label)
+                    .when_some(shortcut, |item, key| item.shortcut(key))
+                    .clicked()
+                {
                     chosen = Some(mark);
                 }
             }

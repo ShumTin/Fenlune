@@ -135,7 +135,7 @@ impl Command {
     }
 }
 
-pub(crate) fn commands() -> [(Command, &'static str, Icon, Binding); 7] {
+pub(crate) fn commands() -> [(Command, &'static str, Icon, Binding); 8] {
     [
         (Command::New, "新建", Icon::FILE_PLUS, Binding::New),
         (Command::Open, "打开…", Icon::FOLDER_OPEN, Binding::Open),
@@ -147,17 +147,32 @@ pub(crate) fn commands() -> [(Command, &'static str, Icon, Binding); 7] {
         ),
         (Command::Save, "保存", Icon::SAVE, Binding::Save),
         (Command::SaveAs, "另存为…", Icon::FILES, Binding::SaveAs),
+        (
+            Command::History,
+            "历史版本",
+            Icon::ROTATE_CCW,
+            Binding::History,
+        ),
         (Command::Close, "关闭标签", Icon::X, Binding::Close),
         (Command::Settings, "设置", Icon::SETTINGS, Binding::Settings),
     ]
 }
 
 pub(crate) fn shortcut(ui: &Ui<'_>) -> Option<Command> {
-    if Binding::Find.pressed(ui) {
-        return Some(Command::Find);
+    for (binding, command) in [
+        (Binding::Find, Command::Find),
+        (Binding::Replace, Command::Replace),
+        (Binding::CheckDocument, Command::CheckDocument),
+        (Binding::Reveal, Command::Reveal),
+    ] {
+        if binding.pressed(ui) {
+            return Some(command);
+        }
     }
-    if Binding::Replace.pressed(ui) {
-        return Some(Command::Replace);
+    for (format, binding) in ExportFormat::COMMANDS {
+        if binding.pressed(ui) {
+            return Some(Command::Export(format));
+        }
     }
     commands()
         .into_iter()
@@ -173,14 +188,6 @@ pub(crate) fn file_menu(ui: &mut Ui<'_>, tab: &TabInfo<'_>) -> Option<Command> {
     let mut command = None;
     ui.dropdown_menu(&trigger).children(|ui| {
         for (action, label, icon, binding) in commands() {
-            if action == Command::Close
-                && Icon::ROTATE_CCW
-                    .menu(ui, "历史版本")
-                    .disabled(tab.start)
-                    .clicked()
-            {
-                command = Some(Command::History);
-            }
             if action == Command::Settings {
                 ui.menu_separator();
             }

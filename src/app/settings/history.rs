@@ -14,7 +14,7 @@ const OFF_HINT: &str = "已有版本仍可查看和恢复，按原策略到期�
 
 impl Panel {
     pub(super) fn history_settings(&mut self, ui: &mut Ui<'_>, settings: &mut Settings) {
-        heading(ui, "历史版本");
+        heading(ui, "快照与保留策略");
         group(ui, |ui| {
             let mut info = None;
             let hint = if settings.enabled {

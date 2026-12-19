@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use cpui::Ui;
 
 use crate::app::Fenlune;
+use crate::app::shortcuts::Binding;
 use crate::file::{Control, Export, FileError, StagedExport};
 use crate::reader::html::Html;
 use crate::reader::pdf;
@@ -27,6 +28,12 @@ pub(crate) enum Format {
 }
 
 impl Format {
+    pub(crate) const COMMANDS: [(Self, Binding); 3] = [
+        (Self::Pdf, Binding::ExportPdf),
+        (Self::Html(Html::Standard), Binding::ExportHtml),
+        (Self::Html(Html::Offline), Binding::ExportOffline),
+    ];
+
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Pdf => "导出为 PDF",

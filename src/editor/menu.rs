@@ -7,17 +7,20 @@ use crate::app::shortcuts::Binding;
 use crate::reader::{Reader, hit};
 use crate::style::{Icon, menu_row, tooltip};
 
+use super::commands::LineAction;
 use super::format::{HEADINGS, Mark};
 use super::insert::Insert;
 use super::link::Link;
 use super::live::line_metrics;
-use super::table::Position;
+use super::table::{Position, TableAction};
 use super::{Editor, ImageAction, PendingEdit, View, paste, source_bounds};
 
 #[derive(Clone, Copy)]
 pub(crate) enum EditCommand {
     Format(Mark),
     Insert(Insert),
+    Lines(LineAction),
+    Table(TableAction),
     Link,
 }
 
@@ -115,14 +118,63 @@ fn formats() -> [Item; 5] {
     ]
 }
 
-pub(super) const HEADING_ICONS: [Icon; 6] = [
-    Icon::HEADING_1,
-    Icon::HEADING_2,
-    Icon::HEADING_3,
-    Icon::HEADING_4,
-    Icon::HEADING_5,
-    Icon::HEADING_6,
+pub(super) const HEADING_ITEMS: [(&str, Icon, Mark, Binding); 6] = [
+    (
+        "1级标题",
+        Icon::HEADING_1,
+        Mark::Heading(HEADINGS[0]),
+        Binding::Heading1,
+    ),
+    (
+        "2级标题",
+        Icon::HEADING_2,
+        Mark::Heading(HEADINGS[1]),
+        Binding::Heading2,
+    ),
+    (
+        "3级标题",
+        Icon::HEADING_3,
+        Mark::Heading(HEADINGS[2]),
+        Binding::Heading3,
+    ),
+    (
+        "4级标题",
+        Icon::HEADING_4,
+        Mark::Heading(HEADINGS[3]),
+        Binding::Heading4,
+    ),
+    (
+        "5级标题",
+        Icon::HEADING_5,
+        Mark::Heading(HEADINGS[4]),
+        Binding::Heading5,
+    ),
+    (
+        "6级标题",
+        Icon::HEADING_6,
+        Mark::Heading(HEADINGS[5]),
+        Binding::Heading6,
+    ),
 ];
+
+fn paragraph_items() -> impl Iterator<Item = (&'static str, Icon, Mark, Binding)> {
+    [
+        ("无序列表", Icon::LIST, Mark::Bullet, Binding::Bullet),
+        (
+            "有序列表",
+            Icon::LIST_ORDERED,
+            Mark::Ordered,
+            Binding::Ordered,
+        ),
+        ("任务列表", Icon::SQUARE_CHECK, Mark::Task, Binding::Task),
+    ]
+    .into_iter()
+    .chain(HEADING_ITEMS)
+    .chain([
+        ("正文", Icon::ALIGN_LEFT, Mark::Text, Binding::Paragraph),
+        ("引用", Icon::QUOTE, Mark::Quote, Binding::Quote),
+    ])
+}
 
 fn paragraphs(ui: &mut Ui<'_>, context: &Context<'_>) -> Option<EditCommand> {
     let current = Mark::at(context.source, &context.selection, context.reader);
@@ -131,25 +183,17 @@ fn paragraphs(ui: &mut Ui<'_>, context: &Context<'_>) -> Option<EditCommand> {
         && context.reader.block_at(context.selection.start)
             == context.reader.block_at(context.selection.end);
     let mut choice = None;
-    for (label, icon, mark) in [
-        ("无序列表", Icon::LIST, Mark::Bullet),
-        ("有序列表", Icon::LIST_ORDERED, Mark::Ordered),
-        ("任务列表", Icon::SQUARE_CHECK, Mark::Task),
-        ("1级标题", HEADING_ICONS[0], Mark::Heading(HEADINGS[0])),
-        ("2级标题", HEADING_ICONS[1], Mark::Heading(HEADINGS[1])),
-        ("3级标题", HEADING_ICONS[2], Mark::Heading(HEADINGS[2])),
-        ("4级标题", HEADING_ICONS[3], Mark::Heading(HEADINGS[3])),
-        ("5级标题", HEADING_ICONS[4], Mark::Heading(HEADINGS[4])),
-        ("6级标题", HEADING_ICONS[5], Mark::Heading(HEADINGS[5])),
-        ("正文", Icon::ALIGN_LEFT, Mark::Text),
-        ("引用", Icon::QUOTE, Mark::Quote),
-    ] {
+    for (label, icon, mark, binding) in paragraph_items() {
         if matches!(mark, Mark::Heading("# ") | Mark::Quote) {
             ui.menu_separator();
         }
         let selected = current == Some(mark);
         if menu_row(ui, selected.then_some(Icon::CHECK), |ui| {
-            let button = icon.menu(ui, label).disabled(disabled);
+            let shortcut = binding.key(ui);
+            let button = icon
+                .menu(ui, label)
+                .when_some(shortcut, |item, key| item.shortcut(key))
+                .disabled(disabled);
             if selected {
                 button.aria_description("当前段落类型").clicked()
             } else {
@@ -324,7 +368,7 @@ pub(super) fn title_menu(ui: &mut Ui<'_>, field: &Response, name: &str) -> bool 
             ui,
             name,
             &range,
-            |binding, _| Some(binding.default_key()),
+            |binding, _| binding.default_key(),
             |ui, _| ui.clipboard_text(),
         )
     }) else {
@@ -445,7 +489,7 @@ impl Editor {
             };
             if original.key(ui) == Some(chord)
                 || chord == Shortcut::command('z').shift()
-                    && Binding::Redo.key(ui) == Some(Binding::Redo.default_key())
+                    && Binding::Redo.key(ui) == Binding::Redo.default_key()
                     && !Binding::all().iter().any(|b| ui.key_for(*b) == Some(chord))
             {
                 return;
@@ -489,13 +533,22 @@ impl Editor {
         }
     }
 
-    // 先取出会被原生复制或粘贴占用的格式命令，保留选区与剪贴板。
+    // 先取出会被原生方向键、复制或粘贴占用的命令，保留选区与剪贴板。
     pub(crate) fn take_input_shortcut(&self, ui: &mut Ui<'_>) -> Option<EditCommand> {
+        if !self.accepts_shortcut(ui) {
+            return None;
+        }
+        if let &[chord] = ui.input().shortcuts.as_slice()
+            && let KeyCode::Named(key @ (Key::Up | Key::Down)) = chord.key
+            && let Some(action) = LineAction::shortcut(ui)
+        {
+            ui.take_key(key);
+            return Some(EditCommand::Lines(action));
+        }
         if super::paste::displaced_text(ui) {
             return self.shortcut(ui);
         }
-        if !self.search.focused
-            && ui.input().shortcuts.contains(&Binding::Code.key(ui)?)
+        if ui.input().shortcuts.contains(&Binding::Code.key(ui)?)
             && ui.key_pressed_on(&self.editing_field()?, Key::Copy)
         {
             ui.take_key(Key::Copy);
@@ -504,16 +557,25 @@ impl Editor {
         None
     }
 
+    pub(crate) fn accepts_shortcut(&self, ui: &Ui<'_>) -> bool {
+        !ui.input().shortcuts.is_empty()
+            && ui.input().preedit.is_empty()
+            && !self.search.focused
+            && self.editing_field().is_some_and(|field| field.focused())
+    }
+
     pub(crate) fn shortcut(&self, ui: &Ui<'_>) -> Option<EditCommand> {
-        if self.search.focused
-            || !self.editing_field().is_some_and(|field| field.focused())
-            || !ui.input().preedit.is_empty()
-            || ui.input().shortcuts.is_empty()
-        {
-            return None;
-        }
         if Binding::Link.pressed(ui) {
             return Some(EditCommand::Link);
+        }
+        if let Some(action) = LineAction::shortcut(ui) {
+            return Some(EditCommand::Lines(action));
+        }
+        if let Some(action) = TableAction::shortcut(ui) {
+            return Some(EditCommand::Table(action));
+        }
+        if let Some((_, _, mark, _)) = paragraph_items().find(|item| item.3.pressed(ui)) {
+            return Some(EditCommand::Format(mark));
         }
         insertions()
             .into_iter()
@@ -548,6 +610,9 @@ impl Editor {
                 let reader = self.reader.get_or_insert_with(|| Reader::parse(source));
                 match command {
                     EditCommand::Format(mark) => mark.apply(source, selection, reader),
+                    EditCommand::Lines(action) => action.apply(source, selection, reader),
+                    EditCommand::Table(action) => Position::at(reader, &selection)
+                        .and_then(|pos| pos.edit(source, &selection, action)),
                     EditCommand::Insert(insert) => {
                         // 表头和分隔行必须相邻，块级内容统一插到整张表下方。
                         let target = Position::at(reader, &selection)

@@ -4,7 +4,7 @@ use fenlune::integration::{Association, Status};
 
 use crate::workflow::Reveal;
 
-use super::{Panel, Target, group};
+use super::{Panel, Target, group, heading};
 
 pub(super) const PROMPT: &str = "markdown-association";
 
@@ -50,7 +50,7 @@ fn description(edition: Edition, state: &Result<Status, String>) -> (String, &'s
 
 impl Panel {
     pub(super) fn association_row(&mut self, ui: &mut Ui<'_>, edition: Option<Edition>) {
-        ui.row().h(18);
+        heading(ui, "打开方式");
         let title = "Markdown 文件关联";
         let Some(edition) = edition else {
             group(ui, |ui| {
@@ -72,16 +72,12 @@ impl Panel {
         let mut clicked = false;
         group(ui, |ui| {
             self.setting(ui, Target::Association, title, &hint, |ui| {
-                let narrow = ui.available_width() < 205. * ui.theme().text_scale;
-                ui.row()
-                    .gap(7)
-                    .when(narrow, |row| row.flex_col().items_start())
-                    .children(|ui| {
-                        if registered {
-                            defaults = ui.button("默认应用…").outline().disabled(opening).clicked();
-                        }
-                        clicked = ui.button(action).outline().clicked();
-                    });
+                ui.row().gap(7).flex_wrap().children(|ui| {
+                    if registered {
+                        defaults = ui.button("默认应用…").outline().disabled(opening).clicked();
+                    }
+                    clicked = ui.button(action).outline().clicked();
+                });
             });
         });
         if defaults {

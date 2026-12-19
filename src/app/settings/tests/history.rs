@@ -8,7 +8,7 @@ use crate::app::versions::{Policy, Settings};
 use crate::app::{Fenlune, config};
 use crate::workflow::Flow;
 
-use super::{MIN, panel};
+use super::{MIN, Page, Target, panel};
 
 const INFO: &str = "了解保留方式";
 const TITLE: &str = "历史版本如何保留？";
@@ -28,9 +28,53 @@ fn choose(h: &mut Harness<Fenlune>, field: &str, option: &str) {
     h.settle();
 }
 
-fn bottom(h: &mut Harness<Fenlune>) {
-    h.scroll_at((660., 550.), 0., 3000.);
+fn open_history(h: &mut Harness<Fenlune>) {
+    h.click(Role::Button, "历史版本");
     h.settle();
+}
+
+#[test]
+fn search_follows_the_active_retention_policy_without_enabling_hidden_options() {
+    let dir = tempdir().unwrap();
+    for (policy, enabled, query, label, target) in [
+        ("tiered", true, "保留时间", "最长保留时间", Target::Lifetime),
+        ("fixed", true, "保留时间", "保留时间", Target::Lifetime),
+        ("fixed", true, "间隔", "快照间隔", Target::Interval),
+        ("tiered", false, "快照间隔", "保留方式", Target::History),
+        ("fixed", false, "保留时间", "保留方式", Target::History),
+    ] {
+        config::seed(
+            dir.path(),
+            serde_json::json!({"history":{"enabled":enabled,"policy":policy}}),
+        );
+        let path = dir.path().join(config::NAME);
+        let before = fs::read(&path).unwrap();
+        let mut h = panel(dir.path());
+        h.resize(MIN.0, MIN.1);
+        h.ctx.set_text_scale(TextScale::Fixed(2.));
+        h.shortcut(Shortcut::command('f'));
+        h.type_text(query);
+        h.settle();
+        let result = if enabled {
+            label
+        } else {
+            "历史版本 · 保留方式"
+        };
+        assert_eq!(
+            h.get(Role::Button, result).node.description(),
+            Some("历史版本")
+        );
+        h.key(Key::Enter);
+        h.settle();
+        assert!(h.app.preferences.panel.page == Page::History);
+        assert!(h.app.preferences.panel.highlighted(target));
+        let rect = h.get(Role::ComboBox, label).rect();
+        assert!(
+            rect.y > 40. && rect.bottom() <= MIN.1 && rect.right() < MIN.0,
+            "{query} {rect:?}"
+        );
+        assert_eq!(fs::read(path).unwrap(), before);
+    }
 }
 
 #[test]
@@ -44,7 +88,6 @@ fn retention_choices_remember_both_positive_durations_and_reset_as_a_group() {
         locate(&mut h, query);
         h.get(Role::ComboBox, "保留方式");
     }
-    bottom(&mut h);
     choose(&mut h, "最长保留时间", "180 天");
     choose(&mut h, "快照间隔", "15 分钟");
     assert_eq!(h.app.preferences.history.tiered_days.get(), 180);
@@ -60,7 +103,7 @@ fn retention_choices_remember_both_positive_durations_and_reset_as_a_group() {
     let mut h = panel(root);
     assert!(!h.app.preferences.history.enabled);
     assert_eq!(h.app.preferences.history.policy, Policy::Fixed);
-    bottom(&mut h);
+    open_history(&mut h);
     choose(&mut h, "保留方式", "分级保留");
     let retained = config::load(root).config.history;
     assert!(retained.enabled);
@@ -68,7 +111,7 @@ fn retention_choices_remember_both_positive_durations_and_reset_as_a_group() {
     assert_eq!(retained.interval_minutes.get(), 15);
     assert_eq!(retained.tiered_days.get(), 180);
     assert_eq!(retained.fixed_days.get(), 14);
-    h.click(Role::Button, "恢复常规默认值");
+    h.click(Role::Button, "恢复历史版本默认值");
     h.settle();
     assert_eq!(h.app.preferences.history, defaults);
     assert_eq!(panel(root).app.preferences.history, defaults);
@@ -80,7 +123,7 @@ fn failed_settings_write_does_not_change_policy_or_overwrite_bad_data() {
     let mut h = panel(dir.path());
     let path = dir.path().join(config::NAME);
     fs::write(&path, b"invalid").unwrap();
-    bottom(&mut h);
+    open_history(&mut h);
     choose(&mut h, "保留方式", "不保留");
     assert_eq!(h.app.preferences.history, Settings::default());
     assert_eq!(fs::read(path).unwrap(), b"invalid");
@@ -164,7 +207,7 @@ fn dropdowns_keep_stored_values_and_fit_the_zoomed_settings_card() {
     );
     let original = fs::read(root.join(config::NAME)).unwrap();
     let mut h = panel(root);
-    bottom(&mut h);
+    open_history(&mut h);
     assert!(h.all(Role::SpinButton).is_empty());
     for (field, custom, first, last) in [
         ("快照间隔", "8 分钟", "1 分钟", "60 分钟"),
@@ -206,7 +249,7 @@ fn the_settings_link_opens_history_on_the_main_window() {
     fs::write(&path, "盘中稿").unwrap();
     let mut h = panel(dir.path());
     h.app.open(path);
-    bottom(&mut h);
+    open_history(&mut h);
     h.click(Role::Button, "查看当前文稿历史");
     h.settle();
     assert!(h.app.preferences.browse_history);

@@ -14,7 +14,10 @@ use crate::style;
 
 use super::{Look, MIN, panel, window_id};
 
-const GENERAL: &str = "恢复常规默认值";
+const APPEARANCE: &str = "恢复外观默认值";
+const FILES: &str = "恢复文件管理默认值";
+const IMAGES: &str = "恢复图片与截图默认值";
+const HISTORY: &str = "恢复历史版本默认值";
 
 fn reset_buttons(h: &Harness<Fenlune>) -> Vec<String> {
     h.all(Role::Button)
@@ -25,7 +28,7 @@ fn reset_buttons(h: &Harness<Fenlune>) -> Vec<String> {
 }
 
 #[test]
-fn general_reset_covers_hidden_and_visible_groups_preserving_other_pages_and_files() {
+fn each_page_resets_only_its_preferences_and_leaves_files_and_registration_alone() {
     let dir = tempdir().unwrap();
     let root = dir.path();
     let photos = root.join("个人图片");
@@ -38,23 +41,61 @@ fn general_reset_covers_hidden_and_visible_groups_preserving_other_pages_and_fil
         root,
         serde_json::json!({"indent_width":4,"auto_pair":false,"other":1,"theme":"dark","font_size":20,"wheel_zoom":true,
         "delete_method":"permanent","confirm_delete":false,"trash_directory":trash,
-        "image_location":"assets","image_directory":photos,"shortcuts":{"new":"f3"}}),
+        "image_location":"assets","image_directory":photos,"remote_images":"click",
+        "history":{"enabled":false,"interval_minutes":15},"shortcuts":{"new":"f3"},"auto_update":false}),
     );
     let mut h = panel(root);
-    assert_eq!(reset_buttons(&h), [GENERAL]);
+    assert_eq!(reset_buttons(&h), [APPEARANCE]);
     assert!(h.ctx.theme().is_dark());
-    assert!(h.find(Role::Button, "选择文件夹…").is_none());
     assert_eq!(h.app.tabs.images.shared(), Some(photos.as_path()));
     assert_eq!(h.app.tabs.trash.directory.as_deref(), Some(trash.as_path()));
     let editor = h.app.tabs.editing;
     assert!(!editor.auto_pair);
-    let button = h.get(Role::Button, GENERAL).rect();
+    let button = h.get(Role::Button, APPEARANCE).rect();
     h.scroll_at((640., 500.), 0., 1200.);
     h.settle();
-    assert_eq!(h.get(Role::Button, GENERAL).rect(), button);
-    h.click(Role::Button, GENERAL);
+    assert_eq!(h.get(Role::Button, APPEARANCE).rect(), button);
+    h.click(Role::Button, APPEARANCE);
+    h.settle();
+    let reopened = panel(root);
+    assert_eq!(reopened.app.preferences.look, Look::default());
+    assert_eq!(reopened.app.tabs.images.shared(), Some(photos.as_path()));
+    assert_eq!(reopened.app.tabs.images.location, Location::Assets);
+    assert!(!reopened.app.preferences.history.enabled);
+    assert_eq!(reopened.app.tabs.trash.method, DeleteMethod::Permanent);
+
+    h.click(Role::Button, "图片与截图");
+    h.settle();
+    assert!(h.find(Role::Button, "选择文件夹…").is_none());
+    h.click(Role::Button, IMAGES);
+    h.settle();
+    let reopened = panel(root);
+    assert_eq!(reopened.app.tabs.images, Settings::defaults(root));
+    assert_eq!(
+        reopened.app.tabs.trash.directory.as_deref(),
+        Some(trash.as_path())
+    );
+    assert!(!reopened.app.preferences.history.enabled);
+
+    h.click(Role::Button, "文件管理");
+    h.settle();
+    #[cfg(windows)]
+    let registration = h.app.preferences.panel.association.clone();
+    h.click(Role::Button, FILES);
+    h.settle();
+    #[cfg(windows)]
+    assert_eq!(h.app.preferences.panel.association, registration);
+    assert_eq!(panel(root).app.tabs.trash.method, DeleteMethod::System);
+    assert_eq!(
+        panel(root).app.preferences.history.interval_minutes.get(),
+        15
+    );
+    h.click(Role::Button, "历史版本");
+    h.settle();
+    h.click(Role::Button, HISTORY);
     h.settle();
     let saved = crate::app::config::saved(root);
+    assert_eq!(saved["auto_update"], false);
     assert_eq!(saved["shortcuts"]["new"], "f3");
     assert_eq!(saved["indent_width"], 4);
     assert_eq!(saved["auto_pair"], false);
@@ -75,6 +116,10 @@ fn general_reset_covers_hidden_and_visible_groups_preserving_other_pages_and_fil
             Some(root.join("trash").as_path())
         );
         assert_eq!(app.app.tabs.editing, editor);
+        assert_eq!(
+            app.app.preferences.history,
+            crate::app::versions::Settings::default()
+        );
     }
     h.ctx.set_system_dark(false);
     h.settle();
@@ -91,14 +136,18 @@ fn reset_stays_on_its_page_at_minimum_size_and_search_and_about_have_none() {
         let root = dir.path();
         crate::app::config::seed(
             root,
-            serde_json::json!({"auto_pair":false,"confirm_delete":false,"shortcuts":{"copy":"none","bold":"none"}}),
+            serde_json::json!({"font_size":19,"auto_pair":false,"confirm_delete":false,"image_location":"assets",
+            "history":{"enabled":false},"shortcuts":{"copy":"none","bold":"none"}}),
         );
         let mut h = panel(root);
         h.resize(MIN.0, MIN.1);
         h.ctx.set_text_scale(TextScale::Fixed(scale));
         h.settle();
         for (page, reset) in [
-            ("常规", GENERAL),
+            ("外观", APPEARANCE),
+            ("文件管理", FILES),
+            ("图片与截图", IMAGES),
+            ("历史版本", HISTORY),
             ("编辑器", "恢复编辑器默认值"),
             ("快捷键", "恢复快捷键默认值"),
         ] {
@@ -110,7 +159,7 @@ fn reset_stays_on_its_page_at_minimum_size_and_search_and_about_have_none() {
                 button.right() < MIN.0 && button.bottom() < MIN.1 && button.y > 40.,
                 "{page} {scale} {button:?}"
             );
-            if page == "常规" {
+            if page == "外观" {
                 assert!(h.get(Role::Slider, "正文字号").rect().right() < MIN.0);
             }
             h.scroll_at((510., 315.), 0., 1800.);
@@ -123,7 +172,7 @@ fn reset_stays_on_its_page_at_minimum_size_and_search_and_about_have_none() {
         assert!(reset_buttons(&h).is_empty());
         h.key(Key::Enter);
         h.settle();
-        assert_eq!(reset_buttons(&h), [GENERAL]);
+        assert_eq!(reset_buttons(&h), [FILES]);
         h.click(Role::Button, "关于");
         h.settle();
         assert!(reset_buttons(&h).is_empty());
@@ -139,9 +188,9 @@ fn reset_stays_on_its_page_at_minimum_size_and_search_and_about_have_none() {
             assert!(!h.app.tabs.trash.confirm);
         }
         assert_eq!(h.app.tabs.editing, EditorSettings::default());
-        h.click(Role::Button, "常规");
+        h.click(Role::Button, "文件管理");
         h.settle();
-        h.click(Role::Button, GENERAL);
+        h.click(Role::Button, FILES);
         h.settle();
         assert!(h.app.tabs.trash.confirm);
         assert!(reset_buttons(&h).is_empty());
@@ -149,7 +198,34 @@ fn reset_stays_on_its_page_at_minimum_size_and_search_and_about_have_none() {
 }
 
 #[test]
-fn unreadable_json_does_not_reset_any_general_preferences() {
+fn a_blocked_default_trash_folder_only_prevents_resetting_file_preferences() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let trash = root.join("自定义回收站");
+    fs::create_dir(&trash).unwrap();
+    fs::write(root.join("trash"), "已有文件").unwrap();
+    crate::app::config::seed(
+        root,
+        serde_json::json!({"trash_directory":trash,"confirm_delete":false,"font_size":21}),
+    );
+    let mut h = panel(root);
+    h.click(Role::Button, APPEARANCE);
+    h.settle();
+    assert_eq!(panel(root).app.preferences.look, Look::default());
+    h.click(Role::Button, "文件管理");
+    h.settle();
+    let before = fs::read(root.join("settings.json")).unwrap();
+    h.click(Role::Button, FILES);
+    h.settle();
+    assert_eq!(reset_buttons(&h), [FILES]);
+    assert!(!h.app.tabs.trash.confirm);
+    assert_eq!(h.app.tabs.trash.directory.as_deref(), Some(trash.as_path()));
+    assert_eq!(fs::read(root.join("settings.json")).unwrap(), before);
+    assert_eq!(fs::read_to_string(root.join("trash")).unwrap(), "已有文件");
+}
+
+#[test]
+fn unreadable_json_does_not_reset_any_preferences() {
     let dir = tempdir().unwrap();
     crate::app::config::seed(
         dir.path(),
@@ -158,18 +234,26 @@ fn unreadable_json_does_not_reset_any_general_preferences() {
     let mut h = panel(dir.path());
     let json = dir.path().join("settings.json");
     fs::write(&json, [255, 254]).unwrap();
-    h.click(Role::Button, GENERAL);
-    h.settle();
+    for (page, reset) in [
+        ("外观", APPEARANCE),
+        ("图片与截图", IMAGES),
+        ("文件管理", FILES),
+    ] {
+        h.click(Role::Button, page);
+        h.settle();
+        h.click(Role::Button, reset);
+        h.settle();
+        assert_eq!(reset_buttons(&h), [reset]);
+    }
     assert_eq!(h.app.preferences.look.font_size, 22);
     assert_eq!(h.app.tabs.images.location, Location::Assets);
     assert_eq!(h.app.tabs.trash.method, DeleteMethod::Fenlune);
     assert_eq!(fs::read(&json).unwrap(), [255, 254]);
-    assert_eq!(reset_buttons(&h), [GENERAL]);
 }
 
 #[cfg(windows)]
 #[test]
-fn locked_settings_prevent_partial_general_reset_and_allow_retry() {
+fn locked_settings_prevent_partial_appearance_reset_and_allow_retry() {
     let dir = tempdir().unwrap();
     crate::app::config::seed(
         dir.path(),
@@ -183,7 +267,7 @@ fn locked_settings_prevent_partial_general_reset_and_allow_retry() {
         .share_mode(1)
         .open(&json)
         .unwrap();
-    h.click(Role::Button, GENERAL);
+    h.click(Role::Button, APPEARANCE);
     h.settle();
     assert!(h.ctx.theme().is_dark());
     assert!(h.app.preferences.look.wheel_zoom);
@@ -191,17 +275,17 @@ fn locked_settings_prevent_partial_general_reset_and_allow_retry() {
     assert!(!h.app.tabs.trash.confirm);
     assert_eq!(fs::read(&json).unwrap(), before);
     drop(lock);
-    h.click(Role::Button, GENERAL);
+    h.click(Role::Button, APPEARANCE);
     h.settle();
     assert!(reset_buttons(&h).is_empty());
     let saved = crate::app::config::saved(dir.path());
     assert_eq!(saved["theme"], "system");
-    assert_eq!(saved["confirm_delete"], true);
-    assert_eq!(saved["image_location"], "shared");
+    assert_eq!(saved["confirm_delete"], false);
+    assert_eq!(saved["image_location"], "assets");
 }
 
 #[test]
-fn general_defaults_work_in_memory_without_a_preferences_folder() {
+fn appearance_defaults_work_in_memory_without_a_preferences_folder() {
     let setup = Setup::new()
         .size(960, 680)
         .theme(style::light())
@@ -212,8 +296,8 @@ fn general_defaults_work_in_memory_without_a_preferences_folder() {
     assert!(reset_buttons(&h).is_empty());
     h.click(Role::Switch, "快速调节字号");
     h.settle();
-    assert_eq!(reset_buttons(&h), [GENERAL]);
-    h.click(Role::Button, GENERAL);
+    assert_eq!(reset_buttons(&h), [APPEARANCE]);
+    h.click(Role::Button, APPEARANCE);
     h.settle();
     assert_eq!(h.app.preferences.look, Look::default());
     assert_eq!(h.app.tabs.images, Settings::default());

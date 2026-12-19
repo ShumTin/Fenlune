@@ -10,9 +10,7 @@ use cpui::Ui;
 use fenlune::Edition;
 use fenlune::integration::update::{self, Ready};
 
-use crate::workflow::Reveal;
-
-use super::{Panel, Preferences, Target, group, store, write_warning};
+use super::{Panel, Preferences, Target, divider, group, store, write_warning};
 
 #[derive(Default)]
 pub(super) struct Updates {
@@ -120,11 +118,7 @@ impl Updates {
 
     fn description(&self) -> (String, &'static str) {
         match &self.state {
-            State::Idle if self.automatic => (
-                "后台下载稳定版，退出后安装，下次启动生效。".into(),
-                "检查更新",
-            ),
-            State::Idle => ("仅在手动检查时连接 GitHub，不自动下载。".into(), "检查更新"),
+            State::Idle => ("仅检查 GitHub 上的稳定版。".into(), "检查更新"),
             State::Running(task) => {
                 let progress = task.progress.load(Ordering::Relaxed);
                 if progress == 0 {
@@ -194,16 +188,23 @@ impl Preferences {
 }
 
 impl Panel {
-    pub(super) fn update_row(&mut self, ui: &mut Ui<'_>, data: Option<(&Path, Edition)>) {
-        ui.row().h(18);
+    pub(super) fn update_rows(&mut self, ui: &mut Ui<'_>, data: Option<(&Path, Edition)>) {
         let title = "自动更新";
         let Some((root, edition)) = data else {
             group(ui, |ui| {
                 self.setting(
                     ui,
+                    Target::CheckUpdate,
+                    "版本更新",
+                    "请先修复本机数据目录并重启。",
+                    |_| {},
+                );
+                divider(ui);
+                self.setting(
+                    ui,
                     Target::Update,
                     title,
-                    "请先修复本机数据目录并重启。",
+                    "数据目录不可用，已暂停自动更新。",
                     |_| {},
                 );
             });
@@ -215,14 +216,20 @@ impl Panel {
         }
         let mut enabled = self.updates.automatic;
         let (detail, action) = self.updates.description();
-        let hint = format!("{} · {detail}", edition.label());
+        let hint = if enabled {
+            "后台下载稳定版，退出后安装，下次启动生效。"
+        } else {
+            "仅在手动检查时连接 GitHub，不自动下载。"
+        };
+        let busy = matches!(self.updates.state, State::Available(_)) && self.opening.is_some();
         let mut clicked = false;
         group(ui, |ui| {
-            self.setting(ui, Target::Update, title, &hint, |ui| {
-                ui.row().gap(10).items_center().children(|ui| {
-                    ui.switch(&mut enabled, "").aria_label(title);
-                    clicked = ui.button(action).outline().clicked();
-                });
+            self.setting(ui, Target::CheckUpdate, "版本更新", &detail, |ui| {
+                clicked = ui.button(action).primary().disabled(busy).clicked();
+            });
+            divider(ui);
+            self.setting(ui, Target::Update, title, hint, |ui| {
+                ui.switch(&mut enabled, "").aria_label(title);
             });
         });
         if enabled != self.updates.automatic {
@@ -246,12 +253,7 @@ impl Panel {
         } else if clicked {
             match self.updates.state {
                 State::Staged(_) | State::Running(_) => self.updates.state = State::Idle,
-                State::Available(_) => match Reveal::url(ui.waker(), update::releases_page()) {
-                    Ok(task) => self.opening = Some(task),
-                    Err(message) => {
-                        ui.toast(message).warning();
-                    }
-                },
+                State::Available(_) => self.open_link(ui, update::releases_page()),
                 _ => self.updates.start(ui, root, edition),
             }
             ui.request_repaint();

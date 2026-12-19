@@ -5,7 +5,7 @@ use cpui_test::Role;
 use fenlune::Edition;
 use tempfile::tempdir;
 
-use super::{MIN, Page, panel, window_id};
+use super::{MIN, Page, Target, panel, window_id};
 use crate::app::settings::store;
 
 #[test]
@@ -55,26 +55,32 @@ fn turn_off_updates_per_edition_and_preserve_the_other_preferences() {
 #[test]
 fn update_controls_fit_search_results_at_minimum_size_with_large_text() {
     let root = tempdir().unwrap();
-    for scale in [1., 1.5, 2.] {
+    for scale in [1., 1.5, 2., 2.25] {
         let mut h = panel(root.path());
         h.resize(MIN.0, MIN.1);
         h.ctx.set_text_scale(TextScale::Fixed(scale));
-        h.shortcut(Shortcut::command('f'));
-        h.type_text("检查更新");
-        h.settle();
-        h.get(Role::Button, "自动更新");
-        h.key(Key::Enter);
-        h.settle();
-        assert!(h.app.preferences.panel.page == Page::About);
-        let switch = h.get(Role::Switch, "自动更新").rect();
-        let button = h.get(Role::Button, "检查更新").rect();
-        assert!(switch.right() < button.x);
-        for rect in [switch, button] {
+        for (name, role, target) in [
+            ("检查更新", Role::Button, Target::CheckUpdate),
+            ("自动更新", Role::Switch, Target::Update),
+        ] {
+            h.shortcut(Shortcut::command('f'));
+            h.type_text(name);
+            h.settle();
+            h.get(Role::Button, name);
+            h.key(Key::Enter);
+            h.settle();
+            assert!(h.app.preferences.panel.page == Page::About);
+            assert!(h.app.preferences.panel.highlighted(target));
+            let rect = h.get(role, name).rect();
             assert!(
                 rect.y > 40. && rect.bottom() <= MIN.1 && rect.right() < MIN.0,
-                "{scale} {rect:?}"
+                "{name} {scale} {rect:?}"
             );
         }
+        let switch = h.get(Role::Switch, "自动更新").rect();
+        let button = h.get(Role::Button, "检查更新").rect();
+        assert!(button.bottom() < switch.y);
+        assert!(!root.path().join("settings.json").exists());
     }
 }
 

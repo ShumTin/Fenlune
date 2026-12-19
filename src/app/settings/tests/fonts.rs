@@ -254,7 +254,7 @@ fn separate_families_round_trip_and_can_be_reset_together_or_individually() {
     assert_eq!(saved.body, "");
     assert_eq!(saved.mono, mono);
     assert_eq!(saved.interface, interface);
-    h.click(Role::Button, "恢复常规默认值");
+    h.click(Role::Button, "恢复外观默认值");
     h.settle();
     assert_eq!(settings(root), Families::default());
     assert_eq!(crate::app::config::saved(root)["other"], 42);

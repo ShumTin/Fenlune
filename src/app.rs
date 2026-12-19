@@ -5,7 +5,7 @@ use cpui::{App, AppControl, Appearance, Key, Ui, Waker, Window};
 use crate::chrome::{self, SidebarLayout, TitleAction};
 use crate::editor::title::{FileTitle, TitleState};
 use crate::editor::{EditCommand, Gallery, ImageCache, View};
-use crate::sidebar::{FOOTER, SideAction, Sidebar, Splitter};
+use crate::sidebar::{FOOTER, FileAction, Section, SideAction, Sidebar, Splitter};
 use crate::style::{Icon, Palette};
 use crate::tabs::{Tab, Tabs};
 use crate::workflow::{self, CloseTarget, Flow};
@@ -40,6 +40,8 @@ enum DocumentAction {
     Edit(EditCommand),
     OpenLink(String),
     View(View),
+    FontSize(i32),
+    ShowSidebar(Section),
     Quit,
     Cycle(isize),
     Title(TitleAction),
@@ -393,10 +395,41 @@ impl Fenlune {
     }
 
     fn keyboard(&mut self, ui: &mut Ui<'_>) -> Option<DocumentAction> {
-        if self.title.state == TitleState::Idle
-            && let Some(command) = self.tabs.current().editor.shortcut(ui)
+        let tab = self.tabs.current();
+        if self.title.state == TitleState::Idle && tab.editor.accepts_shortcut(ui) {
+            if Binding::Image.pressed(ui) {
+                return Some(DocumentAction::Title(TitleAction::File(
+                    workflow::Command::InsertImage,
+                )));
+            }
+            if let Some(command) = tab.editor.shortcut(ui) {
+                return Some(DocumentAction::Edit(command));
+            }
+        }
+        if Binding::Sidebar.pressed(ui) {
+            return Some(DocumentAction::Title(TitleAction::ToggleSidebar));
+        }
+        if Binding::Files.pressed(ui) {
+            return Some(DocumentAction::ShowSidebar(Section::Files));
+        }
+        if Binding::Outline.pressed(ui) && !tab.is_start() {
+            return Some(DocumentAction::ShowSidebar(Section::Outline));
+        }
+        if Binding::CloseAll.pressed(ui) {
+            return Some(DocumentAction::Title(TitleAction::CloseAll));
+        }
+        if Binding::CopyPath.pressed(ui)
+            && let Some(path) = &tab.document.path
         {
-            return Some(DocumentAction::Edit(command));
+            return Some(DocumentAction::Sidebar(SideAction::File(
+                path.clone(),
+                FileAction::CopyPath,
+            )));
+        }
+        if !tab.is_start()
+            && let Some(size) = self.preferences.zoom_shortcut(ui)
+        {
+            return Some(DocumentAction::FontSize(size));
         }
         if Binding::NewTab.pressed(ui)
             || self.tabs.current().is_start() && Binding::StartTab.pressed(ui)
@@ -434,8 +467,11 @@ impl Fenlune {
                         .map(DocumentAction::Edit)
                 });
         }
-        if self.pending.is_none() && !self.tabs.current().is_start() && Binding::View.pressed(ui) {
-            self.pending = Some(DocumentAction::View(self.tabs.current().editor.view.next()));
+        if self.pending.is_none()
+            && !self.tabs.current().is_start()
+            && let Some(view) = self.tabs.current().editor.view.shortcut(ui)
+        {
+            self.pending = Some(DocumentAction::View(view));
         }
         if !editing(ui)
             && !self.tabs.current().editor.pending_input
@@ -456,6 +492,11 @@ impl Fenlune {
             }
             // 视图需在布局前切换，其他操作等编辑器写回后再执行。
             DocumentAction::View(_) => {}
+            DocumentAction::FontSize(size) => self.preferences.set_font_size(ui, size),
+            DocumentAction::ShowSidebar(section) => {
+                self.sidebar.section = section;
+                self.show_files(ui);
+            }
             DocumentAction::Quit => self.request_close_all(ui, CloseTarget::Window),
             DocumentAction::Title(title) => self.navigation(ui, title),
             DocumentAction::Sidebar(side) => self.sidebar_action(ui, side),

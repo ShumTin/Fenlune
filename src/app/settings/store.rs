@@ -84,25 +84,6 @@ pub(super) fn save_update(root: &Path, automatic: bool) -> Result<(), FileError>
     config::update(root, |data| data.auto_update = automatic)
 }
 
-pub(super) fn reset_general(root: &Path) -> Result<(), FileError> {
-    config::update(root, |data| {
-        let defaults = Config::default();
-        data.theme = defaults.theme;
-        data.interface_font.clear();
-        data.body_font.clear();
-        data.mono_font.clear();
-        data.font_size = defaults.font_size;
-        data.wheel_zoom = defaults.wheel_zoom;
-        data.history = defaults.history;
-        data.delete_method = defaults.delete_method;
-        data.confirm_delete = defaults.confirm_delete;
-        data.trash_directory = None;
-        data.image_location = defaults.image_location;
-        data.image_directory = None;
-        data.remote_images = defaults.remote_images;
-    })
-}
-
 fn custom(path: Option<&Path>, default: &Path) -> Option<PathBuf> {
     path.filter(|dir| *dir != default).map(Path::to_owned)
 }
@@ -206,8 +187,8 @@ pub(super) fn save_key(
     key: Option<Shortcut>,
 ) -> Result<(), FileError> {
     let value = match key {
+        key if key == binding.default_key() => None,
         None => Some("none".to_owned()),
-        Some(k) if k == binding.default_key() => None,
         Some(k) => k.to_text(),
     };
     config::update(root, |data| {

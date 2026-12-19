@@ -38,8 +38,12 @@ pub(super) struct Package {
     pub sha256: String,
 }
 
+pub fn project_page() -> String {
+    format!("https://github.com/{REPOSITORY}")
+}
+
 pub fn releases_page() -> String {
-    format!("https://github.com/{REPOSITORY}/releases/latest")
+    format!("{}/releases/latest", project_page())
 }
 
 fn stable(text: &str) -> Option<Version> {

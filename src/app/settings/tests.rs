@@ -17,6 +17,7 @@ use crate::workflow::Flow;
 use super::store::{Look, MAX_FONT, MIN_FONT};
 use super::{Group, MIN, Page, SIZE, Target, window_id};
 
+mod about;
 #[cfg(windows)]
 mod association;
 mod fonts;
@@ -44,6 +45,52 @@ fn panel_at_scale(root: &Path, scale: f32) -> Harness<Fenlune> {
     h.ctx.set_windows(window_id(), &[Window::MAIN, window_id()]);
     h.settle();
     h
+}
+
+#[test]
+fn all_categories_are_reachable_in_a_short_window_without_changing_preferences() {
+    let dir = tempdir().unwrap();
+    let mut h = panel(dir.path());
+    h.resize(MIN.0, MIN.1);
+    for scale in [1., 1.5, 2., 2.25] {
+        h.ctx.set_text_scale(TextScale::Fixed(scale));
+        h.settle();
+        let mut previous = h.get(Role::TextInput, "搜索设置").rect();
+        for (page, label) in [
+            ("外观", "界面主题"),
+            ("编辑器", "默认打开视图"),
+            ("快捷键", "新建文稿"),
+            ("文件管理", "删除方式"),
+            ("图片与截图", "截图保存位置"),
+            ("历史版本", "保留方式"),
+            ("关于", "当前版本"),
+        ] {
+            let entry = h.get(Role::Button, page).rect();
+            assert!(
+                entry.y >= previous.bottom() && entry.bottom() <= MIN.1,
+                "{page} {scale} {entry:?}"
+            );
+            h.click(Role::Button, page);
+            h.settle();
+            assert_eq!(
+                h.get(Role::Button, page).node.description(),
+                Some("当前分类")
+            );
+            let name = h
+                .all(Role::Label)
+                .into_iter()
+                .find(|item| item.name() == Some(page) && item.rect().x < entry.right())
+                .unwrap()
+                .rect();
+            assert!(
+                name.h < entry.h * 1.5 && name.right() <= entry.right(),
+                "{page} {scale} {name:?} {entry:?}"
+            );
+            assert!(h.get(Role::Label, label).rect().x > entry.right());
+            previous = entry;
+        }
+    }
+    assert!(!dir.path().join("settings.json").exists());
 }
 
 #[test]
@@ -117,14 +164,12 @@ fn editor_controls_persist_independently_and_reset_only_the_editor() {
     assert_eq!(h.all(Role::Switch).len(), 2);
     assert!(h.find(Role::Switch, "使用制表符").is_none());
     assert!(h.find(Role::Slider, "制表符宽度").is_none());
-    assert!(
-        h.app
-            .preferences
-            .panel
-            .matches(&h.app.tabs.images, &h.app.preferences.keymap)
-            .iter()
-            .all(|(label, _)| !label.contains("富文本"))
-    );
+    h.shortcut(Shortcut::command('f'));
+    h.type_text("富文本");
+    h.settle();
+    h.get(Role::Label, "没有找到匹配的设置或快捷键");
+    h.key(Key::Escape);
+    h.settle();
     h.click(Role::ComboBox, "默认打开视图");
     h.settle();
     h.click(Role::ListBoxOption, "阅读视图");
@@ -403,7 +448,7 @@ fn search_navigates_by_name_and_shortcut_and_escape_first_clears_the_query() {
     assert!(h.app.preferences.panel.query.is_empty());
     assert!(h.key(Key::Escape).request_close);
     assert!(h.app.close_requested(window_id()));
-    assert!(h.app.preferences.panel.page == Page::General);
+    assert!(h.app.preferences.panel.page == Page::Appearance);
     assert_eq!(dir.path().read_dir().unwrap().count(), 1);
     assert!(
         dir.path()
@@ -425,7 +470,7 @@ fn screenshot_location_controls_the_path_and_leaves_existing_files_alone() {
     let mut h = panel(root);
     assert!(h.find(Role::ComboBox, "图片引用方式").is_none());
     assert!(h.find(Role::Button, "路径示例").is_none());
-    h.scroll_at((720., 520.), 0., 340.);
+    h.click(Role::Button, "图片与截图");
     h.settle();
     h.click(Role::Button, "选择文件夹…");
     choose_path(&mut h, Vec::new());
@@ -447,7 +492,7 @@ fn screenshot_location_controls_the_path_and_leaves_existing_files_alone() {
     let first = resolve(None, reference.trim_matches(['<', '>'])).unwrap();
     assert_eq!(first.parent(), Some(folder.as_path()));
     assert!(h.find(Role::Button, "恢复默认目录").is_none());
-    h.click(Role::Button, "恢复常规默认值");
+    h.click(Role::Button, "恢复图片与截图默认值");
     h.settle();
     assert_eq!(
         Settings::load(root).shared(),
@@ -467,7 +512,7 @@ fn screenshot_location_controls_the_path_and_leaves_existing_files_alone() {
         .paste(Some(&note), image.clone())
         .unwrap();
     assert!(second.starts_with("assets/shot-"));
-    h.click(Role::Button, "恢复常规默认值");
+    h.click(Role::Button, "恢复图片与截图默认值");
     h.settle();
     assert_eq!(Settings::load(root), Settings::defaults(root));
     assert_eq!(fs::read(first).unwrap(), image.png());
@@ -488,7 +533,7 @@ fn failed_writes_leave_themes_sizes_and_image_settings_in_sync_with_disk() {
     h.click(Role::Slider, "正文字号");
     h.settle();
     assert_eq!(h.app.preferences.look, Look::default());
-    h.scroll_at((720., 520.), 0., 340.);
+    h.click(Role::Button, "图片与截图");
     h.settle();
     h.click(Role::ComboBox, "截图保存位置");
     h.settle();
@@ -752,7 +797,7 @@ fn pinch_zoom_accumulates_small_steps_and_ignores_plain_scrolling_and_non_docume
 }
 
 #[test]
-fn appearance_changes_persist_and_reset_along_with_image_preferences() {
+fn resetting_appearance_preserves_image_preferences_after_restart() {
     let dir = tempdir().unwrap();
     crate::app::config::seed(
         dir.path(),
@@ -771,7 +816,7 @@ fn appearance_changes_persist_and_reset_along_with_image_preferences() {
     let mut restored = panel(dir.path());
     assert_eq!(restored.app.preferences.look, h.app.preferences.look);
     assert!(restored.ctx.theme().is_dark());
-    restored.click(Role::Button, "恢复常规默认值");
+    restored.click(Role::Button, "恢复外观默认值");
     restored.settle();
     assert_eq!(restored.app.preferences.look, Look::default());
     assert_eq!(super::store::load(dir.path()).0, Look::default());
@@ -779,9 +824,9 @@ fn appearance_changes_persist_and_reset_along_with_image_preferences() {
         crate::app::config::saved(dir.path())["custom_option"],
         "keep"
     );
-    assert_eq!(Settings::load(dir.path()), Settings::defaults(dir.path()));
-    assert_eq!(restored.app.tabs.images, Settings::defaults(dir.path()));
-    assert!(restored.find(Role::Button, "恢复常规默认值").is_none());
+    assert_eq!(Settings::load(dir.path()).location, Location::Assets);
+    assert_eq!(restored.app.tabs.images.location, Location::Assets);
+    assert!(restored.find(Role::Button, "恢复外观默认值").is_none());
 }
 
 #[test]
@@ -833,6 +878,8 @@ fn image_changes_preserve_unrelated_fields_in_a_hand_written_json_file() {
     fs::write(&config, &original).unwrap();
     let mut h = panel(root);
     assert_eq!(fs::read_to_string(&config).unwrap(), original);
+    h.click(Role::Button, "图片与截图");
+    h.settle();
     h.click(Role::ComboBox, "截图保存位置");
     h.settle();
     h.click(Role::ListBoxOption, "随文稿存放");
@@ -883,16 +930,16 @@ fn controls_fit_the_default_window_at_each_display_scale_and_leave_the_title_bar
         assert!((title.x + title.w / 2. - SIZE.0 / 2.).abs() < 1.);
         assert!(h.find(Role::Label, "Fenlune").is_none());
         let search = h.get(Role::TextInput, "搜索设置").rect();
-        let appearance = h.get(Role::Label, "外观").rect();
+        let appearance = h.get(Role::Label, "界面主题").rect();
         assert!(search.right() < appearance.x);
         let zoom = h.get(Role::Switch, "快速调节字号").rect();
         assert!(zoom.bottom() < SIZE.1 && zoom.right() < SIZE.0);
-        h.scroll_at((720., 520.), 0., 340.);
+        h.click(Role::Button, "图片与截图");
         h.settle();
         let last = h.get(Role::Button, "选择文件夹…").rect();
         assert!(last.y > title.bottom());
         assert!(last.bottom() < SIZE.1 && last.right() < SIZE.0);
-        assert!(h.find(Role::Button, "恢复常规默认值").is_none());
+        assert!(h.find(Role::Button, "恢复图片与截图默认值").is_none());
         h.click(Role::Button, "关于");
         h.settle();
         h.get(Role::Label, env!("CARGO_PKG_VERSION"));
@@ -948,7 +995,7 @@ fn page_layout_controls_survive_restart_reset_together_and_revert_if_blocked() {
 }
 
 #[test]
-fn remote_loading_round_trips_in_general_and_preserves_unknown_image_options() {
+fn remote_loading_round_trips_on_images_page_and_preserves_unknown_options() {
     let dir = tempdir().unwrap();
     let config = dir.path().join("settings.json");
     fs::write(&config, r#"{"image_location":"assets","next_version":42}"#).unwrap();
@@ -967,7 +1014,9 @@ fn remote_loading_round_trips_in_general_and_preserves_unknown_image_options() {
     let mut restored = panel(dir.path());
     assert_eq!(restored.app.tabs.images.remote, RemoteImages::Click);
     assert_eq!(restored.app.tabs.images.location, Location::Assets);
-    restored.click(Role::Button, "恢复常规默认值");
+    restored.click(Role::Button, "图片与截图");
+    restored.settle();
+    restored.click(Role::Button, "恢复图片与截图默认值");
     restored.settle();
     assert_eq!(Settings::load(dir.path()), Settings::defaults(dir.path()));
     assert_eq!(crate::app::config::saved(dir.path())["next_version"], 42);

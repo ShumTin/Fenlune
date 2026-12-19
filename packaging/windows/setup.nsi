@@ -40,7 +40,7 @@ VIAddVersionKey "LegalCopyright" "Fenlune"
 !insertmacro MUI_PAGE_COMPONENTS
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_TITLE "Fenlune 已安装"
-!define MUI_FINISHPAGE_TEXT "在「设置 → 常规 → 本机数据」查看数据目录。$\r$\n$\r$\n在「设置 → 关于」登记 .md 打开方式，或前往 Windows 选择默认应用。"
+!define MUI_FINISHPAGE_TEXT "安装版的数据保存在安装目录下的 data 文件夹。$\r$\n$\r$\n在「设置 → 文件管理」登记 .md 打开方式，再到 Windows 选择默认应用。"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\Fenlune.exe"
 !define MUI_FINISHPAGE_RUN_NOTCHECKED
 !define MUI_FINISHPAGE_RUN_TEXT "启动 Fenlune"

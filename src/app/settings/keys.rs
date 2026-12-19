@@ -6,12 +6,15 @@ use crate::app::shortcuts::{self, Binding, Group};
 use crate::file::FileError;
 use crate::style::{Icon, Palette};
 
-use super::{Panel, Preferences, Target, divider, group, segment_theme, store, write_warning};
+use super::{
+    Panel, Preferences, Target, content_padding, divider, group, heading, search_input,
+    segment_theme, store, write_warning,
+};
 
 pub(super) fn modified(ui: &Ui<'_>) -> bool {
     Binding::all()
         .iter()
-        .any(|binding| binding.key(ui) != Some(binding.default_key()))
+        .any(|binding| binding.key(ui) != binding.default_key())
 }
 
 pub(super) struct Capture {
@@ -126,34 +129,123 @@ impl Preferences {
     }
 }
 
-impl Panel {
-    pub(super) fn shortcuts(&mut self, ui: &mut Ui<'_>) {
-        let compact = ui.available_width() < 272. * ui.theme().text_scale;
-        ui.row().pb(12).children(|ui| {
-            if compact {
-                let choices = Group::ALL.map(|group| (group, group.label()));
-                ui.select(&mut self.group, &choices)
-                    .aria_label("快捷键分组");
-                return;
+pub(super) fn matches(group: Group, query: &str, map: &Keymap) -> Vec<Binding> {
+    let term = query.trim().to_lowercase().replace(' ', "");
+    if term.is_empty() {
+        return group.bindings().collect();
+    }
+    // 完整组合键精确比较，避免 Ctrl+T 同时匹配 Ctrl+Tab。
+    let chord = if term.contains('+')
+        || term.contains('-')
+        || term
+            .strip_prefix('f')
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    {
+        Shortcut::parse(&term.replace('+', "-"))
+    } else {
+        None
+    };
+    group
+        .bindings()
+        .filter(|&binding| {
+            let key = binding.resolve(map);
+            if let Some(chord) = chord {
+                return key == Some(chord);
             }
-            ui.with_theme(segment_theme(ui), |ui| {
-                ui.segmented(&mut self.group)
-                    .aria_label("快捷键分组")
-                    .children(|tabs| {
-                        for group in Group::ALL {
-                            tabs.item(group, group.label());
+            match term.as_str() {
+                "未设置" | "未绑定" => return key.is_none(),
+                "已设置" | "已绑定" => return key.is_some(),
+                _ => {}
+            }
+            binding
+                .label()
+                .to_lowercase()
+                .replace(' ', "")
+                .contains(&term)
+                || binding.group().label().contains(&term)
+                || "快捷键".contains(&term)
+                || binding.aliases().contains(&term)
+                || key.is_some_and(|key| key.to_string().to_lowercase().contains(&term))
+        })
+        .collect()
+}
+
+impl Panel {
+    pub(super) fn shortcut_filters(&mut self, ui: &mut Ui<'_>) {
+        let padding = content_padding(ui);
+        ui.column()
+            .w_fill()
+            .px(padding)
+            .items_center()
+            .pb(14)
+            .children(|ui| {
+                ui.row()
+                    .w_fill()
+                    .max_w(810)
+                    .gap(12)
+                    .items_center()
+                    .children(|ui| {
+                        let scale = ui.theme().text_scale;
+                        let width = ui.available_width() / scale;
+                        if width < 564. {
+                            let choices = Group::FILTERS.map(|group| (group, group.label()));
+                            ui.select(&mut self.group, &choices)
+                                .w(80. * scale + 26.)
+                                .aria_label("快捷键分组");
+                        } else {
+                            ui.with_theme(segment_theme(ui), |ui| {
+                                ui.segmented(&mut self.group)
+                                    .aria_label("快捷键分组")
+                                    .children(|tabs| {
+                                        for group in Group::FILTERS {
+                                            tabs.item(group, group.label());
+                                        }
+                                    });
+                            });
+                        }
+                        let placeholder = if width < 255. {
+                            "搜索"
+                        } else {
+                            "搜索命令或快捷键"
+                        };
+                        let (field, clear) = search_input(
+                            ui,
+                            &mut self.key_query,
+                            "搜索快捷键",
+                            placeholder,
+                            "清空快捷键搜索",
+                        );
+                        if clear {
+                            ui.replace_text(&field, 0..self.key_query.len(), "");
+                            ui.focus(&field);
                         }
                     });
             });
-        });
-        group(ui, |ui| {
-            for (index, binding) in self.group.bindings().enumerate() {
-                if index != 0 {
-                    divider(ui);
-                }
-                self.shortcut_row(ui, binding);
+    }
+
+    pub(super) fn shortcuts(&mut self, ui: &mut Ui<'_>) {
+        let bindings = matches(self.group, &self.key_query, ui.keymap());
+        if bindings.is_empty() {
+            let muted = Palette::get(ui).muted;
+            ui.text("没有找到匹配的快捷键").text_color(muted);
+            return;
+        }
+        for (index, section) in bindings.chunk_by(|a, b| a.group() == b.group()).enumerate() {
+            if index != 0 {
+                ui.row().h(19);
             }
-        });
+            if self.group == Group::All {
+                heading(ui, section[0].group().label());
+            }
+            group(ui, |ui| {
+                for (index, &binding) in section.iter().enumerate() {
+                    if index != 0 {
+                        divider(ui);
+                    }
+                    ui.key(binding, |ui| self.shortcut_row(ui, binding));
+                }
+            });
+        }
     }
 
     fn shortcut_row(&mut self, ui: &mut Ui<'_>, binding: Binding) {
@@ -217,6 +309,11 @@ impl Panel {
                         });
                 }
             });
+        if self.key_click == Some(KeyClick::Edit(binding))
+            || editing.is_some() && !ui.input().shortcuts.is_empty()
+        {
+            ui.scroll_into_view(&row);
+        }
         self.reveal(ui, target, &row);
     }
 }

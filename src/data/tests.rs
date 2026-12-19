@@ -256,8 +256,20 @@ fn concurrent_editions_display_save_and_reset_their_own_directories() {
     assert_eq!(again.app.appearance(), Appearance::Dark);
     assert_eq!(again.app.tabs.images.shared(), Some(custom.as_path()));
     assert_eq!(again.app.tabs.trash.directory.as_ref(), Some(&bin));
-    again.click(Role::Button, "恢复常规默认值");
+    again.click(Role::Button, "恢复外观默认值");
     again.settle();
+    let appearance_reset = start(&exe);
+    assert_eq!(
+        appearance_reset.tabs.images.shared(),
+        Some(custom.as_path())
+    );
+    assert_eq!(appearance_reset.tabs.trash.directory.as_ref(), Some(&bin));
+    for page in ["图片与截图", "文件管理"] {
+        again.click(Role::Button, page);
+        again.settle();
+        again.click(Role::Button, &format!("恢复{page}默认值"));
+        again.settle();
+    }
     let reset = start(&exe);
     assert_eq!(reset.appearance(), Appearance::System);
     assert_eq!(

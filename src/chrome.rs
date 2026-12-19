@@ -109,7 +109,8 @@ fn controls(ui: &Ui<'_>) -> Theme {
 
 fn sidebar_button(ui: &mut Ui<'_>) -> Option<TitleAction> {
     Icon::PANEL_LEFT
-        .button(ui, "切换侧栏")
+        .button(ui, Binding::Sidebar.hint(ui, "切换侧栏"))
+        .aria_label("切换侧栏")
         .with(|b| b.sidebar_size())
         .clicked()
         .then_some(TitleAction::ToggleSidebar)
@@ -472,8 +473,10 @@ fn all_tabs(ui: &mut Ui<'_>, tabs: &[TabInfo<'_>], active: u64) -> Option<TitleA
         .min_w(120)
         .max_w((width - 32.).min(320.))
         .children(|ui| {
+            let shortcut = Binding::CloseAll.key(ui);
             let mut action = Icon::X
                 .menu(ui, "全部关闭")
+                .when_some(shortcut, |item, key| item.shortcut(key))
                 .my(2)
                 .clicked()
                 .then_some(TitleAction::CloseAll);

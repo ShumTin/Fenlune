@@ -20,6 +20,52 @@ pub(super) use scroll::Viewports;
 #[cfg(test)]
 mod tests;
 
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum TableAction {
+    Above,
+    Below,
+    Left,
+    Right,
+    RemoveRow,
+    RemoveColumn,
+    Align(Alignment),
+}
+
+impl TableAction {
+    const ROWS: [(Self, Binding, Icon); 6] = [
+        (Self::Above, Binding::InsertAbove, Icon::ARROW_UP),
+        (Self::Below, Binding::InsertRow, Icon::ARROW_DOWN),
+        (Self::Left, Binding::InsertLeft, Icon::INDENT_DECREASE),
+        (Self::Right, Binding::InsertRight, Icon::INDENT_INCREASE),
+        (Self::RemoveRow, Binding::RemoveRow, Icon::TABLE_ROWS_SPLIT),
+        (
+            Self::RemoveColumn,
+            Binding::RemoveColumn,
+            Icon::TABLE_COLUMNS_SPLIT,
+        ),
+    ];
+
+    const ALIGNMENTS: [(&str, Alignment, Binding); 4] = [
+        ("左对齐", Alignment::Left, Binding::AlignLeft),
+        ("居中", Alignment::Center, Binding::AlignCenter),
+        ("右对齐", Alignment::Right, Binding::AlignRight),
+        ("恢复默认", Alignment::None, Binding::AlignDefault),
+    ];
+
+    pub(super) fn shortcut(ui: &Ui<'_>) -> Option<Self> {
+        // 下方插入行的原生回车键已在输入框处理前接管。
+        for (action, binding, _) in Self::ROWS {
+            if action != Self::Below && binding.pressed(ui) {
+                return Some(action);
+            }
+        }
+        Self::ALIGNMENTS
+            .into_iter()
+            .find(|item| item.2.pressed(ui))
+            .map(|(_, value, _)| Self::Align(value))
+    }
+}
+
 pub(super) struct Position<'a> {
     blocks: &'a [Block],
     row: usize,
@@ -168,15 +214,13 @@ impl<'a> Position<'a> {
     fn alignment_menu(&self, ui: &mut Ui<'_>) -> Option<Alignment> {
         let current = self.line(0).columns[self.col];
         let mut choice = None;
-        for (label, value) in [
-            ("左对齐", Alignment::Left),
-            ("居中", Alignment::Center),
-            ("右对齐", Alignment::Right),
-            ("恢复默认", Alignment::None),
-        ] {
+        for (label, value, binding) in TableAction::ALIGNMENTS {
             let selected = current == value;
             if menu_row(ui, selected.then_some(Icon::CHECK), |ui| {
-                let item = ui.menu_item(label);
+                let shortcut = binding.key(ui);
+                let item = ui
+                    .menu_item(label)
+                    .when_some(shortcut, |item, key| item.shortcut(key));
                 if selected {
                     item.aria_description("当前列对齐方式").clicked()
                 } else {
@@ -229,50 +273,62 @@ impl<'a> Position<'a> {
         })
     }
 
+    fn enabled(&self, action: TableAction) -> bool {
+        match action {
+            TableAction::Above | TableAction::RemoveRow => self.row > 0,
+            TableAction::RemoveColumn => self.columns() > 1,
+            _ => true,
+        }
+    }
+
+    pub(super) fn edit(
+        &self,
+        source: &str,
+        selection: &Range<usize>,
+        action: TableAction,
+    ) -> Option<Edit> {
+        if !self.enabled(action) {
+            return None;
+        }
+        match action {
+            TableAction::Above => Some(self.insert_after(self.row - 1, self.col)),
+            TableAction::Below => Some(self.insert_below()),
+            TableAction::Left => self.change_column(source, Column::Insert(self.col)),
+            TableAction::Right => self.change_column(source, Column::Insert(self.col + 1)),
+            TableAction::RemoveRow => Some(self.remove_row()),
+            TableAction::RemoveColumn => self.change_column(source, Column::Remove(self.col)),
+            TableAction::Align(value) => self.align_column(source, value, selection),
+        }
+    }
+
     pub fn menu(&self, ui: &mut Ui<'_>, source: &str, selection: &Range<usize>) -> Option<Edit> {
-        let head = self.row == 0;
-        let only = self.columns() == 1;
-        let above = Icon::ARROW_UP
-            .menu(ui, "上方插入行")
-            .disabled(head)
-            .clicked();
-        let insert_row = Binding::InsertRow.key(ui);
-        let below = Icon::ARROW_DOWN
-            .menu(ui, "下方插入行")
-            .when_some(insert_row, |item, key| item.shortcut(key))
-            .clicked();
-        let left = Icon::INDENT_DECREASE.menu(ui, "左侧插入列").clicked();
-        let right = Icon::INDENT_INCREASE.menu(ui, "右侧插入列").clicked();
-        let remove = Icon::TABLE_ROWS_SPLIT
-            .menu(ui, "删除行")
-            .disabled(head)
-            .clicked();
-        let drop = Icon::TABLE_COLUMNS_SPLIT
-            .menu(ui, "删除列")
-            .disabled(only)
-            .response();
-        let alignment = submenu(ui, "列对齐", Icon::TEXT_ALIGN_CENTER, |ui| {
+        let mut choice = None;
+        for (action, binding, icon) in TableAction::ROWS {
+            let shortcut = binding.key(ui);
+            let label = if action == TableAction::Below {
+                "下方插入行"
+            } else {
+                binding.label()
+            };
+            let button = icon
+                .menu(ui, label)
+                .when_some(shortcut, |item, key| item.shortcut(key))
+                .disabled(!self.enabled(action))
+                .response();
+            // 只在弹出时露出整组行列操作，之后可自由滚动到剪贴板和格式。
+            if action == TableAction::RemoveColumn && ui.input().secondary {
+                ui.scroll_into_view(&button);
+            }
+            if button.clicked() {
+                choice = Some(action);
+            }
+        }
+        if let Some(value) = submenu(ui, "列对齐", Icon::TEXT_ALIGN_CENTER, |ui| {
             self.alignment_menu(ui)
-        });
-        // 只在弹出时露出整组行列操作，之后可自由滚动到剪贴板和格式。
-        if ui.input().secondary {
-            ui.scroll_into_view(&drop);
+        }) {
+            choice = Some(TableAction::Align(value));
         }
-        if above && !head {
-            Some(self.insert_after(self.row - 1, self.col))
-        } else if below {
-            Some(self.insert_below())
-        } else if left || right {
-            self.change_column(source, Column::Insert(self.col + usize::from(right)))
-        } else if remove && !head {
-            Some(self.remove_row())
-        } else if drop.clicked() && !only {
-            self.change_column(source, Column::Remove(self.col))
-        } else if let Some(value) = alignment {
-            self.align_column(source, value, selection)
-        } else {
-            None
-        }
+        self.edit(source, selection, choice?)
     }
 
     // 只重组列边界，不重新生成单元格内容。表头分隔行也按同一列号修改。
@@ -458,7 +514,7 @@ impl Editor {
             .find(|binding| binding.key(ui) == Some(chord));
         let original = commands
             .into_iter()
-            .find(|binding| binding.default_key() == chord);
+            .find(|binding| binding.default_key() == Some(chord));
         let key = match action.or(original) {
             Some(Binding::PreviousCell | Binding::NextCell) => Key::Tab,
             Some(_) => Key::Enter,

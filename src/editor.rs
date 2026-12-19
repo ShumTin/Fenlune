@@ -283,7 +283,7 @@ impl Editor {
                 }
                 return;
             }
-            if chord == Binding::InsertRow.default_key() {
+            if Some(chord) == Binding::InsertRow.default_key() {
                 // 改键后不让输入框把旧的 Ctrl+Enter 写成换行。
                 ui.take_key(Key::Enter);
                 return;
@@ -299,7 +299,8 @@ impl Editor {
                     self.indent_key(ui, source, action);
                     return;
                 }
-                if chord == Binding::Indent.default_key() || chord == Binding::Outdent.default_key()
+                if Some(chord) == Binding::Indent.default_key()
+                    || Some(chord) == Binding::Outdent.default_key()
                 {
                     // 取消或改绑缩进后，旧按键不能把焦点移出正文。
                     ui.take_key(Key::Tab);

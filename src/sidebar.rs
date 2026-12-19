@@ -77,7 +77,7 @@ pub(crate) enum FileAction {
 }
 
 #[derive(Default, PartialEq, Clone, Copy)]
-enum Section {
+pub(crate) enum Section {
     #[default]
     Files,
     Outline,
@@ -148,7 +148,7 @@ impl Entry {
 
 #[derive(Default)]
 pub(crate) struct Sidebar {
-    section: Section,
+    pub(crate) section: Section,
     groups: FileGroups,
     recent: Recent,
     session: FolderSession,

@@ -7,70 +7,41 @@ use crate::document::images::{Location, RemoteImages, Settings};
 use crate::editor::{EditorSettings, View};
 use crate::file::trash::{DeleteMethod, TrashSettings};
 use crate::style::{BodyWidth, Icon, LineSpacing, Palette, tooltip};
-use crate::tabs::Tabs;
 use crate::workflow::Reveal;
 
 use super::store::{Look, MAX_FONT, MIN_FONT};
 use super::{
-    HINT_SIZE, OPTION_SIZE, Panel, Preferences, Target, divider, group, heading, segment_theme,
-    store, write_warning,
+    HINT_SIZE, OPTION_SIZE, Panel, Target, divider, group, heading, segment_theme, write_warning,
 };
 
-#[derive(Default, PartialEq, Eq)]
-pub(super) struct General {
+pub(super) struct Draft {
     pub look: Look,
+    pub editing: EditorSettings,
     pub images: Settings,
     pub trash: TrashSettings,
     pub history: versions::Settings,
 }
 
-impl General {
-    pub(super) fn defaults(root: Option<&Path>) -> Self {
-        let Some(root) = root else {
-            return Self::default();
-        };
-        Self {
-            images: Settings::defaults(root),
-            trash: TrashSettings::defaults(root),
-            ..Self::default()
+impl Draft {
+    pub(super) fn reset_trash(&mut self, ui: &mut Ui<'_>, root: Option<&Path>) {
+        let mut defaults = root.map(TrashSettings::defaults).unwrap_or_default();
+        if let Some(root) = root
+            && let Err(err) = defaults.reset_directory(root)
+        {
+            write_warning(
+                ui,
+                "无法创建默认回收站目录，回收站设置未更改",
+                &root.join("trash"),
+                err,
+            );
+            return;
         }
-    }
-}
-
-impl Preferences {
-    pub(super) fn reset_general(&mut self, ui: &mut Ui<'_>, tabs: &mut Tabs) {
-        let mut defaults = General::defaults(self.root.as_deref());
-        if let Some(root) = &self.root {
-            if let Err(err) = defaults.trash.reset_directory(root) {
-                write_warning(
-                    ui,
-                    "无法创建默认回收站目录，常规设置未更改",
-                    &root.join("trash"),
-                    err,
-                );
-                return;
-            }
-            if let Err(err) = store::reset_general(root) {
-                write_warning(ui, "无法恢复常规默认值，请检查配置文件", root, err);
-                return;
-            }
-        }
-        self.set_look(ui, defaults.look);
-        tabs.images = defaults.images;
-        tabs.trash = defaults.trash;
-        self.history = defaults.history;
+        self.trash = defaults;
     }
 }
 
 impl Panel {
-    pub(super) fn general(&mut self, ui: &mut Ui<'_>, settings: &mut General) {
-        let General {
-            look,
-            images,
-            trash,
-            history,
-        } = settings;
-        heading(ui, "外观");
+    pub(super) fn appearance(&mut self, ui: &mut Ui<'_>, look: &mut Look) {
         group(ui, |ui| {
             let hint = match look.theme {
                 Appearance::System => "随系统自动切换浅色和深色。",
@@ -85,7 +56,10 @@ impl Panel {
         heading(ui, "字体");
         group(ui, |ui| {
             self.font_rows(ui, &look.fonts);
-            divider(ui);
+        });
+        ui.row().h(21);
+        heading(ui, "字号与缩放");
+        group(ui, |ui| {
             self.setting(
                 ui,
                 Target::Size,
@@ -107,15 +81,24 @@ impl Panel {
                 },
             );
         });
-        ui.row().h(21);
-        heading(ui, "图片与截图");
+    }
+
+    pub(super) fn image_settings(&mut self, ui: &mut Ui<'_>, images: &mut Settings) {
+        heading(ui, "粘贴截图");
         group(ui, |ui| {
             self.location(ui, images);
             if images.location == Location::Shared {
                 divider(ui);
                 self.directory(ui, images);
             }
-            divider(ui);
+        });
+        directory_note(
+            ui,
+            "更改保存位置只影响新截图，已有图片和文稿中的路径保持不变。",
+        );
+        ui.row().h(21);
+        heading(ui, "加载与隐私");
+        group(ui, |ui| {
             self.setting(
                 ui,
                 Target::RemoteImages,
@@ -133,14 +116,10 @@ impl Panel {
                 },
             );
         });
-        ui.row().h(21);
-        self.trash_settings(ui, trash);
-        ui.row().h(21);
-        self.history_settings(ui, history);
     }
 
-    fn trash_settings(&mut self, ui: &mut Ui<'_>, trash: &mut TrashSettings) {
-        heading(ui, "文件与回收站");
+    pub(super) fn trash_settings(&mut self, ui: &mut Ui<'_>, trash: &mut TrashSettings) {
+        heading(ui, "删除与回收站");
         let mut browse = false;
         group(ui, |ui| {
             self.setting(
@@ -190,11 +169,7 @@ impl Panel {
                 },
             );
         });
-        let muted = Palette::get(ui).muted;
-        ui.text("更改目录只影响之后移入的文件，原目录中的文件会保留。")
-            .text_size(HINT_SIZE)
-            .text_color(muted)
-            .w_fill();
+        directory_note(ui, "更改目录只影响之后移入的文件，原目录中的文件会保留。");
         if browse {
             self.pick_directory(
                 ui,
@@ -205,12 +180,8 @@ impl Panel {
         }
     }
 
-    pub(super) fn editor(
-        &mut self,
-        ui: &mut Ui<'_>,
-        editing: &mut EditorSettings,
-        root: Option<&Path>,
-    ) {
+    pub(super) fn editor(&mut self, ui: &mut Ui<'_>, editing: &mut EditorSettings) {
+        heading(ui, "打开与输入");
         group(ui, |ui| {
             let views = [
                 (View::Live, "即时模式"),
@@ -290,7 +261,6 @@ impl Panel {
                 },
             );
         });
-        storage_hint(ui, root);
     }
 
     pub(super) fn setting(
@@ -302,7 +272,17 @@ impl Panel {
         control: impl FnOnce(&mut Ui<'_>),
     ) {
         let colors = Palette::get(ui);
-        let stacked = ui.available_width() < 450. * ui.theme().text_scale;
+        // 开关和短按钮不需要为下拉框预留空间，窄窗也能把操作留在说明右侧。
+        let inline_width = match target {
+            Target::WheelZoom
+            | Target::AutoPair
+            | Target::ContinueLists
+            | Target::ConfirmDelete => 180.,
+            #[cfg(windows)]
+            Target::CheckUpdate | Target::Update => 160.,
+            _ => 450.,
+        };
+        let stacked = ui.available_width() < inline_width * ui.theme().text_scale;
         let highlight = ui.theme().selection;
         let (_, row) = ui
             .row()
@@ -413,13 +393,14 @@ impl Panel {
     }
 }
 
-fn storage_hint(ui: &mut Ui<'_>, root: Option<&Path>) {
-    if root.is_none() {
-        let muted = Palette::get(ui).muted;
-        ui.text("本机数据目录不可用，偏好仅在本次运行中生效。")
+fn directory_note(ui: &mut Ui<'_>, text: &str) {
+    let muted = Palette::get(ui).muted;
+    ui.row().w_fill().pt(8).children(|ui| {
+        ui.text(text)
             .text_size(HINT_SIZE)
-            .text_color(muted);
-    }
+            .text_color(muted)
+            .w_fill();
+    });
 }
 
 fn theme(ui: &mut Ui<'_>, selected: &mut Appearance) {

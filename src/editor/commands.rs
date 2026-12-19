@@ -8,6 +8,9 @@ use crate::reader::{Block, Reader};
 
 use super::{Editor, EditorSettings, View};
 
+mod lines;
+pub(super) use lines::{LineAction, selected_lines};
+
 // 输入第三个反引号时一次写入两行。沿用原插入点，语言名仍写在首行。
 pub(super) fn complete_fence(edit: &mut Edit, source: &str, reader: &Reader) {
     if !edit.target.is_empty() || !edit.text.starts_with('`') || edit.text.contains('\n') {

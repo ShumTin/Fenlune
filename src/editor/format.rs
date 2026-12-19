@@ -5,7 +5,7 @@ use fenlune_editor::{Edit, last_selected};
 use crate::reader::formula::Mode;
 use crate::reader::{Inline, InlineStyle, Reader};
 
-use super::commands::Line;
+use super::commands::{Line, selected_lines};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Mark {
@@ -202,9 +202,7 @@ fn paragraph(line: &Line<'_>) -> (Mark, Range<usize>) {
 
 // 只处理与选区相交的行，选至下一行行首时不改变下一行。
 fn lines(source: &str, range: Range<usize>, reader: &Reader, mark: Mark) -> Option<Edit> {
-    let start = source[..range.start].rfind('\n').map_or(0, |i| i + 1);
-    let last = last_selected(source, &range);
-    let end = source[last..].find('\n').map_or(source.len(), |n| n + last);
+    let Range { start, end } = selected_lines(source, &range);
     let mut pos = start;
     let mut targets = Vec::new();
     let mut next = 1;

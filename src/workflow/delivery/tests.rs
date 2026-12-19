@@ -267,3 +267,22 @@ fn large_text_in_the_small_window_keeps_the_menu_and_last_issue_reachable() {
     );
     assert_eq!(h.app.tabs.current().document.source, raw);
 }
+
+#[test]
+fn bound_inspection_opens_the_same_report_and_leaves_the_document_unchanged() {
+    let dir = tempdir().unwrap();
+    crate::app::config::seed(
+        dir.path(),
+        serde_json::json!({"shortcuts":{"check_document":"f3"}}),
+    );
+    let mut app = Fenlune::with_draft();
+    app.restore_local(dir.path());
+    let mut h = Harness::new(app);
+    h.type_text("[章节](#缺少)");
+    h.settle();
+    let revision = h.app.tabs.current().revision;
+    h.key(Key::F3);
+    finish(&mut h);
+    h.get(Role::Label, "第 1 行 · 标题 · 未找到");
+    assert_eq!(h.app.tabs.current().revision, revision);
+}

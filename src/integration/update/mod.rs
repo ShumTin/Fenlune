@@ -17,7 +17,7 @@ use super::{executable, registered_exe, same_path};
 
 pub use self::download::check;
 use self::release::{PACKAGE_LIMIT, Package};
-pub use self::release::{Release, releases_page};
+pub use self::release::{Release, project_page, releases_page};
 pub use self::restart::{apply, take_result};
 
 mod download;

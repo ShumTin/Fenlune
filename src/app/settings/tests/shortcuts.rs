@@ -7,8 +7,11 @@ use tempfile::tempdir;
 
 use crate::app::Fenlune;
 use crate::app::shortcuts::{Binding, changed, parse};
+use crate::editor::View;
+use crate::sidebar::Section;
+use crate::tests::choose_path;
 
-use super::{MIN, Target, panel};
+use super::{Group, MIN, Target, panel};
 
 const RESET: &str = "恢复快捷键默认值";
 
@@ -57,7 +60,10 @@ fn restore_appears_only_for_saved_changes_and_hides_after_manual_rebinding() {
         Binding::New.resolve(&h.app.preferences.keymap),
         Some(Shortcut::command('n'))
     );
-    assert!(h.find(Role::Label, "未设置").is_none());
+    assert_eq!(
+        h.get(Role::Button, "修改新建文稿快捷键").node.description(),
+        Some("Ctrl+N")
+    );
 }
 
 #[test]
@@ -88,7 +94,7 @@ fn restore_resets_all_groups_discards_pending_input_and_preserves_unrelated_sett
         for app in [&h.app, &reopened.app] {
             assert_eq!(
                 binding.resolve(&app.preferences.keymap),
-                Some(binding.default_key()),
+                binding.default_key(),
                 "{binding:?}"
             );
         }
@@ -246,7 +252,10 @@ fn switching_rows_saves_the_previous_key_and_clicking_clear_discards_the_new_inp
     h.settle();
     assert!(h.app.preferences.panel.capture.is_none());
     assert!(h.get(Role::Button, "清除保存快捷键").node.is_disabled());
-    h.get(Role::Label, "未设置");
+    assert_eq!(
+        h.get(Role::Button, "修改保存快捷键").node.description(),
+        Some("未设置")
+    );
     let saved = crate::app::config::saved(dir.path());
     assert_eq!(
         saved["shortcuts"],
@@ -260,7 +269,7 @@ fn switching_rows_saves_the_previous_key_and_clicking_clear_discards_the_new_inp
     );
     edit(&mut h, "新建文稿");
     h.shortcut(Shortcut::command('n'));
-    h.click(Role::Button, "常规");
+    h.click(Role::Button, "外观");
     h.settle();
     h.click(Role::Button, "快捷键");
     h.settle();
@@ -343,9 +352,9 @@ fn clearing_and_rebinding_each_action_leaves_every_other_context_alone() {
         action.validate(key, &cleared).unwrap();
         let custom = changed(&cleared, action, Some(key));
         assert_eq!(action.resolve(&custom), Some(key));
-        let restored = changed(&custom, action, Some(action.default_key()));
+        let restored = changed(&custom, action, action.default_key());
         for &other in Binding::all() {
-            let expected = Some(other.default_key());
+            let expected = other.default_key();
             assert_eq!(other.resolve(&restored), expected, "{action:?} / {other:?}");
             if action != other {
                 assert_eq!(other.resolve(&cleared), expected);
@@ -428,4 +437,258 @@ fn clearing_a_context_specific_default_does_not_disable_its_other_use() {
     h.key(Key::Tab);
     h.settle();
     assert!(h.get(Role::MultilineTextInput, "当前单元格").rect().x > cell.x);
+}
+
+fn search_keys(h: &mut Harness<Fenlune>, query: &str) {
+    h.click(Role::TextInput, "搜索快捷键");
+    h.shortcut(Shortcut::command('a'));
+    h.type_text(query);
+    h.settle();
+}
+
+#[test]
+fn all_lists_each_command_once_and_filters_by_group_name_key_and_binding_state() {
+    let dir = tempdir().unwrap();
+    let mut h = shortcuts(dir.path());
+    assert_eq!(h.app.preferences.panel.group, Group::All);
+    for &binding in Binding::all() {
+        let name = format!("修改{}快捷键", binding.label());
+        let button = h.get(Role::Button, &name);
+        if binding.default_key().is_none() {
+            assert_eq!(button.node.description(), Some("未设置"), "{name}");
+        }
+    }
+    let field = h.get(Role::TextInput, "搜索快捷键").rect();
+    h.scroll_at((515., 490.), 0., 1820.);
+    h.settle();
+    assert_eq!(h.get(Role::TextInput, "搜索快捷键").rect(), field);
+    search_keys(&mut h, "cTrL + t");
+    h.get(Role::Button, "修改新建标签页（起始页）快捷键");
+    h.get(Role::Button, "修改插入表格（正文）快捷键");
+    assert!(h.find(Role::Button, "修改下一个标签页快捷键").is_none());
+    h.click(Role::RadioButton, "表格");
+    h.settle();
+    h.get(Role::Label, "没有找到匹配的快捷键");
+    h.click(Role::Button, "清空快捷键搜索");
+    h.settle();
+    h.get(Role::Button, "修改列居中快捷键");
+    assert!(h.find(Role::Button, "修改新建文稿快捷键").is_none());
+    search_keys(&mut h, "未设置");
+    h.get(Role::Button, "修改左侧插入列快捷键");
+    assert!(h.find(Role::Button, "修改单元格内换行快捷键").is_none());
+    h.click(Role::RadioButton, "全部");
+    h.settle();
+    h.get(Role::Button, "修改一级标题快捷键");
+    h.get(Role::Button, "修改显示大纲快捷键");
+    assert!(h.find(Role::Button, "修改保存快捷键").is_none());
+    search_keys(&mut h, "加粗");
+    h.get(Role::Button, "修改粗体快捷键");
+    search_keys(&mut h, "pdf");
+    h.get(Role::Button, "修改导出为 PDF快捷键");
+    assert!(!h.key(Key::Escape).request_close);
+    h.settle();
+    assert!(h.app.preferences.panel.key_query.is_empty());
+    h.get(Role::Button, "修改保存快捷键");
+    assert!(!dir.path().join("settings.json").exists());
+}
+
+#[test]
+fn filtered_rebinding_rejects_hidden_conflicts_persists_and_clears_an_optional_key() {
+    let dir = tempdir().unwrap();
+    let mut h = shortcuts(dir.path());
+    search_keys(&mut h, "h1");
+    edit(&mut h, "一级标题");
+    h.shortcut(Shortcut::command('n'));
+    h.settle();
+    h.get(Role::Label, "Ctrl+N 已用于「新建文稿」");
+    assert!(!h.key(Key::Escape).request_close);
+    h.settle();
+    assert_eq!(h.app.preferences.panel.key_query, "h1");
+    assert!(!dir.path().join("settings.json").exists());
+    edit(&mut h, "一级标题");
+    h.shortcut(Shortcut::command('1'));
+    click_away(&mut h);
+    search_keys(&mut h, "ctrl + 1");
+    assert_eq!(
+        h.get(Role::Button, "修改一级标题快捷键").node.description(),
+        Some("Ctrl+1")
+    );
+    let mut app = Fenlune::with_draft();
+    app.restore_local(dir.path());
+    let mut doc = Harness::new(app);
+    doc.type_text("星月");
+    doc.shortcut(Shortcut::command('1'));
+    doc.settle();
+    assert_eq!(doc.app.tabs.current().document.source, "# 星月");
+
+    let mut h = shortcuts(dir.path());
+    search_keys(&mut h, "1级标题");
+    h.click(Role::Button, "清除一级标题快捷键");
+    h.settle();
+    assert!(h.find(Role::Button, RESET).is_none());
+    assert_eq!(
+        h.get(Role::Button, "修改一级标题快捷键").node.description(),
+        Some("未设置")
+    );
+    assert!(
+        crate::app::config::saved(dir.path())["shortcuts"]
+            .get("heading_1")
+            .is_none()
+    );
+    let h = shortcuts(dir.path());
+    assert_eq!(Binding::Heading1.resolve(&h.app.preferences.keymap), None);
+}
+
+#[test]
+fn shortcut_search_and_global_navigation_do_not_hide_each_others_results() {
+    let dir = tempdir().unwrap();
+    let mut h = shortcuts(dir.path());
+    h.click(Role::RadioButton, "编辑与查找");
+    search_keys(&mut h, "移动行");
+    h.get(Role::Button, "修改向上移动行快捷键");
+    h.shortcut(Shortcut::command('f'));
+    h.type_text("恢复默认列对齐");
+    h.settle();
+    h.click(Role::Button, "恢复默认列对齐");
+    h.settle();
+    assert!(h.app.preferences.panel.key_query.is_empty());
+    assert_eq!(h.app.preferences.panel.group, Group::Cells);
+    let target = h.get(Role::Button, "修改恢复默认列对齐快捷键").rect();
+    assert!(target.y > h.get(Role::TextInput, "搜索快捷键").rect().bottom());
+    assert!(target.bottom() <= super::SIZE.1);
+}
+
+#[test]
+fn compact_key_filters_and_conflict_stay_visible_at_maximum_text_scale() {
+    let dir = tempdir().unwrap();
+    let mut h = shortcuts(dir.path());
+    h.resize(MIN.0, MIN.1);
+    h.ctx.set_text_scale(TextScale::Fixed(2.25));
+    h.settle();
+    let group = h.get(Role::ComboBox, "快捷键分组").rect();
+    let search = h.get(Role::TextInput, "搜索快捷键").rect();
+    assert!(group.right() < search.x && search.right() <= MIN.0);
+    search_keys(&mut h, "标题");
+    edit(&mut h, "二级标题");
+    h.shortcut(Shortcut::command('n'));
+    h.settle();
+    let issue = h.get(Role::Label, "Ctrl+N 已用于「新建文稿」").rect();
+    assert!(
+        issue.y > search.bottom() && issue.bottom() <= MIN.1,
+        "{issue:?}"
+    );
+    assert!(issue.x > group.x && issue.right() <= MIN.0, "{issue:?}");
+}
+
+#[test]
+fn workspace_keys_switch_views_and_sidebars_keep_the_draft_and_respect_modal_prompts() {
+    let dir = tempdir().unwrap();
+    crate::app::config::seed(
+        dir.path(),
+        serde_json::json!({"shortcuts":{
+            "read_view":"f1","source_view":"f2","split_view":"f3","live_view":"f4",
+            "toggle_sidebar":"f5","show_outline":"f6","show_files":"f7","close_all":"f8",
+            "zoom_in":"f9","zoom_out":"f10","zoom_reset":"f11","heading_2":"f12"
+        }}),
+    );
+    let mut app = Fenlune::with_draft();
+    app.restore_local(dir.path());
+    let mut h = Harness::new(app);
+    h.resize(1000, 680);
+    h.type_text("草稿");
+    h.settle();
+    for (key, view) in [
+        (Key::F1, View::Read),
+        (Key::F2, View::Source),
+        (Key::F3, View::Split),
+        (Key::F4, View::Live),
+    ] {
+        h.key(key);
+        h.settle();
+        assert_eq!(h.app.tabs.current().editor.view, view);
+        if view == View::Read {
+            h.key(Key::F12);
+            h.settle();
+            assert_eq!(h.app.tabs.current().document.source, "草稿");
+        }
+    }
+    let size = h.app.preferences.look.font_size;
+    for (key, expected) in [
+        (Key::F9, size + 1),
+        (Key::F10, size),
+        (Key::F10, size - 1),
+        (Key::F11, size),
+    ] {
+        h.key(key);
+        h.settle();
+        assert_eq!(h.app.preferences.look.font_size, expected);
+    }
+    h.key(Key::F5);
+    h.settle();
+    assert!(h.app.collapsed);
+    h.key(Key::F6);
+    h.settle();
+    assert!(!h.app.collapsed && h.app.sidebar.section == Section::Outline);
+    h.resize(600, 480);
+    h.key(Key::F7);
+    h.settle();
+    assert!(h.app.floating && h.app.sidebar.section == Section::Files);
+    h.key(Key::F5);
+    h.settle();
+    assert!(!h.app.floating);
+    h.key(Key::F8);
+    h.settle();
+    h.get(Role::Button, "取消");
+    h.key(Key::F1);
+    h.settle();
+    assert_eq!(h.app.tabs.current().editor.view, View::Live);
+    h.click(Role::Button, "取消");
+    h.settle();
+    assert_eq!(h.app.tabs.current().document.source, "草稿");
+    assert!(h.app.tabs.current().document.dirty());
+}
+
+#[test]
+fn file_bindings_use_the_active_document_and_open_cancellable_pickers() {
+    let dir = tempdir().unwrap();
+    let file = dir.path().join("一页.md");
+    fs::write(&file, "原稿").unwrap();
+    crate::app::config::seed(
+        dir.path(),
+        serde_json::json!({"shortcuts":{
+            "copy_path":"f1","history":"f2","export_pdf":"f3","export_html":"f4",
+            "export_offline":"f5","insert_image":"f6","reveal":"f7"
+        }}),
+    );
+    let mut app = Fenlune::start(Some(file.clone()));
+    app.restore_local(dir.path());
+    let mut h = Harness::new(app);
+    h.settle();
+    assert_eq!(h.key(Key::F1).clipboard.as_deref(), file.to_str());
+    h.key(Key::F2);
+    h.settle();
+    h.get(Role::Dialog, "历史版本");
+    h.key(Key::Escape);
+    h.settle();
+    for (key, name) in [
+        (Key::F3, "导出为 PDF"),
+        (Key::F4, "导出为 HTML"),
+        (Key::F5, "导出为离线 HTML"),
+        (Key::F6, "插入图片"),
+    ] {
+        let output = h.key(key);
+        let picker = &output.file_dialog.as_ref().expect(name).1;
+        assert_eq!(picker.title.as_deref(), Some(name));
+        assert_eq!(picker.directory.as_deref(), file.parent());
+        choose_path(&mut h, Vec::new());
+        h.settle();
+    }
+    assert_eq!(fs::read_to_string(&file).unwrap(), "原稿");
+    assert!(!h.app.tabs.current().document.dirty());
+    h.shortcut(Shortcut::command('n'));
+    h.settle();
+    assert!(h.key(Key::F1).clipboard.is_none());
+    h.key(Key::F7);
+    h.settle();
+    assert!(h.app.reveal.is_none());
 }
