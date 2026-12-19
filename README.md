@@ -6,12 +6,14 @@ Fenlune 是一款面向 Windows x64 的本地 Markdown 编辑器，使用 Rust �
 
 ## 安装与文件关联
 
-**alpha.73 提供两种 Windows x64 本地预览包，均未签名。** 解压后可用 PowerShell 的 `Get-FileHash -Algorithm SHA256 -LiteralPath 文件路径` 与包内的 `SHA256SUMS.txt` 核对。
+**alpha.73 提供两种 Windows x64 本地预览版，均未签名。** 每个版本只需下载一个 EXE 文件。
 
 | 选择 | 使用方法 |
 | --- | --- |
-| 安装版 | 运行文件名以 `-setup.exe` 结尾的安装程序。默认装到当前用户的 `%LOCALAPPDATA%\Programs\Fenlune`，也可选择有写入权限的本机目录。首次安装默认创建开始菜单快捷方式，桌面快捷方式和 `.md` 打开方式可选。 |
-| 便携版 | 直接运行 `Fenlune.exe`，移动或改名后仍使用同一 Windows 用户的原有数据。首次运行不会登记文件关联。 |
+| 安装版 | 运行 `Fenlune-<版本>-windows-x64-setup.exe`。默认装到当前用户的 `%LOCALAPPDATA%\Programs\Fenlune`，也可选择有写入权限的本机目录。首次安装默认创建开始菜单快捷方式，桌面快捷方式和 `.md` 打开方式可选。 |
+| 便携版 | 直接运行 `Fenlune.exe`，无需安装或解压。移动或改名后仍使用同一 Windows 用户的原有数据。首次运行不会登记文件关联。 |
+
+安装完成后，安装目录包含 `Fenlune.exe`、`Uninstall Fenlune.exe`、`使用说明.md`、`LICENSE`、`NOTICE` 和 `data` 文件夹。便携版只需要 `Fenlune.exe`。
 
 ### 双击打开 Markdown
 
@@ -35,7 +37,7 @@ Fenlune 是一款面向 Windows x64 的本地 Markdown 编辑器，使用 Rust �
 
 先保存文稿并退出要更新的版本。安装版重新运行安装程序，在原位置升级，默认沿用之前的快捷方式和关联选项。便携版只需更换 EXE。alpha.67 和更早版本请先手动升级一次。
 
-可从 Windows「已安装的应用」卸载 Fenlune。卸载会核对安装记录和文件内容，只清理该安装版的程序、快捷方式与登记。安装目录下的 `data`、文稿、图片、自定义目录及便携版数据均保留。
+可从 Windows「已安装的应用」卸载 Fenlune。卸载会核对安装记录和文件内容，只清理该安装版的程序、未改动的随附文档、快捷方式与登记。用户改过的文档、安装目录下的 `data`、文稿、图片、自定义目录及便携版数据均保留。
 
 ## 开始写作
 
@@ -97,7 +99,7 @@ Fenlune 是一款面向 Windows x64 的本地 Markdown 编辑器，使用 Rust �
 | 文件管理 | 管理 [Markdown 文件关联](#双击打开-markdown)，打开 Windows 默认应用设置，选择[删除方式、删除前确认和回收站目录](#侧栏文件管理)。 |
 | 图片与截图 | 选择[截图保存位置](#更改截图保存位置)，管理统一目录，设置网络图片可见时加载或点击后加载。 |
 | 历史版本 | 选择[保留方式](#文稿历史版本)，调整快照间隔和期限，查看当前文稿历史。 |
-| 关于 | 点击版本号旁的复制按钮可复制版本号。还可以查看运行平台和安装类型、检查更新、管理[自动更新](#自动更新)，或打开项目主页和技术来源链接。 |
+| 关于 | 点击版本号旁的复制按钮可复制版本号。还可以查看运行平台和安装类型、检查更新、管理[自动更新](#自动更新)、打开项目主页，或在「开源许可」中分别查看和复制 [Apache License 2.0](LICENSE) 全文、[品牌声明](NOTICE)和第三方声明。 |
 
 **外观**　可以用字体名称或本地化别名搜索本机字体。界面默认使用系统字体，正文默认跟随界面，等宽字体用于源码和代码。三项字体均可单独恢复。正文字号可在 12–24 之间调节，点击滑块旁的恢复按钮回到 16。开启「快速调节字号」后，在正文区域按住 `Ctrl` 滚动鼠标滚轮，或用触控板双指捏合即可缩放。此开关默认关闭。
 
@@ -398,7 +400,7 @@ cargo test --locked
 cargo test --release --locked
 ```
 
-### 构建两种 Windows 包
+### 构建 Windows 安装版和便携版
 
 准备 Python 3.11 或更高版本、NSIS 和 7-Zip。已在 NSIS 3.13 上验证。以下命令在项目根目录运行，最后一个参数改为本机编译器路径。
 
@@ -406,7 +408,9 @@ cargo test --release --locked
 python -B packaging/windows/package.py "C:\Program Files (x86)\NSIS\Bin\makensis.exe"
 ```
 
-[打包脚本](packaging/windows/package.py)以静态 CRT 构建并测试，生成安装程序和单文件便携版，从安装包提取主程序核对字节，最后生成两个 ZIP、组件许可与 SHA-256 清单。默认输出到 `target\Fenlune-<版本>-windows-x64\`。已有同名目录时，可在编译器路径后指定新目录。安装器内的 `fenlune-setup.exe` 是临时辅助程序，请使用文件名带版本号的安装包。
+[打包脚本](packaging/windows/package.py)以静态 CRT 构建并测试，核对程序内置的许可和声明，从安装包中提取主程序、安装辅助程序和三份文档逐一核对，并在终端打印 SHA-256 校验值。默认输出到 `target\Fenlune-<版本>-windows-x64\`，仅输出便携版 `Fenlune.exe` 和安装程序 `Fenlune-<版本>-windows-x64-setup.exe`。已有同名目录时，可在编译器路径后指定新目录。安装器内的 `fenlune-setup.exe` 仅供安装过程临时使用。
+
+更新运行时依赖或图标许可后，运行 `python -B packaging/windows/notices.py`，同步更新 [内置第三方声明](assets/third-party.zlib)。打包时会按当前 Windows x64 依赖树核对解压后的正文。
 
 ### 发布稳定版
 
@@ -415,7 +419,7 @@ python -B packaging/windows/package.py "C:\Program Files (x86)\NSIS\Bin\makensis
 - `Fenlune-<版本>-windows-x64-setup.exe` 供安装版自动更新。
 - `Fenlune.exe` 供便携版自动更新。
 
-可同时附上两个 ZIP、许可和校验清单，方便手动安装。客户端使用 [GitHub Releases API](https://docs.github.com/en/rest/releases/releases#get-the-latest-release) 的 `tag_name`、`assets` 和 GitHub 自动生成的 [SHA-256 摘要](https://github.blog/changelog/2025-06-03-releases-now-expose-digests-for-release-assets/)，无需额外更新清单、签名密钥或客户端令牌。更新依赖仓库的发布权限与 HTTPS，能检测损坏或下载后被改动的文件，无法独立识别发布账号遭入侵后上传的包。
+手动下载和自动更新使用相同的两个 EXE 文件。客户端使用 [GitHub Releases API](https://docs.github.com/en/rest/releases/releases#get-the-latest-release) 的 `tag_name`、`assets` 和 GitHub 自动生成的 [SHA-256 摘要](https://github.blog/changelog/2025-06-03-releases-now-expose-digests-for-release-assets/)，无需额外更新清单、签名密钥或客户端令牌。更新依赖仓库的发布权限与 HTTPS，能检测损坏或下载后被改动的文件，无法独立识别发布账号遭入侵后上传的包。
 
 ### 应用图标、文档图标与界面图标
 
@@ -424,3 +428,17 @@ Windows 资源管理器和任务栏中的[应用图标](assets/fenlune.svg)沿�
 [Markdown 文档图标](assets/markdown-doc.svg)单独嵌入资源组 2，应用图标仍用资源组 1。[图标生成脚本](packaging/windows/artwork.cjs)使用 Node.js 和 `@resvg/resvg-js` 2.6.2 生成 [18 档 ICO](assets/markdown-doc.ico) 和安装向导插画。仅在修改图稿时需要执行 `node packaging/windows/artwork.cjs`。
 
 工具栏和菜单中的界面图标来自 Lucide，许可说明见 [Lucide 与 Feather 许可](src/style/icon/LICENSE)。
+
+## 开源许可
+
+Fenlune 的代码采用 [Apache License 2.0](LICENSE)。遵守许可条款即可使用、修改和分发代码，包括商用和闭源分发。
+
+### 名称与应用图标
+
+**对外发布修改版时，必须同时更换产品名称和应用图标。** Fenlune 名称和[应用图标](assets/fenlune.svg)（含 [ICO 文件](assets/fenlune.ico)）是项目的品牌标识，代码许可不授权修改版沿用这些标识作为自己的品牌。请勿暗示修改版由 Fenlune 官方发布或认可。
+
+仅供自己使用的修改版无需更名或更换图标。你可以如实注明「基于 Fenlune 开发」，并应按许可证要求保留相关署名。详见 [NOTICE](NOTICE)。
+
+### 查看许可与声明
+
+便携版和安装版都可以在「设置 → 关于 → 开源许可」中离线查看项目许可、品牌声明和第三方声明。安装目录下的 `LICENSE` 与仓库原文一致，`NOTICE` 在项目声明后附上完整的第三方声明和 NSIS 安装器许可。

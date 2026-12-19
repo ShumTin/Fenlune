@@ -45,7 +45,7 @@ VIAddVersionKey "LegalCopyright" "Fenlune"
 !define MUI_FINISHPAGE_RUN_NOTCHECKED
 !define MUI_FINISHPAGE_RUN_TEXT "启动 Fenlune"
 !insertmacro MUI_PAGE_FINISH
-!define MUI_UNCONFIRMPAGE_TEXT_TOP "卸载此位置的 Fenlune，移除由本次安装创建的程序、快捷方式和打开方式登记。安装目录下的 data、文稿、图片、自选目录和便携版数据都会保留。请先退出安装版。"
+!define MUI_UNCONFIRMPAGE_TEXT_TOP "卸载此位置的 Fenlune，移除本次安装的程序、随附文档、快捷方式和打开方式登记。已修改的文档、data、个人文稿、图片和便携版数据都会保留。请先退出安装版。"
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !define MUI_FINISHPAGE_TITLE "Fenlune 已卸载"
@@ -92,6 +92,9 @@ Section "Fenlune 主程序" Core
   SectionIn RO
   !insertmacro Prepare
   File "/oname=Fenlune.exe" "${BIN}\Fenlune.exe"
+  File "/oname=使用说明.md" "${BIN}\使用说明.md"
+  File "/oname=LICENSE" "${BIN}\LICENSE"
+  File "/oname=NOTICE" "${BIN}\NOTICE"
   WriteUninstaller "$PLUGINSDIR\Uninstall Fenlune.exe"
   StrCpy $Markdown "omit"
   ; 快捷方式的工作目录应当是安装目录，不能指向会话结束后消失的临时目录。

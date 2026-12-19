@@ -2,9 +2,11 @@ import hashlib
 import json
 from pathlib import Path
 import subprocess
+import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
 TARGET = "x86_64-pc-windows-msvc"
+EMBEDDED = ROOT / "assets/third-party.zlib"
 
 
 def cargo(*args):
@@ -77,3 +79,7 @@ def notices():
     ]
     sections.extend(f"[{n:03d}]\n{text}" for n, text in texts.values())
     return "\n\n".join(sections) + "\n"
+
+
+if __name__ == "__main__":
+    EMBEDDED.write_bytes(zlib.compress(notices().encode(), level=9))

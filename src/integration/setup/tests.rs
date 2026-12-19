@@ -6,12 +6,15 @@ use tempfile::tempdir;
 
 use crate::Edition;
 use crate::integration::Status;
+use crate::integration::crypto::digest;
 use crate::integration::tests::Hive;
 
 use super::{
     APP, Association, Changes, Entry, INSTALL, Locations, Markdown, REMOVER, Registry, UNINSTALL,
     read_record,
 };
+
+const DOCUMENTS: [&str; 3] = ["使用说明.md", "LICENSE", "NOTICE"];
 
 fn paths(root: &Path) -> Locations {
     let layout = Locations {
@@ -27,10 +30,20 @@ fn paths(root: &Path) -> Locations {
 fn media(root: &Path, version: &str) -> PathBuf {
     let package = root.join(version);
     fs::create_dir(&package).unwrap();
-    for name in [APP, REMOVER, "start.lnk"] {
+    for name in [APP, REMOVER, "start.lnk"].into_iter().chain(DOCUMENTS) {
         fs::write(package.join(name), format!("{name}/{version}")).unwrap();
     }
     package
+}
+
+fn assert_documents(folder: &Path, package: &Path) {
+    for name in DOCUMENTS {
+        assert_eq!(
+            fs::read(folder.join(name)).unwrap(),
+            fs::read(package.join(name)).unwrap(),
+            "{name}"
+        );
+    }
 }
 
 #[test]
@@ -70,6 +83,7 @@ fn upgrade_and_removal_preserve_notes_custom_files_and_the_other_edition() {
     let start = locations.programs.join("Fenlune.lnk");
     let desktop = locations.desktop.join("Fenlune.lnk");
     assert_eq!(fs::read(&desktop).unwrap(), b"desktop");
+    assert_documents(&locations.folder, &first);
     let notes = [
         "data/settings.json",
         "data/trash-index.json",
@@ -89,6 +103,7 @@ fn upgrade_and_removal_preserve_notes_custom_files_and_the_other_edition() {
     assert!(!desktop.exists());
     assert_eq!(fs::read(&app).unwrap(), b"Fenlune.exe/new");
     assert_eq!(fs::read(&start).unwrap(), b"start.lnk/new");
+    assert_documents(&locations.folder, &second);
     assert_eq!(
         user.read(UNINSTALL, "DisplayVersion").unwrap().as_deref(),
         Some("new")
@@ -102,6 +117,12 @@ fn upgrade_and_removal_preserve_notes_custom_files_and_the_other_edition() {
     extra.commit();
     locations.remove(user).unwrap();
     assert!(!app.exists() && !uninstaller.exists());
+    for name in DOCUMENTS {
+        assert!(!locations.folder.join(name).exists());
+    }
+    for key in ["GuideHash", "LicenseHash", "NoticeHash"] {
+        assert!(user.read(INSTALL, key).unwrap().is_none());
+    }
     assert_eq!(fs::read_to_string(start).unwrap(), "用户创建的快捷方式");
     assert_eq!(
         user.read(UNINSTALL, "Unrelated").unwrap().as_deref(),
@@ -117,6 +138,73 @@ fn upgrade_and_removal_preserve_notes_custom_files_and_the_other_edition() {
             note.as_bytes()
         );
     }
+}
+
+#[test]
+fn upgrade_adds_documents_to_an_older_installation_without_document_records() {
+    let root = tempdir().unwrap();
+    let hive = Hive::new(&root.path().join("test.dat"));
+    let user = Registry(hive.0);
+    let locations = paths(root.path());
+    let new = media(root.path(), "new");
+    fs::create_dir_all(locations.folder.join("data")).unwrap();
+    let mut previous = Changes::new(user);
+    for entry in locations.records("old", &locations.folder.join(APP)) {
+        previous.put(entry).unwrap();
+    }
+    for (name, key) in [(APP, "ProgramHash"), (REMOVER, "UninstallerHash")] {
+        let bytes = format!("{name}/old");
+        fs::write(locations.folder.join(name), &bytes).unwrap();
+        previous
+            .put(Entry::new(INSTALL, key, digest(bytes.as_bytes()).unwrap()))
+            .unwrap();
+    }
+    previous.commit();
+    locations.deploy(user, &new, Markdown::Omit, "new").unwrap();
+    assert_documents(&locations.folder, &new);
+    locations.remove(user).unwrap();
+    assert!(locations.folder.join("data").is_dir());
+    assert_eq!(locations.folder.read_dir().unwrap().count(), 1);
+}
+
+#[test]
+fn foreign_and_edited_documents_are_preserved_and_failed_deployments_roll_back() {
+    let root = tempdir().unwrap();
+    let hive = Hive::new(&root.path().join("test.dat"));
+    let user = Registry(hive.0);
+    let mut locations = paths(root.path());
+    let old = media(root.path(), "old");
+    let new = media(root.path(), "new");
+    fs::create_dir_all(&locations.folder).unwrap();
+    let existing = locations.folder.join("LICENSE");
+    fs::write(&existing, "已有项目的许可").unwrap();
+    assert!(locations.deploy(user, &new, Markdown::Omit, "new").is_err());
+    assert_eq!(fs::read_to_string(existing).unwrap(), "已有项目的许可");
+    assert!(!locations.folder.join(APP).exists());
+    assert!(!locations.folder.join("使用说明.md").exists());
+    assert!(read_record(&user).unwrap().is_none());
+    assert!(user.read(INSTALL, "GuideHash").unwrap().is_none());
+
+    locations.folder = root.path().join("新目录");
+    locations.deploy(user, &old, Markdown::Omit, "old").unwrap();
+    let edited = locations.folder.join("NOTICE");
+    fs::write(&edited, "用户修改过的声明").unwrap();
+    assert!(locations.deploy(user, &new, Markdown::Omit, "new").is_err());
+    for name in [APP, REMOVER, "使用说明.md", "LICENSE"] {
+        assert_eq!(
+            fs::read(locations.folder.join(name)).unwrap(),
+            fs::read(old.join(name)).unwrap()
+        );
+    }
+    assert_eq!(
+        user.read(INSTALL, "Version").unwrap().as_deref(),
+        Some("old")
+    );
+    locations.remove(user).unwrap();
+    assert_eq!(fs::read_to_string(edited).unwrap(), "用户修改过的声明");
+    assert!(!locations.folder.join("LICENSE").exists());
+    assert!(!locations.folder.join("使用说明.md").exists());
+    assert!(user.read(INSTALL, "NoticeHash").unwrap().is_none());
 }
 
 #[test]

@@ -1,0 +1,45 @@
+Fenlune
+Copyright 2026 Fenlune contributors
+
+名称与应用图标
+
+对外发布 Fenlune 修改版时，必须同时更换产品名称和应用图标。不得沿用 Fenlune 名称或原应用图标作为修改版的品牌标识，也不得暗示修改版由 Fenlune 官方发布或认可。
+
+仅供自己使用的修改版无需更换名称和图标。你可以如实注明「基于 Fenlune 开发」，并应按许可证要求保留相关署名。
+
+Fenlune 代码采用 Apache License 2.0，允许在遵守许可条款的前提下商用和闭源分发。代码许可不授予将 Fenlune 名称或应用图标用于修改版品牌的权利。本声明不修改 LICENSE 中的许可条款。
+
+Name and application icon
+
+If you distribute a modified version of Fenlune to others, you must
+give it a different product name and a different application icon.
+Do not use the Fenlune name or original app icon to brand your version
+or imply that it is an official release or endorsed by Fenlune.
+
+Private modifications for your own use require no rebranding. You may
+describe your work as "based on Fenlune" and must retain the notices
+required by the applicable licenses.
+
+The Fenlune code is licensed under the Apache License, Version 2.0.
+Commercial use and closed-source distribution are permitted subject
+to its terms. The code license does not authorize use of the Fenlune
+name or app icon as branding for a modified version. This notice
+does not change the terms of the license in LICENSE.
+
+主要第三方组件 / Selected third-party components
+
+CPUI · https://github.com/DEEIX-AI/cpui
+Copyright 2026 Chenyme and DEEIX AI · Apache License 2.0
+
+Winc · https://github.com/DEEIX-AI/Winc
+Copyright 2026 Chenyme and DEEIX AI · Apache License 2.0
+d92e169e1ad59ee0512ce444d9adfd29a1ac541d
+
+Lucide · https://lucide.dev
+Copyright (c) 2026 Lucide Icons and Contributors · ISC License
+
+Feather · https://feathericons.com
+Copyright (c) 2013-present Cole Bemis · MIT License
+
+完整组件清单及许可文本见「设置 → 关于 → 开源许可 → 第三方声明」。
+The full third-party notices are available offline in the application.

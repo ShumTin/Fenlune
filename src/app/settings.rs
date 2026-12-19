@@ -152,8 +152,8 @@ enum Target {
     #[cfg(windows)]
     Project,
     Framework,
-    Syntax,
     Icons,
+    License,
 }
 
 impl Target {
@@ -178,7 +178,7 @@ impl Target {
             Self::Association => Page::Files,
             #[cfg(windows)]
             Self::CheckUpdate | Self::Update | Self::Project => Page::About,
-            Self::About | Self::Framework | Self::Syntax | Self::Icons => Page::About,
+            Self::About | Self::Framework | Self::Icons | Self::License => Page::About,
         }
     }
 }
@@ -200,6 +200,7 @@ struct Panel {
     font_picker: Option<fonts::Picker>,
     browse_history: bool,
     history_info: Option<Response>,
+    license: Option<about::License>,
     key_error: Option<(Binding, String)>,
     key_click: Option<KeyClick>,
     opening: Option<workflow::Reveal>,
@@ -405,6 +406,7 @@ impl Preferences {
         let reset = self.panel.show(ui, &mut draft, data);
         self.font_dialog(ui, &mut draft.look.fonts);
         self.panel.history_help(ui);
+        self.panel.license_dialog(ui);
         if std::mem::take(&mut self.panel.browse_history) {
             self.browse_history = true;
             ui.waker().wake();
@@ -645,6 +647,7 @@ impl Panel {
         let navigating = !composing
             && self.capture.is_none()
             && self.font_picker.is_none()
+            && self.license.is_none()
             && !ui.is_dialog_open(history::HELP)
             && !ui.dialog_dismissed(history::HELP);
         #[cfg(windows)]
@@ -881,12 +884,12 @@ impl Panel {
             #[cfg(windows)]
             ("项目主页", "项目与致谢 github 仓库", Target::Project),
             ("界面框架", "项目与致谢 cpui", Target::Framework),
-            (
-                "公式解析与代码高亮",
-                "项目与致谢 winc 语法高亮",
-                Target::Syntax,
-            ),
             ("界面图标", "项目与致谢 lucide", Target::Icons),
+            (
+                "开源许可",
+                "项目与致谢 许可证 开源协议 品牌声明 名称与应用图标 修改版 署名 第三方声明 apache-2.0 apache license 2.0 notice",
+                Target::License,
+            ),
         ] {
             if !target.page().title().contains(&term)
                 && !label.to_lowercase().contains(&term)
@@ -1154,6 +1157,28 @@ fn page_heading(ui: &mut Ui<'_>, title: &str, reset: Option<impl FnOnce()>) {
                     }
                 });
         });
+}
+
+// 两个只读说明共用同一个弹窗，避免为每份正文重复生成整套弹窗布局代码。
+fn information_dialog(
+    ui: &mut Ui<'_>,
+    key: &'static str,
+    title: &str,
+    button: &str,
+    content: &mut dyn FnMut(&mut Ui<'_>),
+) -> bool {
+    let close = ui.dialog(key).title(title).children(|ui| {
+        content(ui);
+        ui.row()
+            .w_fill()
+            .justify_end()
+            .children(|ui| ui.button(button).primary().clicked())
+    });
+    if close == Some(true) || ui.dialog_dismissed(key) {
+        ui.close_dialog(key);
+        return true;
+    }
+    false
 }
 
 fn divider(ui: &mut Ui<'_>) {

@@ -6,9 +6,9 @@ import subprocess
 import sys
 import tempfile
 import tomllib
-from zipfile import ZIP_DEFLATED, ZipFile
+import zlib
 
-from notices import ROOT, TARGET, notices
+from notices import EMBEDDED, ROOT, TARGET, notices
 
 HERE = Path(__file__).resolve().parent
 VERSION = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
@@ -17,7 +17,7 @@ BINS = ROOT / "target/release"
 APP = "Fenlune.exe"
 ENGINE = "fenlune-setup.exe"
 SETUP = f"{NAME}-setup.exe"
-SUMS = "SHA256SUMS.txt"
+NOTICE_DIVIDER = b"\n\n" + b"=" * 72 + b"\n\n"
 
 
 def build():
@@ -48,25 +48,25 @@ def inspect(name, content):
         raise ValueError("主程序超过 10 MiB，请检查新增资源。")
 
 
-def installer(compiler, folder):
+def installer(compiler, folder, media):
     output = folder / SETUP
     subprocess.run([
         str(compiler), "/INPUTCHARSET", "UTF8", "/WX", "/V2", f"/DOUTPUT={output}",
-        f"/DVERSION={VERSION}", f"/DBIN={BINS}",
+        f"/DVERSION={VERSION}", f"/DBIN={media}",
         str(HERE / "setup.nsi"),
     ], cwd=ROOT, check=True)
     return output
 
 
-def check_payload(setup):
+def check_payload(setup, payload):
     seven = shutil.which("7z") or str(Path(os.environ["ProgramFiles"]) / "7-Zip/7z.exe")
     with tempfile.TemporaryDirectory() as destination:
         subprocess.run([
-            seven, "e", str(setup), rf"$PLUGINSDIR\{APP}", rf"$PLUGINSDIR\{ENGINE}",
+            seven, "e", str(setup), *(rf"$PLUGINSDIR\{name}" for name in payload),
             f"-o{destination}", "-aos",
         ], check=True, stdout=subprocess.DEVNULL)
-        for name in [APP, ENGINE]:
-            if (Path(destination) / name).read_bytes() != (BINS / name).read_bytes():
+        for name, expected in payload.items():
+            if (Path(destination) / name).read_bytes() != expected:
                 raise ValueError(f"安装包中的 {name} 与发布构建不同。")
 
 
@@ -74,18 +74,34 @@ def checksum(files):
     return "".join(f"{hashlib.sha256(data).hexdigest()}  {name}\n" for name, data in files.items())
 
 
-def archive(path, files):
-    contents = dict(files)
-    contents[SUMS] = checksum(files).encode()
-    with ZipFile(path, mode="x", compression=ZIP_DEFLATED, compresslevel=9) as bundle:
-        for name, payload in contents.items():
-            bundle.writestr(name, payload)
-    with ZipFile(path) as bundle:
-        if bundle.testzip() or bundle.namelist() != list(contents):
-            raise ValueError("压缩包内容与清单不同。")
-        for name, payload in contents.items():
-            if bundle.read(name) != payload:
-                raise ValueError(f"压缩包回读失败，文件为 {name}。")
+def bundled_notices(application):
+    project = (ROOT / "LICENSE").read_bytes()
+    notice = (ROOT / "NOTICE").read_bytes()
+    third_party = notices().encode()
+    embedded = EMBEDDED.read_bytes()
+    if zlib.decompress(embedded) != third_party:
+        raise ValueError("第三方声明已过期，请运行 python -B packaging/windows/notices.py 后重新打包。")
+    for name, text in [("LICENSE", project), ("NOTICE", notice), ("第三方声明", embedded)]:
+        if not text or text not in application:
+            raise ValueError(f"主程序未包含当前的 {name}。")
+    return project, notice, third_party
+
+
+def installer_files(compiler):
+    nsis = compiler.parent
+    if nsis.name.lower() == "bin":
+        nsis = nsis.parent
+    application = (BINS / APP).read_bytes()
+    project, notice, third_party = bundled_notices(application)
+    guide = (HERE / "使用说明.md").read_text(encoding="utf-8").replace("{VERSION}", VERSION).encode()
+    nsis_license = "NSIS  ·  安装器许可\n\n".encode() + (nsis / "COPYING").read_bytes()
+    return {
+        APP: application,
+        ENGINE: (BINS / ENGINE).read_bytes(),
+        "使用说明.md": guide,
+        "LICENSE": project,
+        "NOTICE": NOTICE_DIVIDER.join([notice, third_party, nsis_license]),
+    }
 
 
 def package(compiler, output):
@@ -93,35 +109,23 @@ def package(compiler, output):
         raise FileExistsError(f"{output.name} 已存在，请另选输出目录。")
     version = subprocess.check_output([compiler, "/VERSION"], encoding="utf-8").strip()
     print("NSIS", version, flush=True)
-    nsis = compiler.parent
-    if nsis.name.lower() == "bin":
-        nsis = nsis.parent
-    application = (BINS / APP).read_bytes()
-    inspect(APP, application)
-    inspect(ENGINE, (BINS / ENGINE).read_bytes())
+    payload = installer_files(compiler)
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
+        media = Path(tmp) / "media"
+        media.mkdir()
+        for name, content in payload.items():
+            inspect(name, content)
+            (media / name).write_bytes(content)
         folder = Path(tmp) / NAME
         folder.mkdir()
-        setup = installer(compiler, folder)
-        check_payload(setup)
-        guide = (HERE / "使用说明.md").read_text(encoding="utf-8").replace("{VERSION}", VERSION)
-        shared = {"使用说明.md": guide.encode(), "THIRD-PARTY-NOTICES.txt": notices().encode()}
-        portable = {APP: application, **shared}
-        installed = {SETUP: setup.read_bytes(), **shared, "NSIS-COPYING.txt": (nsis / "COPYING").read_bytes()}
-        files = {**portable, **installed}
-        for name, content in files.items():
-            inspect(name, content)
-            if name != SETUP:
-                (folder / name).write_bytes(content)
-        for kind, entries in [("portable", portable), ("setup", installed)]:
-            path = folder / f"{NAME}-{kind}.zip"
-            archive(path, entries)
-            files[path.name] = path.read_bytes()
-        manifest = checksum(files)
-        (folder / SUMS).write_bytes(manifest.encode())
+        setup = installer(compiler, folder, media)
+        check_payload(setup, payload)
+        files = {APP: payload[APP], SETUP: setup.read_bytes()}
+        inspect(SETUP, files[SETUP])
+        (folder / APP).write_bytes(files[APP])
         folder.rename(output)
-        print(manifest, end="")
+        print(checksum(files), end="")
 
 
 if __name__ == "__main__":

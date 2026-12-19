@@ -67,11 +67,7 @@ fn placement(size: f32) -> Transform {
 }
 
 thread_local! {
-    static BITMAPS: RefCell<Cache> = {
-        // 单文件发布也需携带图标许可，避免链接器在发布优化时将其移除。
-        std::hint::black_box(include_str!("icon/LICENSE"));
-        RefCell::new(HashMap::new())
-    };
+    static BITMAPS: RefCell<Cache> = RefCell::new(HashMap::new());
 }
 
 impl Icon {

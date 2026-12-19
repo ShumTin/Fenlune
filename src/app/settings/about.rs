@@ -1,16 +1,73 @@
 use std::path::Path;
 
-use cpui::{Bitmap, Ui};
+use cpui::{Bitmap, Response, Ui};
 use fenlune::Edition;
 #[cfg(windows)]
 use fenlune::integration::update;
+use miniz_oxide::inflate::decompress_to_vec_zlib;
 
 use crate::style::{Icon, Palette, tooltip};
 use crate::workflow::Reveal;
 
-use super::{HINT_SIZE, OPTION_SIZE, Panel, Target, divider, group, heading};
+use super::{
+    HINT_SIZE, OPTION_SIZE, Panel, Target, divider, group, heading, information_dialog,
+    segment_theme,
+};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+const LICENSE_DIALOG: &str = "settings-license";
+const PROJECT_LICENSE: &str = include_str!("../../../LICENSE");
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum LicensePage {
+    Project,
+    Notice,
+    ThirdParty,
+}
+
+pub(super) struct License {
+    page: LicensePage,
+    text: String,
+    trigger: Response,
+}
+
+impl License {
+    fn show(&mut self, ui: &mut Ui<'_>, height: f32) {
+        let previous = self.page;
+        ui.with_theme(segment_theme(ui), |ui| {
+            ui.segmented(&mut self.page)
+                .aria_label("许可内容")
+                .children(|tabs| {
+                    tabs.item(LicensePage::Project, "Fenlune");
+                    tabs.item(LicensePage::Notice, "品牌声明");
+                    tabs.item(LicensePage::ThirdParty, "第三方声明");
+                });
+        });
+        if previous != self.page {
+            self.text = match self.page {
+                LicensePage::Project => PROJECT_LICENSE.to_owned(),
+                LicensePage::Notice => include_str!("../../../NOTICE").to_owned(),
+                LicensePage::ThirdParty => {
+                    decompress_to_vec_zlib(include_bytes!("../../../assets/third-party.zlib"))
+                        .ok()
+                        .and_then(|bytes| String::from_utf8(bytes).ok())
+                        .unwrap_or_else(|| "无法读取内置第三方声明。".to_owned())
+                }
+            };
+        }
+        let label = match self.page {
+            LicensePage::Project => "Apache License 2.0 全文",
+            LicensePage::Notice => "Fenlune 名称与应用图标声明",
+            LicensePage::ThirdParty => "第三方组件清单和许可全文",
+        };
+        ui.key(self.page, |ui| {
+            ui.textarea(&mut self.text)
+                .h(height)
+                .read_only()
+                .aria_label(label);
+        });
+    }
+}
 
 // 编译时只取关于页需要的 PNG，避免把整套 Windows 图标再次打进程序。
 const fn logo_png(pixels: u8) -> &'static [u8] {
@@ -116,12 +173,6 @@ impl Panel {
                 #[cfg(windows)]
                 (Target::Project, "项目主页", "GitHub", project.as_str()),
                 (Target::Framework, "界面框架", "CPUI", "https://cpui.io/"),
-                (
-                    Target::Syntax,
-                    "公式解析与代码高亮",
-                    "Winc",
-                    "https://github.com/DEEIX-AI/Winc",
-                ),
                 (Target::Icons, "界面图标", "Lucide", "https://lucide.dev/"),
             ]
             .into_iter()
@@ -130,15 +181,48 @@ impl Panel {
                 if index > 0 {
                     divider(ui);
                 }
-                self.link_row(ui, target, name, link, url);
+                let busy = self.opening.is_some();
+                let button = self.about_row(ui, target, name, &|ui| {
+                    let arrow = Icon::EXTERNAL_LINK.bitmap(ui, Palette::get(ui).brand);
+                    ui.button(link)
+                        .link()
+                        .icon_end(&arrow)
+                        .aria_description(url)
+                        .disabled(busy)
+                        .response()
+                });
+                tooltip(ui, &button, url);
+                if button.clicked() {
+                    self.open_link(ui, url.to_owned());
+                }
+            }
+            divider(ui);
+            let trigger = self.about_row(ui, Target::License, "开源许可", &|ui| {
+                ui.button(env!("CARGO_PKG_LICENSE"))
+                    .link()
+                    .aria_description("查看 Apache License 2.0 全文、品牌声明和第三方声明")
+                    .response()
+            });
+            if trigger.clicked() {
+                self.license = Some(License {
+                    page: LicensePage::Project,
+                    text: PROJECT_LICENSE.to_owned(),
+                    trigger,
+                });
+                ui.open_dialog(LICENSE_DIALOG);
             }
         });
     }
 
-    fn link_row(&mut self, ui: &mut Ui<'_>, target: Target, name: &str, link: &str, url: &str) {
-        let colors = Palette::get(ui);
+    fn about_row(
+        &mut self,
+        ui: &mut Ui<'_>,
+        target: Target,
+        name: &str,
+        action: &dyn Fn(&mut Ui<'_>) -> Response,
+    ) -> Response {
         let highlight = ui.theme().selection;
-        let (clicked, row) = ui
+        let (button, row) = ui
             .row()
             .w_fill()
             .min_h(46)
@@ -147,20 +231,31 @@ impl Panel {
             .when(self.highlighted(target), |row| row.bg(highlight).rounded(6))
             .children_with_response(|ui| {
                 ui.text(name).text_size(OPTION_SIZE).w_fill();
-                let arrow = Icon::EXTERNAL_LINK.bitmap(ui, colors.brand);
-                let button = ui
-                    .button(link)
-                    .link()
-                    .icon_end(&arrow)
-                    .aria_description(url)
-                    .disabled(self.opening.is_some())
-                    .response();
-                tooltip(ui, &button, url);
-                button.clicked()
+                action(ui)
             });
         self.reveal(ui, target, &row);
-        if clicked {
-            self.open_link(ui, url.to_owned());
+        button
+    }
+
+    pub(super) fn license_dialog(&mut self, ui: &mut Ui<'_>) {
+        let Some(license) = &mut self.license else {
+            return;
+        };
+        let height = (ui.window_size().1
+            - 180.
+            - ui.theme().control_height
+            - (ui.theme().text_scale - 1.).max(0.) * 32.)
+            .clamp(80., 460.);
+        let closed = information_dialog(
+            ui,
+            LICENSE_DIALOG,
+            "Fenlune 开源许可",
+            "关闭",
+            &mut |ui| license.show(ui, height),
+        );
+        if closed {
+            ui.focus(&license.trigger);
+            self.license = None;
         }
     }
 

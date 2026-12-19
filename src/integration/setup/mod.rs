@@ -33,18 +33,18 @@ struct Item {
 }
 
 impl Locations {
-    fn items(&self) -> [Item; 4] {
+    fn items(&self) -> [Item; 7] {
+        let installed = |source, receipt| Item {
+            target: self.folder.join(source),
+            source,
+            receipt,
+        };
         [
-            Item {
-                target: self.folder.join(APP),
-                source: APP,
-                receipt: "ProgramHash",
-            },
-            Item {
-                target: self.folder.join(REMOVER),
-                source: REMOVER,
-                receipt: "UninstallerHash",
-            },
+            installed(APP, "ProgramHash"),
+            installed(REMOVER, "UninstallerHash"),
+            installed("使用说明.md", "GuideHash"),
+            installed("LICENSE", "LicenseHash"),
+            installed("NOTICE", "NoticeHash"),
             Item {
                 target: self.programs.join("Fenlune.lnk"),
                 source: "start.lnk",
