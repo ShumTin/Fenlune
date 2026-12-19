@@ -1,7 +1,9 @@
 use std::ops::Range;
 
 use cpui::accesskit::Role;
-use cpui::{CursorIcon, Element, FontKind, Key, Rect, Response, Shortcut, TextInput, Ui};
+use cpui::{
+    Color, CursorIcon, Element, Font, FontKind, Key, Rect, Response, Shortcut, TextInput, Theme, Ui,
+};
 pub(crate) use fenlune_editor::TextUpdate;
 use fenlune_editor::{Edit, EditorCore};
 use serde::{Deserialize, Serialize};
@@ -28,6 +30,7 @@ mod pairs;
 mod paste;
 mod pictures;
 mod search;
+mod selection;
 mod table;
 pub(crate) mod title;
 mod toolbar;
@@ -479,13 +482,19 @@ impl Editor {
         let mut input_text = self.input_text.take().unwrap_or_else(|| source.clone());
         // 分栏时源码与阅读列表平分空间，其他视图仍复用相同的全文输入框。
         ui.row().fill().overflow_hidden().children(|ui| {
-            let input = self.source_field(ui, &mut input_text, title);
+            let mut theme = ui.theme();
+            if self.view.shows_source() && self.search.current().is_some() {
+                theme.selection = selection_tint(theme);
+            }
+            let input = ui.with_theme(theme, |ui| self.source_field(ui, &mut input_text, title));
             history::observe(&mut self.core, ui, &input);
             let opening = self.input.is_none() && !source.is_empty();
             if opening {
                 ui.select_text(&input, jump.clone().unwrap_or_else(|| self.selection()));
             }
-            if self.view.shows_source() && input.focused() {
+            if self.view.shows_source()
+                && (input.focused() || self.search.focused && self.search.current().is_some())
+            {
                 self.follow_reflow(ui, &input);
             }
             self.input = Some(input);
@@ -716,19 +725,39 @@ impl Editor {
                     View::Split => title.show_reading(ui, limit),
                     View::Live | View::Read => {}
                 }
-                let len = source.len();
-                let colors = Palette::get(ui);
-                let mut field = ui.textarea(source).mono().unframed().h_fill();
-                match self.view {
-                    View::Source | View::Split => {
-                        for hit in self.search.highlights(0..len, colors) {
-                            field = field.highlight(hit.range, hit.color);
+                // 标题在不同视图创建的容器数量不同，全文输入框仍须保留同一份选区和滚动位置。
+                ui.key("source-text", |ui| {
+                    let stack = ui.stack().fill();
+                    let stack = if self.view.shows_source() {
+                        stack.overflow_hidden()
+                    } else {
+                        stack
+                    };
+                    stack.children(|ui| {
+                        if self.view.shows_source()
+                            && let Some(input) = self.input
+                        {
+                            self.search.source_background(ui, source, &input);
                         }
-                        field.aria_label("Markdown 源码").autofocus().response()
-                    }
-                    View::Read => hidden_input(field.read_only()),
-                    View::Live => hidden_input(field),
-                }
+                        let len = source.len();
+                        let colors = Palette::get(ui);
+                        let mut field = ui.textarea(source).mono().unframed().h_fill();
+                        match self.view {
+                            View::Source | View::Split => {
+                                for hit in self.search.highlights(0..len, colors) {
+                                    field = field.highlight(hit.range, hit.color);
+                                }
+                                let input =
+                                    field.aria_label("Markdown 源码").autofocus().response();
+                                let font = Font::mono(ui.theme().font_size);
+                                selection::input(ui, &input, source, font);
+                                input
+                            }
+                            View::Read => hidden_input(field.read_only()),
+                            View::Live => hidden_input(field),
+                        }
+                    })
+                })
             })
         });
         if self.view.shows_source() && area.hovered() {
@@ -758,6 +787,13 @@ impl Editor {
         }
         input
     }
+}
+
+// 在纸面上保持原来的选区灰度，叠在有底色的文字上时保留原来的色相。
+fn selection_tint(theme: Theme) -> Color {
+    theme
+        .foreground
+        .alpha(if theme.is_dark() { 0.19 } else { 0.15 })
 }
 
 // 屏外输入框只保存原文和选区。CPUI 不会将没有名称和值的标签加入读屏树。

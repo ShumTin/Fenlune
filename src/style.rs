@@ -143,7 +143,7 @@ pub(crate) fn text_metrics(ui: &Ui<'_>, size: f32) -> (f32, f32) {
     metrics(ui, body_font(size))
 }
 
-fn metrics(ui: &Ui<'_>, font: Font) -> (f32, f32) {
+pub(crate) fn metrics(ui: &Ui<'_>, font: Font) -> (f32, f32) {
     let size = font.size;
     let metrics = ui.font_system().metrics(font);
     let line = (metrics.ascent + metrics.descent).ceil();

@@ -14,7 +14,7 @@ HERE = Path(__file__).resolve().parent
 VERSION = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
 NAME = f"Fenlune-{VERSION}-windows-x64"
 BINS = ROOT / "target/release"
-APP = "fenlune.exe"
+APP = "Fenlune.exe"
 ENGINE = "fenlune-setup.exe"
 SETUP = f"{NAME}-setup.exe"
 SUMS = "SHA256SUMS.txt"

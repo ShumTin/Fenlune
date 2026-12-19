@@ -1,9 +1,10 @@
 use std::time::Duration;
 
 use cpui::{Font, FontSystem, Key, Rect, Shortcut};
-use cpui_test::{Harness, Role};
+use cpui_test::{Harness, Role, Setup};
 
 use crate::app::Fenlune;
+use crate::style::{self, LineSpacing};
 use crate::tests::draft;
 
 use super::View;
@@ -14,6 +15,155 @@ const PART: &str = "乙丙丁\n\n一二三";
 fn after(rect: Rect, prefix: &str) -> (f32, f32) {
     let fonts = FontSystem::new(&cpui_test::fonts()).unwrap();
     (rect.x + fonts.measure(Font::ui(16.), prefix), rect.y + 6.)
+}
+
+#[test]
+fn dragging_multiple_lines_joins_the_background_only_inside_the_selection() {
+    for view in [View::Live, View::Source, View::Split] {
+        let mut app = Fenlune::with_draft();
+        app.tabs.current_mut().editor.view = view;
+        let setup = Setup::new()
+            .size(960, 540)
+            .theme(style::light())
+            .fonts(style::fonts());
+        let mut h = Harness::with(setup, app);
+        let raw = "甲乙丙丁戊己庚辛\n一二三四五六七八\n青山依旧绿水长流";
+        h.type_text(raw);
+        h.settle();
+        let field = if view == View::Live {
+            "当前段落"
+        } else {
+            "Markdown 源码"
+        };
+        let rect = h.get(Role::MultilineTextInput, field).rect();
+        let fonts = FontSystem::new(&style::fonts()).unwrap();
+        let font = if view == View::Live {
+            Font::ui(16.)
+        } else {
+            Font::mono(16.)
+        };
+        let start = (rect.x + fonts.measure(font, "甲乙"), rect.y + 6.);
+        let end = (rect.x + fonts.measure(font, "青山依旧绿水"), rect.y + 54.);
+        let before = h.snapshot().pixels.clone();
+        let check = |h: &Harness<Fenlune>| {
+            let frame = h.snapshot();
+            let paper = |x: usize, y: usize| {
+                frame.pixels[y * frame.width as usize + x] & 0xffffff == 0xffffff
+            };
+            let left = rect.x as usize;
+            let top = rect.y as usize;
+            for y in top + 6..top + 54 {
+                assert!(
+                    (left + 34..left + 92).all(|x| !paper(x, y)),
+                    "{view:?} 第 {y} 行出现白缝"
+                );
+                assert!(paper(left + 158, y), "{view:?} 底色超出了行尾");
+            }
+            // 选区两端还有未选文字，必须与拖动前逐像素相同。
+            for (x, y) in [(left + 4, top), (left + 104, top + 48)] {
+                for row in y..y + 16 {
+                    let i = row * frame.width as usize + x;
+                    assert_eq!(
+                        &frame.pixels[i..i + 16],
+                        &before[i..i + 16],
+                        "{view:?} 第 {row} 行越过了选区"
+                    );
+                }
+            }
+        };
+        h.press_at(end);
+        h.move_to(start);
+        h.frame();
+        check(&h);
+        h.release_at(start);
+        h.settle();
+        check(&h);
+        assert_eq!(
+            h.key(Key::Copy).clipboard.as_deref(),
+            Some("丙丁戊己庚辛\n一二三四五六七八\n青山依旧绿水")
+        );
+        h.key(Key::Left);
+        h.settle();
+        let frame = h.snapshot();
+        let i = (rect.y as usize + 23) * frame.width as usize + rect.x as usize + 64;
+        assert_eq!(
+            frame.pixels[i] & 0xffffff,
+            0xffffff,
+            "{view:?} 取消后仍有底色"
+        );
+        assert_eq!(h.app.tabs.current().document.source, raw);
+    }
+}
+
+#[test]
+fn ordinary_drag_keeps_rich_text_and_blank_rows_connected_with_loose_spacing() {
+    let mut app = Fenlune::with_draft();
+    app.tabs.editing.layout.spacing = LineSpacing::Loose;
+    let setup = Setup::new()
+        .size(940, 560)
+        .theme(style::light())
+        .fonts(style::fonts());
+    let mut h = Harness::with(setup, app);
+    let raw = "甲乙丙丁\n==一二==三四\n\n青山依旧\n\n后文";
+    h.type_text(raw);
+    h.settle();
+    let first = h.get(Role::Label, "甲乙丙丁\n一二三四").rect();
+    let last = h.get(Role::Label, "青山依旧").rect();
+    h.drag_at(after(first, ""), after(last, "青山"));
+    h.settle();
+    let frame = h.snapshot();
+    let x = first.x as usize + 2;
+    for y in first.y as usize + 6..last.y as usize + 6 {
+        assert_ne!(
+            frame.pixels[y * frame.width as usize + x] & 0xffffff,
+            0xffffff,
+            "跨段选区在 {y} 处断开"
+        );
+    }
+    assert_eq!(
+        h.key(Key::Copy).clipboard.as_deref(),
+        Some("甲乙丙丁\n==一二==三四\n\n青山")
+    );
+    assert_eq!(h.app.tabs.current().document.source, raw);
+}
+
+#[test]
+fn resizing_a_scrolled_paragraph_keeps_the_visible_selection_connected() {
+    let mut app = Fenlune::with_draft();
+    app.tabs.editing.layout.spacing = LineSpacing::Loose;
+    let setup = Setup::new()
+        .size(885, 580)
+        .theme(style::light())
+        .fonts(style::fonts());
+    let mut h = Harness::with(setup, app);
+    if h.find(Role::Tab, "文件").is_some() {
+        h.click(Role::Button, "切换侧栏");
+        h.settle();
+    }
+    let raw = (0..170)
+        .map(|i| format!("第{i:03}段，风吹过湖面，树影落在石桥上。"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    h.type_text(&raw);
+    h.shortcut(Shortcut::command(Key::Home));
+    h.settle();
+    h.app.tabs.current_mut().editor.reveal(0..raw.len());
+    h.settle();
+    h.scroll_at((196., 280.), 0., -379.);
+    h.settle();
+    h.resize(654, 580);
+    h.settle();
+    let field = h.get(Role::MultilineTextInput, "当前段落").rect();
+    let frame = h.snapshot();
+    let x = field.x as usize + 10;
+    for y in 225..465 {
+        assert_ne!(
+            frame.pixels[y * frame.width as usize + x] & 0xffffff,
+            0xffffff,
+            "调整窗口后，长段落选区在 {y} 处断开"
+        );
+    }
+    assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some(raw.as_str()));
 }
 
 #[test]

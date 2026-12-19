@@ -8,7 +8,7 @@ use tempfile::tempdir;
 use crate::app::config;
 use crate::file;
 
-use super::compare::{Comparison, Kind};
+use super::compare::Comparison;
 use super::policy::{Entry, Policy, Settings};
 use super::store::{self, Archive};
 
@@ -258,17 +258,64 @@ fn line_diff_is_lossless_for_blank_lines_unicode_and_missing_final_newline() {
         ("原文\n", "原文\n"),
     ] {
         let diff = Comparison::new(old.into(), current.into());
-        let rebuild = |excluded| {
-            diff.lines
-                .iter()
-                .filter(|l| l.kind != excluded)
-                .map(|line| diff.text(line))
-                .collect::<String>()
-        };
-        assert_eq!(rebuild(Kind::Added), old);
-        assert_eq!(rebuild(Kind::Removed), current);
+        let mut before = String::new();
+        let mut after = String::new();
+        let mut added = 0;
+        let mut removed = 0;
+        for index in 0..diff.rows {
+            let row = diff.row(index);
+            assert!(row.before.is_some() || row.after.is_some());
+            if !row.changed {
+                assert_eq!(
+                    row.before.as_ref().unwrap().text,
+                    row.after.as_ref().unwrap().text
+                );
+            }
+            if let Some(line) = row.before {
+                before.push_str(line.text);
+                removed += usize::from(row.changed);
+            }
+            if let Some(line) = row.after {
+                after.push_str(line.text);
+                added += usize::from(row.changed);
+            }
+        }
+        assert_eq!(before, old);
+        assert_eq!(after, current);
+        assert_eq!((diff.added, diff.removed), (added, removed));
         assert_eq!(diff.added == 0 && diff.removed == 0, old == current);
     }
+}
+
+#[test]
+fn comparison_aligns_replacements_and_resumes_independent_line_numbers() {
+    let diff = Comparison::new(
+        "旧行\n不再保留\n正文\n\n末尾".into(),
+        "新行\n正文\n\n插入一\n插入二\n末尾".into(),
+    );
+    let rows = (0..diff.rows)
+        .map(|i| {
+            let row = diff.row(i);
+            (
+                row.before.map(|l| l.number),
+                row.after.map(|l| l.number),
+                row.changed,
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rows,
+        [
+            (Some(1), Some(1), true),
+            (Some(2), None, true),
+            (Some(3), Some(2), false),
+            (Some(4), Some(3), false),
+            (None, Some(4), true),
+            (None, Some(5), true),
+            (Some(5), Some(6), false),
+        ]
+    );
+    assert_eq!((diff.added, diff.removed), (3, 2));
 }
 
 #[test]

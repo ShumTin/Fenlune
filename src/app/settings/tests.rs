@@ -846,7 +846,7 @@ fn image_changes_preserve_unrelated_fields_in_a_hand_written_json_file() {
 }
 
 #[test]
-fn the_document_theme_button_persists_and_system_mode_resumes_tracking() {
+fn settings_from_the_hidden_sidebar_persist_theme_and_resume_system_tracking() {
     let dir = tempdir().unwrap();
     let mut h = Harness::new(Fenlune::default());
     h.ctx.set_themes(style::light(), style::dark());
@@ -854,7 +854,12 @@ fn the_document_theme_button_persists_and_system_mode_resumes_tracking() {
     h.settle();
     h.click(Role::Button, "切换侧栏");
     h.settle();
-    h.click(Role::Button, "切换到深色");
+    let opened = h.click(Role::Button, "设置").open_windows;
+    assert_eq!(opened[0].0, window_id());
+    h.ctx.set_windows(window_id(), &[Window::MAIN, window_id()]);
+    h.resize(SIZE.0, SIZE.1);
+    h.settle();
+    h.click(Role::RadioButton, "深色");
     h.settle();
     assert_eq!(super::store::load(dir.path()).0.theme, Appearance::Dark);
     let mut preferences = panel(dir.path());

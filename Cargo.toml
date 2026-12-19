@@ -2,12 +2,16 @@
 name = "fenlune"
 version = "0.4.0-alpha.73"
 edition = "2024"
-default-run = "fenlune"
+default-run = "Fenlune"
 
 [workspace]
 members = ["crates/fenlune-editor"]
 default-members = [".", "crates/fenlune-editor"]
 resolver = "3"
+
+[[bin]]
+name = "Fenlune"
+path = "src/main.rs"
 
 [[bin]]
 name = "fenlune-setup"

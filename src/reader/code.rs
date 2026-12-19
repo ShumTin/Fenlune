@@ -412,6 +412,11 @@ fn paint_highlights(
     }
 }
 
+// 历史对比沿用代码的折行与底色，原文只排版一次，行内差异不会改变字间距。
+pub(crate) fn source_line(ui: &mut Ui<'_>, text: &str, highlights: &[TextHighlight]) {
+    label(ui, text, &[], highlights);
+}
+
 fn label(
     ui: &mut Ui<'_>,
     text: &str,

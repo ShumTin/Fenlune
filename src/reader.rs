@@ -8,8 +8,9 @@ use pulldown_cmark::{
     CodeBlockKind, Event, HeadingLevel, LinkType, OffsetIter, Options, Parser, Tag, TagEnd,
 };
 
-use crate::style::{Icon, LineSpacing};
+use crate::style::{Icon, LineSpacing, text_metrics};
 
+pub(crate) use self::code::source_line;
 pub(crate) use self::picture::Picture;
 
 mod code;
@@ -1123,7 +1124,7 @@ impl Block {
         self.live_body(ui, &local, |ui, heading, runs| {
             let (_, area) = ui.stack().w_fill().children_with_response(|ui| {
                 let parts = live_fragments(ui, heading, runs, source, highlights);
-                if parts.iter().any(|p| p.code || p.math.is_some()) {
+                if parts.iter().any(Fragment::needs_layout) {
                     mixed::Layout::live(ui, &parts).label(ui);
                 } else {
                     draw_fragments(ui, &parts);
@@ -1137,7 +1138,7 @@ impl Block {
         self.live_body(ui, &[], |ui, heading, runs| {
             ui.stack().w_fill().children(|ui| {
                 let parts = live_fragments(ui, heading, runs, source, &[]);
-                if parts.iter().any(|p| p.code || p.math.is_some()) {
+                if parts.iter().any(Fragment::needs_layout) {
                     let height = mixed::Layout::live(ui, &parts).height();
                     ui.column().w_fill().h(height);
                 } else {
@@ -1357,10 +1358,10 @@ fn reading_text(
     align: Align,
 ) -> Option<String> {
     let theme = ui.theme();
-    if runs
+    let mixed = runs
         .iter()
-        .any(|r| r.style == Style::Code || r.math().is_some())
-    {
+        .any(|r| r.style == Style::Code || r.math().is_some());
+    if mixed || runs.iter().any(|r| r.marked) {
         return ui.with_theme(theme.with_font_size(size), |ui| {
             let parts: Vec<_> = runs
                 .iter()
@@ -1370,11 +1371,16 @@ fn reading_text(
                 })
                 .collect();
             ui.column().w_fill().children(|ui| {
-                mixed::Layout::new(ui, &parts, height * theme.text_scale, align).reading(ui)
+                let advance = height * theme.text_scale;
+                let mut layout = mixed::Layout::new(ui, &parts, advance, align);
+                if !mixed {
+                    let (line, _) = text_metrics(ui, ui.theme().font_size);
+                    layout = layout.with_leading(advance - line);
+                }
+                layout.reading(ui)
             })
         });
     }
-    let highlight = highlight_color(ui);
     ui.rich_text(|line| {
         for run in runs {
             let mut span = match run.target.as_deref() {
@@ -1392,9 +1398,6 @@ fn reading_text(
             }
             if run.strike {
                 span = span.line_through();
-            }
-            if run.marked {
-                span.bg(highlight);
             }
         }
     })
@@ -1421,10 +1424,50 @@ pub(crate) struct TextHighlight {
 }
 
 impl TextHighlight {
+    // 折行与字形定位要求色块有序且不重叠。只切开选区边界处的命中，保留选区外的底色。
+    pub fn with_selection(
+        hits: impl Iterator<Item = Self>,
+        selection: Option<&Range<usize>>,
+        tint: Color,
+    ) -> Vec<Self> {
+        let Some(selected) = selection.filter(|range| !range.is_empty()) else {
+            return hits.collect();
+        };
+        let mut result = Vec::new();
+        let mut push = |range: Range<usize>, color| {
+            if !range.is_empty() {
+                result.push(Self { range, color });
+            }
+        };
+        let mut from = selected.start;
+        for hit in hits {
+            let start = hit.range.start.clamp(selected.start, selected.end);
+            let end = hit.range.end.clamp(selected.start, selected.end);
+            push(from..start, tint);
+            if start == end {
+                push(hit.range, hit.color);
+            } else {
+                push(hit.range.start..start, hit.color);
+                push(start..end, over_background(tint, Some(hit.color)));
+                push(end..hit.range.end, hit.color);
+            }
+            from = end;
+        }
+        push(from..selected.end, tint);
+        result
+    }
+
     pub fn overlapping<'a>(items: &'a [Self], range: &Range<usize>) -> &'a [Self] {
         let start = items.partition_point(|hit| hit.range.end <= range.start);
         let rest = &items[start..];
         &rest[..rest.partition_point(|hit| hit.range.start < range.end)]
+    }
+}
+
+fn over_background(color: Color, background: Option<Color>) -> Color {
+    match background {
+        Some(base) if color.a < 1. => base.mix(color.alpha(1.), color.a),
+        _ => color,
     }
 }
 
@@ -1470,6 +1513,11 @@ pub(crate) fn highlight_color(ui: &Ui<'_>) -> Color {
 }
 
 impl<'a> Fragment<'a> {
+    // 高亮切开的片段按整行定位，避免后面的文字从高亮起点重新绘制。
+    fn needs_layout(&self) -> bool {
+        self.code || self.math.is_some() || self.background.is_some()
+    }
+
     // 在折行和选区切分前逐段确定字重，只有改变字宽的片段才需要原位重描。
     pub fn bold(mut self, ui: &Ui<'_>) -> Self {
         if self.code {
@@ -1496,7 +1544,7 @@ impl<'a> Fragment<'a> {
         if self.math.is_some() {
             let mut part = self;
             if let Some((_, color)) = highlights.into_iter().next() {
-                part.background = Some(color);
+                part.background = Some(over_background(color, self.background));
             }
             parts.push(part);
             return;
@@ -1514,7 +1562,7 @@ impl<'a> Fragment<'a> {
             }
             parts.push(Self {
                 text: &self.text[range.start.max(from)..range.end],
-                background: Some(color),
+                background: Some(over_background(color, self.background)),
                 ..self
             });
             from = range.end;

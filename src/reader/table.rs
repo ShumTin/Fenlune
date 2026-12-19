@@ -111,20 +111,24 @@ impl Cell {
         source: &str,
         align: Align,
         highlights: &[TextHighlight],
-    ) {
+    ) -> Option<Rect> {
         let theme = ui.theme();
-        let (_, advance) = text_metrics(ui, theme.font_size);
+        let (line, advance) = text_metrics(ui, theme.font_size);
         let parts = live_fragments(ui, None, &self.runs, source, highlights);
-        if parts
+        let layout = if parts
             .iter()
             .any(|part| part.code || part.math.is_some() || part.weight == Weight::Overprint)
         {
-            mixed::Layout::new(ui, &parts, advance, align).label(ui);
+            mixed::Layout::new(ui, &parts, advance, align)
+        } else if parts.iter().any(|part| part.background.is_some()) {
+            mixed::Layout::new(ui, &parts, advance, align).with_leading(advance - line)
         } else {
             draw_fragments(ui, &parts)
                 .text_align(align)
                 .line_height(advance / theme.text_scale);
-        }
+            return None;
+        };
+        Some(layout.label(ui))
     }
 }
 

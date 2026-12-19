@@ -232,12 +232,41 @@ impl<'a> Layout<'a> {
         self.height
     }
 
-    pub fn label(&self, ui: &mut Ui<'_>) {
+    // 选区已经在片段边界切开，直接复用公式和行内代码排版后的实际矩形。
+    pub fn selected_rows(&self, selected: &Range<usize>) -> Vec<Rect> {
+        self.lines
+            .iter()
+            .filter_map(|line| {
+                let mut pieces = self.spans[line.spans.clone()].iter().filter(|s| {
+                    s.start < selected.end && s.start + s.part.text.len() > selected.start
+                });
+                let mut rect = pieces.next()?.rect;
+                if let Some(last) = pieces.next_back() {
+                    rect.w = last.rect.right() - rect.x;
+                }
+                Some(rect)
+            })
+            .collect()
+    }
+
+    pub fn label(&self, ui: &mut Ui<'_>) -> Rect {
         ui.canvas(Sizing::FILL, self.height)
             .pointer_events_none()
             .aria_role(Role::Label)
             .aria_value(&self.text)
-            .paint(|p| self.paint(p));
+            .paint(|p| self.paint(p))
+            .rect()
+    }
+
+    // 普通段落和单元格按完整行高居中。高亮后补回首尾各半行距，保持文字和边框位置。
+    pub(super) fn with_leading(mut self, leading: f32) -> Self {
+        let leading = leading.max(0.);
+        self.height += leading;
+        for span in &mut self.spans {
+            span.rect.y += leading / 2.;
+            span.top += leading / 2.;
+        }
+        self
     }
 
     pub(super) fn reading(&self, ui: &mut Ui<'_>) -> Option<String> {

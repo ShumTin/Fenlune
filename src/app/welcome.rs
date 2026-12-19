@@ -26,19 +26,14 @@ impl Fenlune {
         if let Some(command) = command {
             self.pending = Some(DocumentAction::Title(TitleAction::File(command)));
         }
-        if !self.docked(ui) && !self.floating {
-            // 窄窗放大文字时，纵向排列以避开居中的操作按钮。
+        if !self.docked(ui) && !self.floating && !self.delivery.visible() {
+            // 窄窗放大文字时，设置按钮靠左避开居中的操作按钮。
             let narrow = ui.window_size().0 < 300. * ui.theme().text_scale;
             ui.row()
                 .absolute()
-                .left(10)
+                .left(if narrow { 1 } else { 12 })
                 .bottom(4)
-                .gap(10)
-                .when(narrow, |row| row.flex_col().left(1).gap(2))
-                .children(|ui| {
-                    self.settings(ui);
-                    self.theme_button(ui);
-                });
+                .children(|ui| self.settings(ui));
         }
     }
 }

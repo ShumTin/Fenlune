@@ -1,4 +1,4 @@
-use cpui::{Font, FontSystem, Key, Rect, Shortcut, TextScale};
+use cpui::{Appearance, Font, FontSystem, Key, Rect, Shortcut, TextScale};
 use cpui_test::{Harness, Role, Setup};
 
 use crate::app::Fenlune;
@@ -667,12 +667,19 @@ fn scaled_layout_preserves_wrapped_selection_across_resizes_and_theme_changes() 
             assert_caret_visible(&h);
             assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("月光"));
         }
-        for action in ["切换侧栏", "切换到深色", "切换到浅色", "切换侧栏"] {
-            h.click(Role::Button, action);
+        let check_selection = |h: &mut Harness<Fenlune>| {
             h.settle();
-            assert_caret_visible(&h);
+            assert_caret_visible(h);
             assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("月光"));
+        };
+        h.click(Role::Button, "切换侧栏");
+        check_selection(&mut h);
+        for theme in [Appearance::Dark, Appearance::Light] {
+            h.ctx.set_appearance(theme);
+            check_selection(&mut h);
         }
+        h.click(Role::Button, "切换侧栏");
+        check_selection(&mut h);
         assert_eq!(h.app.tabs.current().revision, revision);
         h.type_text("月色");
         assert_eq!(
@@ -712,11 +719,15 @@ fn reflow_keeps_the_first_visible_paragraph_when_the_cursor_is_out_of_view() {
         h.settle();
         assert_anchor(&h);
     }
-    for action in ["切换侧栏", "切换到深色", "切换侧栏"] {
-        h.click(Role::Button, action);
-        h.settle();
-        assert_anchor(&h);
-    }
+    h.click(Role::Button, "切换侧栏");
+    h.settle();
+    assert_anchor(&h);
+    h.ctx.set_appearance(Appearance::Dark);
+    h.settle();
+    assert_anchor(&h);
+    h.click(Role::Button, "切换侧栏");
+    h.settle();
+    assert_anchor(&h);
     h.ctx.set_text_scale(TextScale::Fixed(1.25));
     h.settle();
     assert_anchor(&h);

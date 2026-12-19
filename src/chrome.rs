@@ -18,6 +18,12 @@ const FILE_BUTTONS: f32 = 194.0;
 pub(crate) const CAPTION: f32 = 40.0;
 pub(crate) const WINDOW_CONTROLS_WIDTH: f32 = 3.0 * CAPTION;
 
+pub(crate) enum SidebarLayout {
+    Hidden,
+    Floating,
+    Docked(f32),
+}
+
 pub(crate) struct TabInfo<'a> {
     pub id: u64,
     pub name: &'a str,
@@ -42,16 +48,16 @@ pub(crate) fn title_bar(
     ui: &mut Ui<'_>,
     tabs: &[TabInfo<'_>],
     active: u64,
-    sidebar_width: f32,
+    sidebar: SidebarLayout,
 ) -> Option<TitleAction> {
     let palette = Palette::get(ui);
     let width = ui.window_size().0;
-    let left = if width < 600.0 {
-        COMPACT_FILES
-    } else if sidebar_width > 0. {
-        sidebar_width
-    } else {
-        FILE_BUTTONS
+    let left = match sidebar {
+        // 标签自带左侧圆弧，开关只需保留窗口一侧的边距。
+        SidebarLayout::Hidden => BUTTON + 9.,
+        SidebarLayout::Floating if width < 600. => COMPACT_FILES,
+        SidebarLayout::Floating => FILE_BUTTONS,
+        SidebarLayout::Docked(width) => width,
     };
     let room = width - left - 2.0 * BUTTON - WINDOW_CONTROLS_WIDTH - 12.0;
 
@@ -63,7 +69,7 @@ pub(crate) fn title_bar(
             ui.column().fill().justify_end().children(|ui| {
                 ui.row().w_fill().h(1).bg(palette.edge);
             });
-            if sidebar_width > 0. {
+            if let SidebarLayout::Docked(sidebar_width) = sidebar {
                 ui.column()
                     .absolute()
                     .left(sidebar_width - 1.)
@@ -73,7 +79,15 @@ pub(crate) fn title_bar(
             }
             ui.row().fill().items_center().drag_window().children(|ui| {
                 let selected = tabs.iter().position(|tab| tab.id == active)?;
-                let action = file_controls(ui, left, &tabs[selected]);
+                let action = match sidebar {
+                    SidebarLayout::Hidden => ui
+                        .row()
+                        .w(left)
+                        .items_center()
+                        .justify_end()
+                        .children(|ui| ui.with_theme(controls(ui), sidebar_button)),
+                    _ => file_controls(ui, left, &tabs[selected]),
+                };
                 let strip = tab_strip(ui, tabs, selected, room);
                 let chosen = tab_controls(ui, tabs, active);
                 ui.spacer();
@@ -91,6 +105,14 @@ fn controls(ui: &Ui<'_>) -> Theme {
         control_height: BUTTON,
         ..ui.theme()
     }
+}
+
+fn sidebar_button(ui: &mut Ui<'_>) -> Option<TitleAction> {
+    Icon::PANEL_LEFT
+        .button(ui, "切换侧栏")
+        .with(|b| b.sidebar_size())
+        .clicked()
+        .then_some(TitleAction::ToggleSidebar)
 }
 
 fn file_controls(ui: &mut Ui<'_>, width: f32, tab: &TabInfo<'_>) -> Option<TitleAction> {
@@ -115,6 +137,7 @@ fn file_controls(ui: &mut Ui<'_>, width: f32, tab: &TabInfo<'_>) -> Option<Title
                 if !compact {
                     if Icon::FILE_PLUS
                         .button(ui, Binding::New.hint(ui, "新建"))
+                        .with(|b| b.sidebar_size())
                         .aria_label("新建文稿")
                         .clicked()
                     {
@@ -122,6 +145,7 @@ fn file_controls(ui: &mut Ui<'_>, width: f32, tab: &TabInfo<'_>) -> Option<Title
                     }
                     if Icon::FOLDER_OPEN
                         .button(ui, Binding::Open.hint(ui, "打开"))
+                        .with(|b| b.sidebar_size())
                         .aria_label("打开文稿")
                         .clicked()
                     {
@@ -129,6 +153,7 @@ fn file_controls(ui: &mut Ui<'_>, width: f32, tab: &TabInfo<'_>) -> Option<Title
                     }
                     if Icon::SAVE
                         .button(ui, Binding::Save.hint(ui, "保存"))
+                        .with(|b| b.sidebar_size())
                         .aria_label("保存当前文稿")
                         .disabled(tab.start)
                         .clicked()
@@ -137,11 +162,8 @@ fn file_controls(ui: &mut Ui<'_>, width: f32, tab: &TabInfo<'_>) -> Option<Title
                     }
                 }
                 ui.spacer();
-                if Icon::PANEL_LEFT.button(ui, "切换侧栏").clicked() {
-                    action = Some(TitleAction::ToggleSidebar);
-                }
-            });
-            action
+                sidebar_button(ui).or(action)
+            })
         })
 }
 

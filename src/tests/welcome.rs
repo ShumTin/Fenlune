@@ -153,12 +153,9 @@ fn start_actions_fit_the_smallest_window_and_reverse_contrast_by_theme() {
         let first = h.get(Role::Button, "新建文件").rect();
         let second = h.get(Role::Button, "打开文件").rect();
         let last = welcome_folder_button(&h).rect();
-        let toggle = if theme.is_dark() {
-            "切换到浅色"
-        } else {
-            "切换到深色"
-        };
-        assert!(h.get(Role::Button, toggle).rect().right() <= last.x);
+        assert!(h.get(Role::Button, "设置").rect().right() <= last.x);
+        assert!(h.find(Role::Button, "切换到浅色").is_none());
+        assert!(h.find(Role::Button, "切换到深色").is_none());
         assert!(first.y > 41. && first.bottom() < second.y);
         assert!(second.bottom() < last.y && last.bottom() < 300.);
         assert!(first.x > 0. && first.right() < 440.);

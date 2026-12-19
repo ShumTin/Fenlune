@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 use std::ops::Range;
+use std::rc::Rc;
 
 use cpui::{Align, Font, FontSystem, Rect, TextDirection, Ui};
 use icu_segmenter::{LineSegmenter, options::LineBreakOptions};
@@ -19,6 +20,15 @@ pub(crate) enum Content<'a> {
 }
 
 impl<'a> Content<'a> {
+    // 预览中的原文用富文本控件排版。即使字形是等宽字体，行框仍按界面字体测量。
+    pub(crate) fn preview_metrics(self, ui: &Ui<'_>) -> (f32, f32) {
+        let size = ui.theme().font_size;
+        match self {
+            Self::Raw(_) => crate::style::metrics(ui, Font::ui(size)),
+            _ => crate::style::text_metrics(ui, size),
+        }
+    }
+
     fn formula_layout(self, ui: &Ui<'_>, width: f32, advance: f32) -> Option<mixed::Layout<'a>> {
         let (heading, runs, align) = match self {
             Self::Preview(Block {
@@ -531,6 +541,102 @@ pub(crate) fn offset_at(
         .source_at(paragraph.index_at(line, dx))
         .unwrap_or(range.end)
         .clamp(range.start, range.end)
+}
+
+// 跨段拖选由预览层绘制。沿用命中测试的源码映射，隐藏的标记不占选区宽度。
+pub(crate) fn selected_rows(
+    ui: &Ui<'_>,
+    source: &str,
+    range: Range<usize>,
+    content: Content<'_>,
+    bounds: Rect,
+    selection: &Range<usize>,
+) -> Vec<Rect> {
+    let body = Paragraph::new(ui, source, range.clone(), content);
+    let start = body.visible_at(selection.start);
+    let end = body.visible_at(selection.end);
+    let (line, advance) = content.preview_metrics(ui);
+    let width = bounds.w;
+    if let Some(layout) = content.formula_layout(ui, width, advance) {
+        return layout.selected_rows(&(start..end));
+    }
+    let mut rows = Vec::new();
+    let mut add = |i: usize, bytes: Range<usize>| {
+        let lo = start.max(bytes.start);
+        let hi = end.min(bytes.end);
+        if lo < hi {
+            let left = body.caret_x(bytes.clone(), lo);
+            let right = body.caret_x(bytes.clone(), hi);
+            let x = body.inset(content, width, &bytes) + left.min(right);
+            rows.push(Rect::new(x, i as f32 * advance, (right - left).abs(), line));
+        } else if lo == bytes.end
+            && (bytes.end < end && body.text[bytes.end..].starts_with('\n')
+                || bytes.end == body.text.len() && selection.end > range.end)
+        {
+            let x = body.width(bytes);
+            rows.push(Rect::new(x, i as f32 * advance, 5., 0.));
+        }
+    };
+    let mut first = 0;
+    let (row, last) = body.line(width, |i, next| {
+        let newline = body.text[..next].ends_with('\n');
+        add(i, first..next - usize::from(newline));
+        first = next;
+        false
+    });
+    add(row, last);
+    // 普通表格文字按完整行高居中，包含行内代码的单元格按字形高度排版。
+    if matches!(content, Content::Cell(..)) {
+        let inset = (bounds.h - row as f32 * advance - line).clamp(0., advance - line) / 2.;
+        for rect in &mut rows {
+            rect.y += inset;
+        }
+    }
+    rows
+}
+
+// 拖动只改变选区，不改变折行。缓存各显示行起点，保留空行和折行末尾的空格。
+pub(crate) fn input_lines(ui: &mut Ui<'_>, text: &str, font: Font, width: f32) -> Rc<Vec<usize>> {
+    let key = (
+        "input-lines",
+        text,
+        font.kind,
+        font.size.to_bits(),
+        width.to_bits(),
+        ui.font_system().revision(),
+    );
+    if let Some(lines) = ui.local(key, || None) {
+        return lines;
+    }
+    let paragraph = Paragraph::new(ui, text, 0..text.len(), Content::Raw(font));
+    let mut starts = vec![0];
+    paragraph.line(width, |_, next| {
+        starts.push(next);
+        false
+    });
+    let lines = Rc::new(starts);
+    ui.local_mut(key, || None, |value| *value = Some(lines.clone()));
+    lines
+}
+
+// 全文输入框每个显示行占完整行距，空行与软换行也计入连续底色。
+pub(crate) fn source_band(
+    ui: &Ui<'_>,
+    source: &str,
+    width: f32,
+    lines: Range<usize>,
+) -> Range<f32> {
+    let font = Font::mono(ui.theme().font_size);
+    let advance = crate::style::metrics(ui, font).1;
+    let body = Paragraph::new(ui, source, 0..source.len(), Content::Raw(font));
+    let mut first = 0;
+    let (last, _) = body.line(width, |row, end| {
+        if end <= lines.start {
+            first = row + 1;
+        }
+        end >= lines.end
+    });
+    first as f32 * advance..(last + 1) as f32 * advance
 }
 
 // 仅从一页以内的行首开始折行，向前翻页时不必测量整篇文稿。

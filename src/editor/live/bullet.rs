@@ -72,7 +72,7 @@ impl Dot {
             let selected = !selection.is_empty()
                 && selection.start < prefix.content
                 && selection.end > prefix.marker;
-            if let Some(color) = selected.then_some(theme.selection).or(hit) {
+            for color in hit.into_iter().chain(selected.then_some(theme.selection)) {
                 ui.column()
                     .absolute()
                     .inset(0)

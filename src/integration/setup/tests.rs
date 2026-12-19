@@ -87,7 +87,7 @@ fn upgrade_and_removal_preserve_notes_custom_files_and_the_other_edition() {
         .deploy(user, &second, Markdown::Register, "new")
         .unwrap();
     assert!(!desktop.exists());
-    assert_eq!(fs::read(&app).unwrap(), b"fenlune.exe/new");
+    assert_eq!(fs::read(&app).unwrap(), b"Fenlune.exe/new");
     assert_eq!(fs::read(&start).unwrap(), b"start.lnk/new");
     assert_eq!(
         user.read(UNINSTALL, "DisplayVersion").unwrap().as_deref(),
@@ -120,6 +120,45 @@ fn upgrade_and_removal_preserve_notes_custom_files_and_the_other_edition() {
 }
 
 #[test]
+fn upgrading_lowercase_executable_keeps_the_same_installation() {
+    let root = tempdir().unwrap();
+    let hive = Hive::new(&root.path().join("test.dat"));
+    let user = Registry(hive.0);
+    let locations = paths(root.path());
+    let old = media(root.path(), "old");
+    let new = media(root.path(), "new");
+    locations.deploy(user, &old, Markdown::Omit, "old").unwrap();
+    let app = locations.folder.join("Fenlune.exe");
+    let legacy = locations.folder.join("fenlune.exe");
+    fs::rename(&app, &legacy).unwrap();
+    let mut changed = Changes::new(user);
+    for record in locations.records("old", &legacy) {
+        changed.put(record).unwrap();
+    }
+    Association::installed(legacy.clone())
+        .add(user, &mut changed)
+        .unwrap();
+    changed.commit();
+    assert_eq!(read_record(&user).unwrap(), Some(legacy));
+    locations
+        .deploy(user, &new, Markdown::Register, "new")
+        .unwrap();
+    assert_eq!(read_record(&user).unwrap(), Some(app.clone()));
+    assert_eq!(fs::read(&app).unwrap(), b"Fenlune.exe/new");
+    assert!(
+        locations
+            .folder
+            .read_dir()
+            .unwrap()
+            .any(|item| item.unwrap().file_name() == "Fenlune.exe")
+    );
+    assert_eq!(
+        Association::installed(app).inspect(user).unwrap(),
+        Status::Registered
+    );
+}
+
+#[test]
 fn failed_install_and_upgrade_restore_program_shortcuts_and_registry() {
     let root = tempdir().unwrap();
     let hive = Hive::new(&root.path().join("test.dat"));
@@ -148,7 +187,7 @@ fn failed_install_and_upgrade_restore_program_shortcuts_and_registry() {
             .deploy(user, &new, Markdown::Register, "new")
             .is_err()
     );
-    assert_eq!(fs::read(&app).unwrap(), b"fenlune.exe/old");
+    assert_eq!(fs::read(&app).unwrap(), b"Fenlune.exe/old");
     assert_eq!(fs::read(&start).unwrap(), b"start.lnk/old");
     assert_eq!(user.read(INSTALL, "ProgramHash").unwrap(), hash);
     assert_eq!(
@@ -167,7 +206,7 @@ fn failed_install_and_upgrade_restore_program_shortcuts_and_registry() {
     assert!(locations.remove(user).is_err());
     assert_eq!(read_record(&user).unwrap().as_ref(), Some(&app));
     drop(locked);
-    assert_eq!(fs::read(&app).unwrap(), b"fenlune.exe/old");
+    assert_eq!(fs::read(&app).unwrap(), b"Fenlune.exe/old");
 }
 
 #[test]
@@ -200,7 +239,7 @@ fn blocked_data_or_a_different_installation_stops_before_any_replacement() {
     assert!(locations.remove(user).is_err());
     assert!(!locations.folder.exists());
     assert_eq!(read_record(&user).unwrap().as_ref(), Some(&app));
-    assert_eq!(fs::read(app).unwrap(), b"fenlune.exe/old");
+    assert_eq!(fs::read(app).unwrap(), b"Fenlune.exe/old");
 }
 
 #[test]

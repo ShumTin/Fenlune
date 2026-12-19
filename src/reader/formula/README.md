@@ -17,4 +17,4 @@ Markdown 原文始终由文稿保存。绘制指令、预览图和导出图片�
 
 数学轴、脚本层级和上下间距的概念可查阅 [MathML Core](https://www.w3.org/TR/mathml-core/) 和 [OpenType MATH](https://learn.microsoft.com/en-us/typography/opentype/spec/math)。当前排版通过字体度量和墨迹边界估算间距，只支持阅读器可解析的数学语法子集。
 
-在仓库根目录运行 `cargo test --locked --bin fenlune -- formula math` 可检查公式识别、排版、导出、源码回显和缓存。
+在仓库根目录运行 `cargo test --locked --bin Fenlune -- formula math` 可检查公式识别、排版、导出、源码回显和缓存。

@@ -22,7 +22,7 @@ fn asset(name: &str, bytes: &[u8]) -> Value {
 fn sample() -> Value {
     json!({
         "tag_name":"v0.4.0","prerelease":false,"draft":false,
-        "assets":[asset("fenlune.exe",b"MZP"),asset("Fenlune-0.4.0-windows-x64-setup.exe",b"MZI"),asset("readme.txt",b"info")],
+        "assets":[asset("Fenlune.exe",b"MZP"),asset("Fenlune-0.4.0-windows-x64-setup.exe",b"MZI"),asset("readme.txt",b"info")],
         "unrelated":{"a":true}
     })
 }
@@ -70,7 +70,7 @@ fn alpha_and_stable_install_only_strictly_newer_stable_releases() {
 fn select_only_the_expected_edition_and_require_matching_github_digest() {
     let release = parse(&sample()).unwrap();
     let (url, portable) = release.package(Edition::Portable).unwrap();
-    assert!(url.ends_with("/v0.4.0/fenlune.exe"));
+    assert!(url.ends_with("/v0.4.0/Fenlune.exe"));
     portable.check(b"MZP").unwrap();
     for bad in [b"MZI".as_slice(), b"MZ", b"MZPX", b"bad"] {
         assert!(portable.check(bad).is_err());
@@ -88,6 +88,23 @@ fn select_only_the_expected_edition_and_require_matching_github_digest() {
 }
 
 #[test]
+fn previous_portable_name_requires_an_exact_url_and_unambiguous_asset() {
+    let mut data = sample();
+    data["assets"][0] = asset("fenlune.exe", b"MZP");
+    let (url, package) = parse(&data).unwrap().package(Edition::Portable).unwrap();
+    assert!(url.ends_with("/v0.4.0/fenlune.exe"));
+    package.check(b"MZP").unwrap();
+    data["assets"][0]["name"] = json!("Fenlune.exe");
+    assert!(parse(&data).unwrap().package(Edition::Portable).is_err());
+    let mut both = sample();
+    both["assets"]
+        .as_array_mut()
+        .unwrap()
+        .push(asset("fenlune.exe", b"MZX"));
+    assert!(parse(&both).unwrap().package(Edition::Portable).is_err());
+}
+
+#[test]
 fn mismatched_asset_origins_sizes_or_digests_are_rejected_before_download() {
     for (field, value) in [
         ("name", json!("another.exe")),
@@ -98,18 +115,18 @@ fn mismatched_asset_origins_sizes_or_digests_are_rejected_before_download() {
         ("digest", Value::Null),
         (
             "browser_download_url",
-            json!("https://github.com/fake/repo/releases/download/v0.4.0/fenlune.exe"),
+            json!("https://github.com/fake/repo/releases/download/v0.4.0/Fenlune.exe"),
         ),
         (
             "browser_download_url",
             json!(format!(
-                "https://github.com/{REPOSITORY}/releases/download/v1.0.0/fenlune.exe"
+                "https://github.com/{REPOSITORY}/releases/download/v1.0.0/Fenlune.exe"
             )),
         ),
         (
             "browser_download_url",
             json!(format!(
-                "http://github.com/{REPOSITORY}/releases/download/v0.4.0/fenlune.exe"
+                "http://github.com/{REPOSITORY}/releases/download/v0.4.0/Fenlune.exe"
             )),
         ),
     ] {
@@ -124,7 +141,7 @@ fn mismatched_asset_origins_sizes_or_digests_are_rejected_before_download() {
     data["assets"]
         .as_array_mut()
         .unwrap()
-        .push(asset("fenlune.exe", b"MZX"));
+        .push(asset("Fenlune.exe", b"MZX"));
     assert!(parse(&data).unwrap().package(Edition::Portable).is_err());
 }
 

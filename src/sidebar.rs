@@ -26,14 +26,19 @@ mod splitter;
 mod tests;
 
 const FILE_ROW: f32 = 28.;
-const FILE_FONT: f32 = 12.;
 const ITEM_MARGIN: f32 = 10.;
+const LINK_PADDING: usize = 8;
 const TREE_ICON: usize = 15;
 const TREE_LEVELS: usize = 6;
 const OUTLINE_ROW: f32 = 34.;
 const GROUP_HEADER: f32 = 36.;
 const HEADER: f32 = 45.;
 pub(crate) const FOOTER: f32 = 32.;
+
+// 列表会随系统字号增高，整行底色和行内按钮也要使用同一高度。
+fn file_row_height(theme: Theme) -> f32 {
+    FILE_ROW + theme.row_height - theme.with_text_scale(1.).row_height
+}
 
 struct FileGroups {
     recent_open: bool,
@@ -313,8 +318,9 @@ impl Sidebar {
     fn files(&mut self, ui: &mut Ui<'_>, tabs: &[TabInfo<'_>], active: u64) -> Option<SideAction> {
         self.prepare_folder_state(ui);
         let room = ui.window_size().1.floor() - chrome::HEIGHT - HEADER - FOOTER - 1.;
-        let min = GROUP_HEADER + FILE_ROW + 6.;
-        let limits = min..=(room - GROUP_HEADER - FILE_ROW).max(min);
+        let row = file_row_height(ui.theme());
+        let min = GROUP_HEADER + row + 6.;
+        let limits = min..=(room - GROUP_HEADER - row).max(min);
         group_header(ui, "最近打开", &mut self.groups.recent_open);
         let height = if !self.groups.recent_open {
             GROUP_HEADER
@@ -420,7 +426,7 @@ impl Sidebar {
         let mut toggle = None;
         let mut close = None;
         // 默认每层缩进 16，窄栏或大字时为深层文件名留出空间。
-        let name_width = 4. * FILE_FONT * ui.theme().text_scale;
+        let name_width = 4. * ui.theme().font_size;
         let room = ui.available_width() - 2. * ITEM_MARGIN - TREE_ICON as f32 - 24. - name_width;
         let step = (room / TREE_LEVELS as f32).clamp(6., 16.) as usize;
         ui.list(self.entries.len())
@@ -545,9 +551,9 @@ struct Item<'a> {
 impl Item<'_> {
     fn show(&self, ui: &mut Ui<'_>) -> Option<ItemAction> {
         let colors = Palette::get(ui);
-        let (height, base) = match self.kind {
-            Some(_) => (FILE_ROW, ui.theme().with_font_size(FILE_FONT)),
-            None => (OUTLINE_ROW, ui.theme()),
+        let height = match self.kind {
+            Some(_) => file_row_height(ui.theme()),
+            None => OUTLINE_ROW,
         };
         let theme = Theme {
             foreground: if self.selected {
@@ -561,18 +567,18 @@ impl Item<'_> {
                 colors.mist
             },
             row_height: height - 2.,
-            font_size_sm: ui.theme().font_size_sm,
             radius_sm: 6.0,
-            ..base
+            ..ui.theme()
         };
         let composing = !ui.input().preedit.is_empty();
         let folder = matches!(
             self.kind,
             Some(EntryKind::Expanded | EntryKind::Collapsed | EntryKind::Loading)
         );
-        // 链接左内边距与图标间距同为 8，文档只需让出箭头宽度即可对齐文件夹图标左缘。
+        // 大字模式下收紧箭头与文件夹图标的间距，文件首字仍对齐同级文件夹图标。
+        let gap = (LINK_PADDING as f32 / ui.theme().text_scale.max(1.)).round() as usize;
         let padding = if self.kind == Some(EntryKind::File) {
-            self.indent + TREE_ICON
+            self.indent + TREE_ICON + gap - LINK_PADDING
         } else {
             self.indent
         };
@@ -604,7 +610,7 @@ impl Item<'_> {
                     } else {
                         (Icon::CHEVRON_RIGHT, Icon::FOLDER)
                     };
-                    ui.row().items_center().gap(8).children(|ui| {
+                    ui.row().items_center().gap(gap).children(|ui| {
                         arrow.show_sized(ui, colors.muted, TREE_ICON as f32);
                         icon.show_sized(ui, colors.muted, TREE_ICON as f32);
                     });
@@ -628,7 +634,7 @@ impl Item<'_> {
         if folder
             && !composing
             && ui.pointer().is_some_and(|(x, y)| row.rect().contains(x, y))
-            && self.create_button(ui)
+            && self.create_button(ui, height)
         {
             return Some(ItemAction::Create);
         }
@@ -636,7 +642,7 @@ impl Item<'_> {
             .then_some(ItemAction::Open)
     }
 
-    fn create_button(&self, ui: &mut Ui<'_>) -> bool {
+    fn create_button(&self, ui: &mut Ui<'_>, height: f32) -> bool {
         let colors = Palette::get(ui);
         let theme = Theme {
             foreground: colors.muted,
@@ -650,7 +656,7 @@ impl Item<'_> {
                 .aria_label(format_args!("在{}中新建文件", self.label))
                 .absolute()
                 .right(14)
-                .top((FILE_ROW - theme.control_height_sm) / 2.)
+                .top((height - theme.control_height_sm) / 2.)
                 .clicked()
         })
     }

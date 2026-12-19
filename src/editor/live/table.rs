@@ -6,7 +6,7 @@ use crate::reader::table::TableRow;
 use crate::reader::{LinkTarget, TextHighlight, hit};
 use crate::style::Palette;
 
-use super::{Field, Paragraph, Projection, RowLayout, line_metrics};
+use super::{Field, Paragraph, Projection, RowLayout, line_metrics, selection};
 
 impl Paragraph<'_> {
     pub(super) fn table_row(
@@ -25,25 +25,36 @@ impl Paragraph<'_> {
                 field = Some(ui.key(("cell", i), |ui| ui.stack().w_fill().children(&input)));
                 return;
             }
-            let hits = match highlight {
-                Some(range) => {
-                    let color = ui.theme().selection;
-                    if cell.content.is_empty()
-                        && range.start <= cell.content.start
-                        && range.end > cell.content.end
-                    {
-                        ui.column().absolute().inset(0).bg(color);
-                    }
-                    vec![TextHighlight {
-                        range: range.clone(),
-                        color,
-                    }]
+            let color = ui.theme().selection;
+            if cell.content.is_empty()
+                && let Some(range) = highlight
+                && range.start <= cell.content.start
+                && range.end > cell.content.end
+            {
+                ui.column().absolute().inset(0).bg(color);
+            }
+            let hits = self.search.highlights(cell.span.clone(), colors);
+            let hits = TextHighlight::with_selection(hits, highlight, color);
+            // 只读取文字画布的边界，行容器继续独占单元格的点击和拖动。
+            let bounds = ui
+                .stack()
+                .w_fill()
+                .children(|ui| cell.preview(ui, self.source, grid.align(i), &hits));
+            if let Some(range) = highlight
+                && let Some(bounds) = bounds
+                && !cell.content.is_empty()
+                && range.start < cell.content.end
+                && range.end > cell.content.start
+            {
+                selection::Preview {
+                    source: self.source,
+                    range: cell.span.clone(),
+                    content: hit::Content::Cell(cell, grid.align(i)),
+                    bounds,
+                    spacing: 0.,
                 }
-                None => self.search.highlights(cell.span.clone(), colors).collect(),
-            };
-            ui.stack().w_fill().children(|ui| {
-                cell.preview(ui, self.source, grid.align(i), &hits);
-            });
+                .connect(ui, range);
+            }
         });
         (field, Some(bounds))
     }

@@ -488,8 +488,10 @@ fn narrow_dropdown_reveals_an_offscreen_tab_and_close_works_independently() {
         h.shortcut(Shortcut::command('n'));
     }
     h.settle();
+    let left = h.get(Role::Button, "切换侧栏").rect().right();
+    let right = h.get(Role::Button, "新建标签页").rect().x;
     let last = h.get(Role::Tab, "未命名 11").rect();
-    assert!(last.x > 70. && last.x + last.w < 315., "{last:?}");
+    assert!(last.x > left && last.right() < right, "{last:?}");
     h.click(Role::Button, "所有文稿");
     h.settle();
     h.click(Role::MenuItemRadio, "未命名");
@@ -497,7 +499,7 @@ fn narrow_dropdown_reveals_an_offscreen_tab_and_close_works_independently() {
     assert_eq!(h.app.tabs.current().id, first);
     assert!(h.find(Role::MenuItemRadio, "未命名").is_none());
     let rect = h.get(Role::Tab, "未命名").rect();
-    assert!(rect.x > 70. && rect.x + rect.w < 315., "{rect:?}");
+    assert!(rect.x > left && rect.right() < right, "{rect:?}");
     h.click(Role::Button, "关闭 未命名");
     assert!(h.app.tabs.get(first).is_none());
     assert_eq!(h.app.tabs.pages.len(), 10);
@@ -673,7 +675,7 @@ fn settings_and_theme_preserve_the_selected_text_and_resume_typing() {
     change_body_size(&mut h, 1);
     h.click(Role::Button, "切换侧栏");
     h.settle();
-    h.click(Role::Button, "切换到深色");
+    h.ctx.set_appearance(cpui::Appearance::Dark);
     h.settle();
     assert!(h.ctx.theme().is_dark());
     h.type_text("。");
@@ -734,6 +736,49 @@ fn caption_new_document_starts_writing_and_keeps_the_previous_draft() {
 }
 
 #[test]
+fn hidden_sidebar_leaves_only_the_toggle_and_settings_and_reclaims_tab_space() {
+    for width in [960, 600, 440] {
+        for app in [Fenlune::default(), Fenlune::with_draft()] {
+            let mut h = Harness::with(Setup::new().size(width, 540), app);
+            let name = h.app.tabs.current().name().to_string();
+            if width == 960 {
+                h.click(Role::Button, "切换侧栏");
+                h.settle();
+            }
+            for label in [
+                "文件",
+                "新建文稿",
+                "打开文稿",
+                "保存当前文稿",
+                "Fenlune 回收站",
+                "切换到深色",
+                "切换到浅色",
+            ] {
+                assert!(h.find(Role::Button, label).is_none(), "{width} {label}");
+            }
+            assert!(h.find(Role::Tab, "文件").is_none());
+            let toggle = h.get(Role::Button, "切换侧栏").rect();
+            let tab = h.get(Role::Tab, &name).rect();
+            let settings = h.get(Role::Button, "设置").rect();
+            assert!(toggle.w >= 30. && toggle.h >= 30.);
+            assert!(
+                (0.0..=toggle.w / 2.).contains(&(tab.x - toggle.right())),
+                "{width} {toggle:?} {tab:?}"
+            );
+            assert!(settings.x < 20. && settings.y > 480.);
+            h.click(Role::Button, "切换侧栏");
+            h.settle();
+            h.get(Role::Button, "文件");
+            h.get(Role::Tab, "文件");
+            h.get(Role::Button, "Fenlune 回收站");
+            h.click(Role::Button, "切换侧栏");
+            h.settle();
+            assert!(h.find(Role::Button, "文件").is_none());
+        }
+    }
+}
+
+#[test]
 fn caption_places_new_before_open_and_keeps_file_actions_inside_the_sidebar() {
     for theme in [style::light(), style::dark()] {
         let setup = Setup::new().size(960, 540).theme(theme);
@@ -744,6 +789,9 @@ fn caption_places_new_before_open_and_keeps_file_actions_inside_the_sidebar() {
         let edge = h.get(Role::Splitter, "侧栏宽度").center().0;
         for (width, limit) in [(960, edge), (600, 194.)] {
             h.resize(width, 540);
+            if width == 600 {
+                h.click(Role::Button, "切换侧栏");
+            }
             for scale in [1., 1.5, 2.] {
                 h.ctx.set_text_scale(TextScale::Fixed(scale));
                 h.settle();
@@ -757,6 +805,13 @@ fn caption_places_new_before_open_and_keeps_file_actions_inside_the_sidebar() {
                     );
                     right = rect.right();
                 }
+                for label in ["设置", "Fenlune 回收站"] {
+                    let rect = h.get(Role::Button, label).rect();
+                    assert!(
+                        rect.bottom() <= 540. && rect.h >= 24.,
+                        "{label} {scale} {rect:?}"
+                    );
+                }
             }
         }
         h.resize(440, 300);
@@ -768,6 +823,7 @@ fn caption_places_new_before_open_and_keeps_file_actions_inside_the_sidebar() {
         h.click(Role::MenuItem, "新建");
         h.settle();
         assert_eq!(h.app.tabs.pages.len(), 2);
+        assert!(h.find(Role::Tab, "文件").is_none());
     }
 }
 
@@ -777,6 +833,8 @@ fn file_shortcuts_leave_room_inside_the_hovered_row() {
         let setup = Setup::new().size(440, 540).scale(1.).theme(style::light());
         let mut h = Harness::with(setup, Fenlune::with_draft());
         h.ctx.set_text_scale(TextScale::Fixed(scale));
+        h.click(Role::Button, "切换侧栏");
+        h.settle();
         h.click(Role::Button, "文件");
         h.settle();
         for label in ["打开文件夹…", "另存为…"] {
@@ -812,6 +870,8 @@ fn file_menu_opens_a_document_at_minimum_width_and_keeps_the_draft() {
     let mut h = Harness::new(Fenlune::with_draft());
     h.resize(440, 300);
     h.type_text("随手记");
+    h.click(Role::Button, "切换侧栏");
+    h.settle();
     h.click(Role::Button, "文件");
     h.settle();
     let open_item = h.get(Role::MenuItem, "打开…").rect();

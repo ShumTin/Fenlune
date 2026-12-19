@@ -58,8 +58,13 @@ pub(super) fn newer(current: &str, candidate: &str) -> bool {
 fn filename(version: &str, edition: Edition) -> String {
     match edition {
         Edition::Installed => format!("Fenlune-{version}-windows-x64-setup.exe"),
-        Edition::Portable => "fenlune.exe".into(),
+        Edition::Portable => "Fenlune.exe".into(),
     }
+}
+
+fn matches_filename(expected: &str, name: &str) -> bool {
+    // 旧版便携附件使用小写文件名，下载地址仍须逐字匹配实际附件。
+    name == expected || expected == "Fenlune.exe" && name == "fenlune.exe"
 }
 
 impl Release {
@@ -80,10 +85,14 @@ impl Release {
 
     pub(super) fn package(&self, edition: Edition) -> io::Result<(String, Package)> {
         let name = filename(&self.version, edition);
-        let mut selected = self.assets.iter().filter(|a| a.name == name);
+        let mut selected = self
+            .assets
+            .iter()
+            .filter(|a| matches_filename(&name, &a.name));
         let asset = selected
             .next()
             .ok_or_else(|| io::Error::other(format!("最新发布缺少 {name}。")))?;
+        let name = asset.name.clone();
         let url = format!(
             "https://github.com/{REPOSITORY}/releases/download/{}/{name}",
             self.tag
@@ -109,7 +118,7 @@ impl Release {
 
 impl Package {
     pub fn validate(&self, version: &str, edition: Edition) -> io::Result<()> {
-        if self.name != filename(version, edition)
+        if !matches_filename(&filename(version, edition), &self.name)
             || !(1..=PACKAGE_LIMIT).contains(&self.size)
             || self.sha256.len() != 64
             || !self.sha256.bytes().all(|b| b.is_ascii_hexdigit())

@@ -1,9 +1,9 @@
 use std::ops::Range;
 
-use cpui::{Key, Response, Theme, Ui};
+use cpui::{Key, Response, Ui};
 use fenlune_editor::Edit;
 
-use crate::reader::TextHighlight;
+use crate::reader::{TextHighlight, hit};
 use crate::style::{Icon, Palette, tooltip};
 
 use super::{Editor, View};
@@ -29,6 +29,7 @@ pub(super) struct Search {
     ignore_case: bool,
     selection_only: bool,
     selection: Option<Range<usize>>,
+    observed_selection: Option<Range<usize>>,
     replaced_selection: Option<Range<usize>>,
     index: usize,
     resume_at: Option<usize>,
@@ -37,6 +38,57 @@ pub(super) struct Search {
 }
 
 impl Search {
+    pub(super) fn locked_selection(&self) -> Option<&Range<usize>> {
+        self.selection
+            .as_ref()
+            .filter(|s| self.selection_only && !s.is_empty())
+    }
+
+    // 只扩大绘制范围。选区结束于下一行开头时，那一行不属于选区。
+    pub(super) fn locked_lines(&self, source: &str) -> Option<Range<usize>> {
+        let selection = self.locked_selection()?;
+        let text = source.get(selection.clone())?;
+        let start = source[..selection.start].rfind('\n').map_or(0, |i| i + 1);
+        let end = if text.ends_with('\n') {
+            selection.end
+        } else {
+            source[selection.end..]
+                .find('\n')
+                .map_or(source.len(), |i| selection.end + i + 1)
+        };
+        Some(start..end)
+    }
+
+    pub(super) fn source_background(&self, ui: &mut Ui<'_>, source: &str, input: &Response) {
+        let Some(lines) = self.locked_lines(source) else {
+            return;
+        };
+        let width = ui.available_width().max(1.);
+        let key = (
+            "search-lines",
+            self.revision,
+            lines.clone(),
+            width.to_bits(),
+            ui.theme().font_size.to_bits(),
+            ui.font_system().revision(),
+        );
+        // 滚动和切换命中只移动色带，正文或排版变化后才重新测量折行。
+        let band = ui.local(&key, || None).unwrap_or_else(|| {
+            let band = hit::source_band(ui, source, width, lines);
+            ui.local_mut(&key, || None, |stored| *stored = Some(band.clone()));
+            band
+        });
+        let color = Palette::get(ui).mist;
+        let top = band.start - ui.scroll_offset(input);
+        ui.column()
+            .absolute()
+            .left(0)
+            .right(0)
+            .top(top)
+            .h(band.end - band.start)
+            .bg(color);
+    }
+
     pub(super) fn current(&self) -> Option<Range<usize>> {
         self.hit(self.index)
     }
@@ -84,6 +136,7 @@ impl Search {
         self.matches.clear();
         self.ends.clear();
         self.selection = self.replaced_selection.take();
+        self.observed_selection = None;
         self.selection_only &= self.selection.is_some();
     }
 
@@ -93,6 +146,7 @@ impl Search {
         self.focused = false;
         self.resume_at = None;
         self.selection = None;
+        self.observed_selection = None;
         self.replaced_selection = None;
         self.selection_only = false;
         self.matches = Vec::new();
@@ -135,15 +189,27 @@ impl Search {
         }
     }
 
-    fn use_selection(&mut self, ui: &Ui<'_>, source: &str, input: &Response) {
-        if self.selection_only {
+    fn observe_selection(&mut self, ui: &Ui<'_>, source: &str, input: &Response) {
+        let Some(cursor) = ui.text_selection(input) else {
+            return;
+        };
+        let position = cursor.anchor..cursor.caret;
+        let range = cursor.range();
+        if self.observed_selection.as_ref() != Some(&position) {
+            // 正文修改后先记下新的光标位置，撤销恢复的选区不自动成为查找范围。
+            let first = self.observed_selection.replace(position).is_none();
+            if !self.selection_only && (self.opening || !first) {
+                self.selection = (!range.is_empty() && source.get(range.clone()).is_some())
+                    .then(|| range.clone());
+            }
+        }
+        if !self.opening {
             return;
         }
-        self.selection = ui
-            .text_selection(input)
-            .map(|selection| selection.range())
-            .filter(|range| !range.is_empty() && source.get(range.clone()).is_some());
-        if let Some(range) = &self.selection
+        if self.current().as_ref() == Some(&range) {
+            self.resume_at = Some(range.start);
+        } else if !self.selection_only
+            && self.selection.as_ref() == Some(&range)
             && let Some(text) = source.get(range.clone())
             && !text.contains('\n')
         {
@@ -164,116 +230,84 @@ impl Search {
         tooltip(ui, &case, "区分大小写");
         self.ignore_case = !sensitive;
         let available = self.selection.is_some();
-        let selection = ui
-            .toggle(&mut self.selection_only, "选区")
-            .aria_label("仅在选区")
-            .small()
-            .disabled(!available || composing)
-            .response();
-        tooltip(
-            ui,
-            &selection,
-            if available {
-                "仅在选区"
-            } else {
-                "请先选中文字再打开查找"
-            },
-        );
+        let color = if self.selection_only {
+            ui.theme().foreground
+        } else {
+            ui.theme().muted_foreground
+        };
+        let icon = Icon::TEXT_SELECT.bitmap(ui, color);
+        let hint = if composing {
+            "请先完成输入法组词"
+        } else if !available {
+            "仅在选区\n请先在正文中选中文字"
+        } else {
+            "仅在选区"
+        };
+        let disabled = !available || composing;
+        let (selection, area) = ui.stack().children_with_response(|ui| {
+            ui.toggle(&mut self.selection_only, "仅在选区")
+                .icon(&icon)
+                .icon_only()
+                .tooltip(hint)
+                .small()
+                .disabled(disabled)
+                .response()
+        });
+        // 禁用的开关收不到悬停事件，提示由外层区域显示。
+        if disabled {
+            tooltip(ui, &area, hint);
+        }
         case.changed() || selection.changed()
     }
 
     fn query_field(&mut self, ui: &mut Ui<'_>) -> Response {
-        let color = Palette::get(ui).muted;
-        let search = Icon::SEARCH.bitmap(ui, color);
-        let clear = !self.query.is_empty();
-        // 用输入框的尾部图标槽为清除按钮留位，避免长查询的文字盖住按钮。
-        let slot = clear.then(|| Icon::X.bitmap(ui, color.alpha(0.)));
-        ui.stack().w_fill().children(|ui| {
-            let field = ui
-                .text_input(&mut self.query)
-                .aria_label("查找内容")
-                .placeholder("查找")
-                .icon(&search)
-                .when_some(slot.as_ref(), |field, image| field.icon_end(image))
-                .small()
-                .response();
-            if clear {
-                let theme = Theme {
-                    control_height_sm: ui.theme().control_height_sm - 4.,
-                    ..ui.theme()
-                };
-                let clicked = ui.with_theme(theme, |ui| {
-                    Icon::X
-                        .small_button(ui, "清除")
-                        .absolute()
-                        .right(4)
-                        .top(2)
-                        .clicked()
-                });
-                if clicked {
-                    ui.replace_text(&field, 0..self.query.len(), "");
-                    ui.focus(&field);
-                }
-            }
-            field
-        })
+        let search = Icon::SEARCH.bitmap(ui, Palette::get(ui).muted);
+        ui.text_input(&mut self.query)
+            .aria_label("查找内容")
+            .placeholder("查找")
+            .icon(&search)
+            .small()
+            .response()
     }
 
     fn find_bar(&mut self, ui: &mut Ui<'_>, source: &str, revision: u64, input: &Response) -> bool {
-        if self.opening {
-            self.use_selection(ui, source, input);
-        }
-        // 按窗口与字号分行，计数变长时查找框仍然可用，输入过程中也不切换布局。
+        self.observe_selection(ui, source, input);
+        let opening = std::mem::take(&mut self.opening);
+        // 窄窗只把选项和导航移到下一行，计数始终紧跟查找框。
         let compact = ui.available_width() < 365. * ui.theme().text_scale;
-        let (field, close) = search_row(ui, |ui| {
+        let (field, close, mut reveal) = search_row(ui, |ui| {
             let field = self.query_field(ui);
-            if self.opening {
+            if opening {
                 ui.focus(&field);
                 ui.select_text(&field, 0..self.query.len());
             }
+            self.focused = opening || field.focused();
+            let mut reveal = opening || field.changed() || self.resume_at.is_some();
+            if reveal || self.revision != revision {
+                self.refresh(source, revision);
+            }
+            self.match_count(ui);
             if !compact {
-                self.match_controls(ui, source, revision, input, &field);
+                reveal |= self.match_controls(ui, source, revision, &field);
             }
             let close = Icon::X
                 .small_button(ui, "关闭查找  Esc")
                 .aria_label("关闭查找")
                 .clicked();
-            (field, close)
+            (field, close, reveal)
         });
         if compact {
-            search_row(ui, |ui| {
-                self.match_controls(ui, source, revision, input, &field)
-            });
+            reveal |= search_row(ui, |ui| self.match_controls(ui, source, revision, &field));
+        }
+        if reveal && let Some(range) = self.current() {
+            // 自动定位的命中不能取代用户在正文中手动选定的范围。
+            self.observed_selection = Some(range.clone());
+            ui.select_text(input, range);
         }
         close
     }
 
-    fn match_controls(
-        &mut self,
-        ui: &mut Ui<'_>,
-        source: &str,
-        revision: u64,
-        input: &Response,
-        field: &Response,
-    ) {
-        let opening = std::mem::take(&mut self.opening);
-        let changed_options = self.options(ui);
-        if changed_options {
-            ui.focus(field);
-        }
-        self.focused = opening || field.focused() || changed_options;
-        let reveal = opening || changed_options || field.changed() || self.resume_at.is_some();
-        if reveal || self.revision != revision {
-            self.refresh(source, revision);
-        }
-        if (self.navigate(ui, field) || reveal)
-            && let Some(range) = self.current()
-        {
-            ui.select_text(input, range);
-        }
-    }
-
-    fn navigate(&mut self, ui: &mut Ui<'_>, field: &Response) -> bool {
+    fn match_count(&self, ui: &mut Ui<'_>) {
         let count = self.matches.len();
         let pos = if count == 0 { 0 } else { self.index + 1 };
         let size = if count >= 10_000 {
@@ -281,13 +315,36 @@ impl Search {
         } else {
             ui.theme().font_size / ui.theme().text_scale
         };
-        ui.text(format_args!("{pos}/{count}")).text_size(size);
-        let previous = Icon::CHEVRON_UP
+        ui.text(format_args!("{pos}/{count}")).text_size(size).mx(4);
+    }
+
+    fn match_controls(
+        &mut self,
+        ui: &mut Ui<'_>,
+        source: &str,
+        revision: u64,
+        field: &Response,
+    ) -> bool {
+        let changed = self.options(ui);
+        if changed {
+            self.refresh(source, revision);
+        }
+        let moved = self.navigate(ui, field);
+        if changed || moved {
+            ui.focus(field);
+            self.focused = true;
+        }
+        changed || moved
+    }
+
+    fn navigate(&mut self, ui: &mut Ui<'_>, field: &Response) -> bool {
+        let count = self.matches.len();
+        let previous = Icon::ARROW_UP
             .small_button(ui, "上一个  Shift+Enter")
             .aria_label("上一个")
             .disabled(count == 0)
             .clicked();
-        let next = Icon::CHEVRON_DOWN
+        let next = Icon::ARROW_DOWN
             .small_button(ui, "下一个  Enter")
             .aria_label("下一个")
             .disabled(count == 0)
@@ -300,8 +357,6 @@ impl Search {
         } else {
             (self.index + 1) % count
         };
-        ui.focus(field);
-        self.focused = true;
         true
     }
 
@@ -331,16 +386,12 @@ impl Search {
         let disabled = self.matches.is_empty()
             || !self.ignore_case && self.query == self.replacement
             || !ui.input().preedit.is_empty();
-        let one = ui
-            .button("替换")
-            .small()
-            .outline()
+        let one = Icon::REPLACE
+            .small_button(ui, "替换")
             .disabled(disabled)
             .clicked();
-        let all = ui
-            .button("全部替换")
-            .small()
-            .outline()
+        let all = Icon::REPLACE_ALL
+            .small_button(ui, "全部替换")
             .disabled(disabled)
             .clicked();
         if disabled {
@@ -458,6 +509,157 @@ mod tests {
         counts
     }
 
+    // 选区叠加后颜色深浅会变化，橙色、蓝色和黄色仍应能彼此区分。
+    fn visible_marks(h: &Harness<Fenlune>, area: Rect) -> [usize; 3] {
+        let frame = h.snapshot();
+        let mut counts = [0; 3];
+        for y in area.y.ceil() as usize..area.bottom() as usize {
+            for x in area.x.ceil() as usize..area.right() as usize {
+                let pixel = frame.pixels[y * frame.width as usize + x];
+                let (r, g, b) = ((pixel >> 16) & 255, (pixel >> 8) & 255, pixel & 255);
+                if r > g + 35 && g > b + 30 {
+                    counts[0] += 1;
+                } else if b > g + 12 && g > r + 20 {
+                    counts[1] += 1;
+                } else if r.abs_diff(g) < 28 && g > b + 28 {
+                    counts[2] += 1;
+                }
+            }
+        }
+        counts
+    }
+
+    #[test]
+    fn dragging_over_find_hits_keeps_both_colors_visible_in_each_editor() {
+        for theme in [style::light(), style::dark()] {
+            for view in [View::Live, View::Source, View::Split] {
+                let setup = Setup::new()
+                    .size(960, 540)
+                    .theme(theme)
+                    .fonts(style::fonts());
+                let mut app = Fenlune::with_draft();
+                app.tabs.current_mut().editor.view = view;
+                let mut h = Harness::with(setup, app);
+                let raw = "月光落在窗台，月光照亮了书页。";
+                h.type_text(raw);
+                h.shortcut(Shortcut::command('f'));
+                h.settle();
+                h.type_text("月光");
+                h.settle();
+                let name = if view == View::Live {
+                    "当前段落"
+                } else {
+                    "Markdown 源码"
+                };
+                let rect = h.get(Role::MultilineTextInput, name).rect();
+                let check = |h: &mut Harness<Fenlune>| {
+                    let [current, other, _] = visible_marks(h, rect);
+                    assert!(current > 100 && other > 100, "{view:?} {current} / {other}");
+                    assert_eq!(backgrounds(h, rect), [0; 3], "选中部分还应看得出选区");
+                };
+                let end = (rect.x + 174., rect.y + 7.);
+                h.press_at((rect.x + 1., rect.y + 7.));
+                h.move_to(end);
+                h.frame();
+                check(&mut h);
+                h.release_at(end);
+                h.settle();
+                check(&mut h);
+                assert!(
+                    h.key(Key::Copy)
+                        .clipboard
+                        .unwrap()
+                        .contains("月光落在窗台，月光")
+                );
+                h.key(Key::End);
+                h.settle();
+                let [current, other, _] = backgrounds(&mut h, rect);
+                assert!(current > 100 && other > 100);
+                assert_eq!(h.app.tabs.current().document.source, raw);
+            }
+        }
+    }
+
+    #[test]
+    fn selecting_rich_text_and_table_cells_preserves_search_and_authored_marks() {
+        for theme in [style::light(), style::dark()] {
+            let setup = Setup::new()
+                .size(960, 600)
+                .theme(theme)
+                .fonts(style::fonts());
+            let mut h = Harness::with(setup, Fenlune::with_draft());
+            let raw =
+                "月光落在窗台。\n\n请==慢读==这一句**月光**。\n\n| 章节 |\n| --- |\n| 月光和影子 |";
+            h.type_text(raw);
+            let revision = h.app.tabs.current().revision;
+            h.shortcut(Shortcut::command('f'));
+            h.settle();
+            h.type_text("月光");
+            h.settle();
+            let rich = h.get(Role::Label, "请慢读这一句月光。").rect();
+            h.drag_at((rich.x + 1., rich.y + 7.), (rich.right() - 1., rich.y + 7.));
+            h.settle();
+            let editor = h.get(Role::MultilineTextInput, "当前段落").rect();
+            let [_, other, marked] = visible_marks(&h, editor);
+            assert!(other > 100 && marked > 100, "段落 {other} / {marked}");
+            h.key(Key::SelectAll);
+            h.settle();
+            assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some(raw));
+            let cell = h.get(Role::Label, "月光和影子").rect();
+            assert!(visible_marks(&h, cell)[1] > 100);
+            let rich = h.get(Role::Label, "请慢读这一句月光。").rect();
+            let [_, other, marked] = visible_marks(&h, rich);
+            assert!(other > 100 && marked > 100, "跨段 {other} / {marked}");
+            let tab = h.app.tabs.current();
+            assert_eq!(tab.document.source, raw);
+            assert_eq!(tab.revision, revision);
+        }
+    }
+
+    #[test]
+    fn marked_words_stay_on_their_background_after_leaving_the_selection() {
+        let setup = Setup::new()
+            .size(1120, 600)
+            .theme(style::light())
+            .fonts(style::fonts());
+        let mut h = Harness::with(setup, Fenlune::with_draft());
+        let text = "阅读提示，==留意节奏==，朗读**月光**这一句。";
+        let table = "| 章节 |\n| --- |\n| 朗读==第二段==的开头 |";
+        let raw = format!("{text}\n\n{table}\n\n尾段");
+        h.type_text(&raw);
+        h.settle();
+        let start = raw.find("留意节奏").unwrap();
+        h.app
+            .tabs
+            .current_mut()
+            .editor
+            .reveal(start..start + "留意节奏".len());
+        h.settle();
+        let active = h.get(Role::MultilineTextInput, "当前段落").rect();
+        assert!(visible_marks(&h, active)[2] > 100);
+        h.shortcut(Shortcut::command(Key::End));
+        h.settle();
+        for view in [View::Live, View::Split, View::Read] {
+            h.app.tabs.current_mut().editor.view = view;
+            h.settle();
+            let frame = h.snapshot();
+            for label in ["阅读提示，留意节奏，朗读月光这一句。", "朗读第二段的开头"]
+            {
+                let area = h.get(Role::Label, label).rect();
+                let mut ink = 0;
+                for x in area.x.ceil() as usize..area.right() as usize {
+                    let column = (area.y.ceil() as usize..area.bottom() as usize)
+                        .map(|y| frame.pixels[y * frame.width as usize + x] & 0xffffff);
+                    if column.clone().any(|rgb| rgb == 0xffed9e) {
+                        ink += column.filter(|rgb| rgb >> 16 < 110).count();
+                    }
+                }
+                assert!(ink > 20, "{view:?} {label} 高亮内的文字像素 {ink}");
+            }
+        }
+        assert_eq!(h.app.tabs.current().document.source, raw);
+    }
+
     #[test]
     fn find_colors_follow_the_current_word_and_leave_authored_highlights_intact() {
         for theme in [style::light(), style::dark()] {
@@ -505,6 +707,50 @@ mod tests {
             assert_eq!(tab.document.source, raw);
             assert_eq!(tab.revision, revision);
         }
+    }
+
+    #[test]
+    fn navigating_matches_keeps_text_after_the_highlight_in_place() {
+        let setup = Setup::new()
+            .size(968, 560)
+            .scale(1.)
+            .theme(style::light())
+            .fonts(style::fonts());
+        let mut h = Harness::with(setup, Fenlune::with_draft());
+        let first = "请问，读书会几点开始？";
+        let second = "请问，集合地点在哪里？";
+        let cell = "请问，怎么去学校？";
+        let raw = format!("{first}\n\n{second}\n\n| 问题 |\n| --- |\n| {cell} |\n\n末段");
+        h.type_text(&raw);
+        h.settle();
+        // 比较末字的位置，只有底色正确也可能出现后半句覆盖查找词的情况。
+        let last_ink = |h: &Harness<Fenlune>, label| {
+            let rect = h.get(Role::Label, label).rect();
+            let image = h.snapshot();
+            (rect.x as usize..rect.right() as usize)
+                .rev()
+                .find(|&x| {
+                    (rect.y as usize..rect.bottom() as usize).any(|y| {
+                        let pixel = image.pixels[y * image.width as usize + x];
+                        (pixel >> 16) & 255 < 110
+                    })
+                })
+                .unwrap()
+        };
+        let ends = [first, second, cell].map(|label| last_ink(&h, label));
+        h.shortcut(Shortcut::command('f'));
+        h.settle();
+        h.type_text("请问");
+        h.settle();
+        h.get(Role::Label, "1/3");
+        assert_eq!(last_ink(&h, second), ends[1]);
+        assert_eq!(last_ink(&h, cell), ends[2]);
+        h.click(Role::Button, "下一个");
+        h.settle();
+        h.get(Role::Label, "2/3");
+        assert_eq!(last_ink(&h, first), ends[0]);
+        assert_eq!(last_ink(&h, cell), ends[2]);
+        assert_eq!(h.app.tabs.current().document.source, raw);
     }
 
     #[test]
@@ -589,7 +835,8 @@ mod tests {
                 );
                 h.key(Key::Enter);
             }
-            h.click(Role::Button, "清除");
+            h.key(Key::SelectAll);
+            h.key(Key::Backspace);
             h.settle();
             let area = h.get(Role::MultilineTextInput, "Markdown 源码").rect();
             assert_eq!(backgrounds(&mut h, area), [0; 3]);
@@ -598,7 +845,7 @@ mod tests {
     }
 
     #[test]
-    fn clearing_a_query_keeps_keyboard_input_in_search_and_does_not_close_it() {
+    fn match_count_follows_the_query_and_erasing_text_keeps_search_focused() {
         let mut h = Harness::new(Fenlune::with_draft());
         h.resize(440, 300);
         h.type_text("潮汐表");
@@ -606,12 +853,20 @@ mod tests {
         h.settle();
         h.type_text("潮");
         h.settle();
-        let clear = h.get(Role::Button, "清除").rect();
-        assert!(clear.right() < h.get(Role::Label, "1/1").rect().x);
-        h.click(Role::Button, "清除");
+        assert!(h.find(Role::Button, "清除").is_none());
+        let field = h.get(Role::TextInput, "查找内容").rect();
+        let count = h.get(Role::Label, "1/1").rect();
+        let case = h.get(Role::Button, "区分大小写").rect();
+        // 无障碍树提供的是文字区，右边距还包含输入框的内边距。
+        let scope = h.get(Role::Button, "仅在选区").rect();
+        assert!((0.0..scope.w).contains(&(count.x - field.right())));
+        assert!(count.right() <= case.x && count.y < field.bottom());
+        assert!(case.right() <= scope.x);
+        h.key(Key::Backspace);
         h.settle();
         h.get(Role::Label, "0/0");
-        assert!(h.find(Role::Button, "清除").is_none());
+        assert!(h.get(Role::Button, "上一个").node.is_disabled());
+        assert!(h.get(Role::Button, "下一个").node.is_disabled());
         h.type_text("表");
         h.get(Role::Label, "1/1");
         assert_eq!(h.app.tabs.current().document.source, "潮汐表");

@@ -5,7 +5,7 @@ use std::sync::{
 };
 use std::time::Duration;
 
-use cpui::{Theme, Ui};
+use cpui::{Font, Theme, Ui};
 
 use crate::app::Fenlune;
 use crate::file::FileError;
@@ -180,7 +180,7 @@ impl Browser {
 
     fn show(&mut self, ui: &mut Ui<'_>, empty: &str) -> Option<Action> {
         let scale = ui.theme().text_scale;
-        let size = (ui.window_size().0 * 0.84).clamp(680., 1040. * scale);
+        let size = (ui.window_size().0 * 0.92).clamp(680., 1440. * scale);
         ui.sheet(SHEET)
             .size(size)
             .title("历史版本")
@@ -195,7 +195,6 @@ impl Browser {
                     return Some(Action::Close);
                 }
                 let filename = self.path.file_name().unwrap_or_default().to_string_lossy();
-                let narrow = ui.available_width() < 695. * scale;
                 if ui.window_size().1 < 320. * scale {
                     let name = ui
                         .text(&filename)
@@ -226,7 +225,15 @@ impl Browser {
                 if self.dates.is_empty() {
                     return self.content(ui, empty);
                 }
-                if narrow {
+                let font = Font::ui(ui.theme().font_size);
+                let dates_width = self
+                    .dates
+                    .iter()
+                    .map(|(_, label)| ui.font_system().measure(font, label))
+                    .fold(0., f32::max)
+                    .ceil()
+                    + 24.;
+                if ui.available_width() < dates_width + 600. * scale {
                     if let Some(mut entry) = self.selected
                         && ui
                             .select(&mut entry, &self.dates)
@@ -239,10 +246,10 @@ impl Browser {
                     }
                     return self.content(ui, empty);
                 }
-                ui.row().fill().gap(16).children(|ui| {
+                ui.row().fill().gap(10).children(|ui| {
                     let mut selected = None;
                     let height = ui.theme().control_height + 5.;
-                    ui.column().w(202. * scale).h_fill().gap(6).children(|ui| {
+                    ui.column().w(dates_width).h_fill().gap(6).children(|ui| {
                         ui.text("保存时间").muted().text_size(12);
                         ui.list(self.dates.len())
                             .h_fill()
@@ -267,7 +274,7 @@ impl Browser {
                     let action = ui
                         .column()
                         .fill()
-                        .gap(12)
+                        .gap(6)
                         .children(|ui| self.content(ui, empty));
                     selected.or(action)
                 })

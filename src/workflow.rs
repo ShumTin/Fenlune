@@ -166,7 +166,10 @@ pub(crate) fn shortcut(ui: &Ui<'_>) -> Option<Command> {
 }
 
 pub(crate) fn file_menu(ui: &mut Ui<'_>, tab: &TabInfo<'_>) -> Option<Command> {
-    let trigger = Icon::MENU.small_button(ui, "文件").response();
+    let trigger = Icon::MENU
+        .small_button(ui, "文件")
+        .with(|b| b.sidebar_size())
+        .response();
     let mut command = None;
     ui.dropdown_menu(&trigger).children(|ui| {
         for (action, label, icon, binding) in commands() {

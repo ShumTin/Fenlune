@@ -8,7 +8,7 @@ Name "Fenlune"
 OutFile "${OUTPUT}"
 InstallDir "$LOCALAPPDATA\Programs\Fenlune"
 BrandingText "Fenlune  ${VERSION}  ·  Windows x64"
-!getdllversion "${BIN}\fenlune.exe" AppVersion_
+!getdllversion "${BIN}\Fenlune.exe" AppVersion_
 VIProductVersion "${AppVersion_1}.${AppVersion_2}.${AppVersion_3}.${AppVersion_4}"
 VIAddVersionKey "ProductName" "Fenlune"
 VIAddVersionKey "ProductVersion" "${VERSION}"
@@ -41,7 +41,7 @@ VIAddVersionKey "LegalCopyright" "Fenlune"
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_TITLE "Fenlune 已安装"
 !define MUI_FINISHPAGE_TEXT "在「设置 → 常规 → 本机数据」查看数据目录。$\r$\n$\r$\n在「设置 → 关于」登记 .md 打开方式，或前往 Windows 选择默认应用。"
-!define MUI_FINISHPAGE_RUN "$INSTDIR\fenlune.exe"
+!define MUI_FINISHPAGE_RUN "$INSTDIR\Fenlune.exe"
 !define MUI_FINISHPAGE_RUN_NOTCHECKED
 !define MUI_FINISHPAGE_RUN_TEXT "启动 Fenlune"
 !insertmacro MUI_PAGE_FINISH
@@ -91,7 +91,7 @@ Var ErrorText
 Section "Fenlune 主程序" Core
   SectionIn RO
   !insertmacro Prepare
-  File "/oname=fenlune.exe" "${BIN}\fenlune.exe"
+  File "/oname=Fenlune.exe" "${BIN}\Fenlune.exe"
   WriteUninstaller "$PLUGINSDIR\Uninstall Fenlune.exe"
   StrCpy $Markdown "omit"
   ; 快捷方式的工作目录应当是安装目录，不能指向会话结束后消失的临时目录。
@@ -100,7 +100,7 @@ SectionEnd
 
 !macro Link file
   ClearErrors
-  CreateShortcut "$PLUGINSDIR\${file}" "$INSTDIR\fenlune.exe" "" "$INSTDIR\fenlune.exe" 0 SW_SHOWNORMAL "" "Fenlune"
+  CreateShortcut "$PLUGINSDIR\${file}" "$INSTDIR\Fenlune.exe" "" "$INSTDIR\Fenlune.exe" 0 SW_SHOWNORMAL "" "Fenlune"
   ${If} ${Errors}
     MessageBox MB_OK|MB_ICONSTOP "无法创建快捷方式，安装已停止。" /SD IDOK
     SetErrorLevel 1

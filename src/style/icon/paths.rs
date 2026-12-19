@@ -175,7 +175,6 @@ impl Icon {
     pub(crate) const CHECK: Self = Self(&["M20 6 9 17l-5-5"]);
     pub(crate) const CHEVRON_DOWN: Self = Self(&["m6 9 6 6 6-6"]);
     pub(crate) const CHEVRON_RIGHT: Self = Self(&["m9 18 6-6-6-6"]);
-    pub(crate) const CHEVRON_UP: Self = Self(&["m18 15-6-6-6 6"]);
     pub(crate) const CODE_XML: Self = Self(&["m18 16 4-4-4-4", "m6 8-4 4 4 4", "m14.5 4-5 16"]);
     pub(crate) const COLUMNS_2: Self = Self(&[
         "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2Z",
@@ -264,6 +263,17 @@ impl Icon {
         "M6 10V5a2 2 0 0 1 2-2h2",
         "M4 14h5a1 1 0 0 1 1 1v5a1 1 0 0 1 -1 1h-5a1 1 0 0 1 -1 -1v-5a1 1 0 0 1 1 -1Z",
     ]);
+    pub(crate) const REPLACE_ALL: Self = Self(&[
+        "M14 14a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1",
+        "M14 4a1 1 0 0 1 1-1",
+        "M15 10a1 1 0 0 1-1-1",
+        "M19 14a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1",
+        "M21 4a1 1 0 0 0-1-1",
+        "M21 9a1 1 0 0 1-1 1",
+        "m3 7 3 3 3-3",
+        "M6 10V5a2 2 0 0 1 2-2h2",
+        "M4 14h5a1 1 0 0 1 1 1v5a1 1 0 0 1 -1 1h-5a1 1 0 0 1 -1 -1v-5a1 1 0 0 1 1 -1Z",
+    ]);
     pub(crate) const SAVE: Self = Self(&[
         "M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z",
         "M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7",
@@ -320,6 +330,23 @@ impl Icon {
         "m19.07 4.93-1.41 1.41",
     ]);
     pub(crate) const TEXT_QUOTE: Self = Self(&["M17 5H3", "M21 12H8", "M21 19H8", "M3 12v7"]);
+    pub(crate) const TEXT_SELECT: Self = Self(&[
+        "M14 21h1",
+        "M14 3h1",
+        "M19 3a2 2 0 0 1 2 2",
+        "M21 14v1",
+        "M21 19a2 2 0 0 1-2 2",
+        "M21 9v1",
+        "M3 14v1",
+        "M3 9v1",
+        "M5 21a2 2 0 0 1-2-2",
+        "M5 3a2 2 0 0 0-2 2",
+        "M7 12h10",
+        "M7 16h6",
+        "M7 8h8",
+        "M9 21h1",
+        "M9 3h1",
+    ]);
     pub(crate) const UNDO_2: Self = Self(&[
         "M9 14 4 9l5-5",
         "M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1 -5.5 5.5H11",
@@ -377,7 +404,6 @@ impl Icon {
         Self::CHECK,
         Self::CHEVRON_DOWN,
         Self::CHEVRON_RIGHT,
-        Self::CHEVRON_UP,
         Self::CODE_XML,
         Self::COLUMNS_2,
         Self::COPY,
@@ -401,6 +427,7 @@ impl Icon {
         Self::PLUS,
         Self::REDO_2,
         Self::REPLACE,
+        Self::REPLACE_ALL,
         Self::SAVE,
         Self::SEARCH,
         Self::INFO,
@@ -412,6 +439,7 @@ impl Icon {
         Self::SQUARE,
         Self::SUN,
         Self::TEXT_QUOTE,
+        Self::TEXT_SELECT,
         Self::UNDO_2,
         Self::TRASH_2,
         Self::X,

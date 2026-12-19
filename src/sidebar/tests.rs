@@ -500,6 +500,47 @@ fn tree_files_align_with_sibling_folder_icons_and_keep_the_whole_row_active() {
 }
 
 #[test]
+fn large_file_names_keep_the_folder_readable_and_the_selection_aligned() {
+    let dir = tempdir().unwrap();
+    let root = dir.path().join("随笔");
+    fs::create_dir(&root).unwrap();
+    let path = root.join("未命名.md");
+    fs::write(&path, "正文").unwrap();
+    let mut app = Fenlune::start(Some(path));
+    app.sidebar.add_folder(root).unwrap();
+    let setup = Setup::new()
+        .size(960, 640)
+        .scale(1.)
+        .fonts(style::fonts())
+        .theme(style::light());
+    let mut h = Harness::with(setup, app);
+    let edge = h.get(Role::Splitter, "侧栏宽度").center();
+    h.drag_at(edge, (120., edge.1));
+    h.ctx.set_text_scale(TextScale::Fixed(2.25));
+    h.settle();
+    h.hover(Role::Link, "随笔");
+    h.settle();
+    let folder = h.get(Role::Link, "随笔");
+    let create = h.get(Role::Button, "在随笔中新建文件");
+    assert!((create.center().1 - folder.center().1).abs() <= 1.);
+    let file = folder_link(&h, "未命名.md").rect();
+    let frame = h.snapshot();
+    let pixel = |x: usize, y: usize| frame.pixels[y * frame.width as usize + x] & 255;
+    // 只剩省略号时，名称的上半部分没有笔画。
+    let label = folder.rect();
+    assert!(
+        (label.y.ceil() as usize..folder.center().1 as usize).any(|y| {
+            (label.x.ceil() as usize..label.right() as usize).any(|x| pixel(x, y) < 128)
+        })
+    );
+    // 缩进区的选中底色应和文件名一样高。
+    let x = file.x as usize - 5;
+    let y = file.y as usize + 6;
+    assert_ne!(pixel(x, y), pixel(1, y));
+    assert_eq!(pixel(x, y), pixel(x, file.bottom() as usize - 6));
+}
+
+#[test]
 fn deep_tree_keeps_space_for_file_names_when_the_sidebar_is_narrowed() {
     let dir = tempdir().unwrap();
     let root = dir.path().join("资料");

@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use cpui::{App, AppControl, Appearance, Key, Ui, Waker, Window};
 
-use crate::chrome::{self, TitleAction};
+use crate::chrome::{self, SidebarLayout, TitleAction};
 use crate::editor::title::{FileTitle, TitleState};
 use crate::editor::{EditCommand, Gallery, ImageCache, View};
 use crate::sidebar::{FOOTER, SideAction, Sidebar, Splitter};
@@ -154,7 +154,10 @@ impl Fenlune {
 
     fn navigation(&mut self, ui: &mut Ui<'_>, action: TitleAction) {
         match action {
-            TitleAction::File(command) => self.command(ui, command),
+            TitleAction::File(command) => {
+                self.floating = false;
+                self.command(ui, command);
+            }
             TitleAction::NewTab => self.tabs.new_tab(),
             TitleAction::Activate(id) => self.tabs.activate(id),
             TitleAction::Close(id) => self.close_tab(id),
@@ -223,6 +226,7 @@ impl Fenlune {
                         ui.spacer();
                         Icon::TRASH_2
                             .small_button(ui, "Fenlune 回收站")
+                            .with(|b| b.sidebar_size())
                             .disabled(self.blocked())
                             .clicked()
                     });
@@ -240,6 +244,7 @@ impl Fenlune {
     fn settings(&mut self, ui: &mut Ui<'_>) {
         if Icon::SETTINGS
             .small_button(ui, Binding::Settings.hint(ui, "设置"))
+            .with(|b| b.sidebar_size())
             .aria_label("设置")
             .disabled(self.blocked())
             .clicked()
@@ -275,7 +280,6 @@ impl Fenlune {
             .children(|ui| {
                 if !docked && !self.floating {
                     self.settings(ui);
-                    self.theme_button(ui);
                 }
                 let tab = self.tabs.current();
                 if tab.document.dirty() {
@@ -497,13 +501,19 @@ impl Fenlune {
         let room = ui.window_size().0.floor() - if narrow { 48. } else { MIN_WINDOW_WIDTH };
         let limits = 164.0..=room.max(164.);
         let width = self.sidebar_width.shown(&limits);
-        let docked_width = if docked { width } else { 0. };
+        let sidebar = if docked {
+            SidebarLayout::Docked(width)
+        } else if self.floating {
+            SidebarLayout::Floating
+        } else {
+            SidebarLayout::Hidden
+        };
         let title = ui
             .column()
             .w_fill()
             .h(chrome::HEIGHT)
             .disabled(blocked)
-            .children(|ui| chrome::title_bar(ui, &tabs, self.tabs.current().id, docked_width));
+            .children(|ui| chrome::title_bar(ui, &tabs, self.tabs.current().id, sidebar));
         ui.key("workspace", |ui| {
             ui.stack().fill().children(|ui| {
                 ui.row().fill().children(|ui| {
@@ -574,19 +584,6 @@ impl Fenlune {
         let tab = self.tabs.current();
         let mark = if tab.document.dirty() { "● " } else { "" };
         ui.set_title(format_args!("{mark}{}", tab.name()));
-    }
-
-    fn theme_button(&mut self, ui: &mut Ui<'_>) {
-        let (label, icon, appearance) = if ui.theme().is_dark() {
-            ("切换到浅色", Icon::SUN, Appearance::Light)
-        } else {
-            ("切换到深色", Icon::MOON, Appearance::Dark)
-        };
-        if icon.small_button(ui, label).clicked() {
-            self.preferences.set_theme(ui, appearance);
-            self.tabs.current_mut().editor.activate();
-            ui.request_repaint();
-        }
     }
 }
 

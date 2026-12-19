@@ -4,7 +4,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
-use cpui::{App, Bitmap, ClipboardImage, Key, Shortcut, TextScale, Window};
+use cpui::{App, Bitmap, ClipboardImage, Key, Rect, Shortcut, TextScale, Window};
 use cpui_test::{Harness, Role};
 use tempfile::tempdir;
 
@@ -226,6 +226,64 @@ fn unsaved_draft_and_empty_history_explain_when_recording_starts() {
 }
 
 #[test]
+fn side_by_side_history_aligns_wrapped_lines_and_scrolls_as_one_view() {
+    let dir = tempdir().unwrap();
+    let tail = (1..=90).map(|n| format!("第 {n} 段\n")).collect::<String>();
+    let long = "沿着石板路走过一座小桥。".repeat(8);
+    let old = format!("开头\n旧行\n共同正文\n{tail}");
+    let current = format!("开头\n{long}\n仅新稿有这一行\n共同正文\n{tail}");
+    let path = prepared(dir.path(), &current, &old);
+    let mut h = editor(dir.path(), &path);
+    h.resize(1120., 620.);
+    h.settle();
+    history(&mut h);
+    wait_for(&mut h, Role::Button, "恢复此版本");
+    let date = h
+        .all(Role::Button)
+        .into_iter()
+        .find(|b| {
+            b.name()
+                .is_some_and(|s| s.starts_with("20") && s.contains(':'))
+        })
+        .unwrap()
+        .rect();
+    let left = h.get(Role::Label, "历史快照").rect();
+    let right = h.get(Role::Label, "当前正文").rect();
+    assert!(date.w < 175. && date.right() < left.x && left.x < right.x);
+    let a = h.get(Role::Label, "旧行").rect();
+    let b = h.get(Role::Label, &long).rect();
+    assert!(a.right() < b.x && (a.y - b.y).abs() < 1. && b.h > a.h);
+    let aligned = |h: &Harness<Fenlune>, label: &str| -> [Rect; 2] {
+        let pair: Vec<_> = h
+            .all(Role::Label)
+            .into_iter()
+            .filter(|item| item.name() == Some(label))
+            .map(|item| item.rect())
+            .collect();
+        assert_eq!(pair.len(), 2, "{label}");
+        assert!(pair[0].right() < pair[1].x && (pair[0].y - pair[1].y).abs() < 1.);
+        [pair[0], pair[1]]
+    };
+    let common = aligned(&h, "共同正文");
+    assert!(common[0].y >= h.get(Role::Label, "仅新稿有这一行").rect().bottom());
+    h.scroll_at((common[1].x + 8., common[1].y + 5.), 0., 20_000.);
+    h.settle();
+    let end = aligned(&h, "第 90 段");
+    assert!(end[1].bottom() <= h.get(Role::Button, "恢复此版本").rect().y);
+    h.scroll_at((end[0].x + 8., end[0].y + 5.), 0., -20_000.);
+    h.settle();
+    aligned(&h, "开头");
+    assert_eq!(
+        h.click(Role::Button, "复制旧版正文").clipboard.as_deref(),
+        Some(old.as_str())
+    );
+    h.key(Key::Escape);
+    h.settle();
+    assert_eq!(h.app.tabs.current().document.source, current);
+    assert_eq!(fs::read_to_string(path).unwrap(), current);
+}
+
+#[test]
 fn narrow_preview_keeps_the_actions_reachable() {
     let dir = tempdir().unwrap();
     let path = prepared(dir.path(), "最新", "旧稿\n中文");
@@ -233,6 +291,8 @@ fn narrow_preview_keeps_the_actions_reachable() {
     for scale in [1., 2.] {
         h.resize(440., 300.);
         h.ctx.set_text_scale(TextScale::Fixed(scale));
+        h.settle();
+        h.click(Role::Button, "切换侧栏");
         h.settle();
         history(&mut h);
         wait_for(&mut h, Role::Button, "恢复此版本");

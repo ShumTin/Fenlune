@@ -25,6 +25,14 @@ pub(crate) struct IconButton<T> {
     pub color: Color,
 }
 
+impl<T> IconButton<T> {
+    // 侧栏图标加大两像素。大字模式下按钮也要完整放进标题栏和底栏。
+    pub fn sidebar_size(&mut self) {
+        self.height = self.height.min(30.);
+        self.font_size = (self.font_size + 2.).min(self.height - 4.);
+    }
+}
+
 impl<T: Display> Widget for IconButton<T> {
     fn show(self, ui: &mut Ui<'_>) -> Response {
         // CPUI 的纯图标按钮固定使用内置提示。用方形按钮居中显示图标，保留焦点与按键行为。

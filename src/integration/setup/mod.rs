@@ -12,7 +12,7 @@ mod files;
 mod tests;
 
 const UNINSTALL: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Fenlune";
-const APP: &str = "fenlune.exe";
+const APP: &str = "Fenlune.exe";
 const REMOVER: &str = "Uninstall Fenlune.exe";
 
 pub struct Locations {
@@ -58,8 +58,7 @@ impl Locations {
         ]
     }
 
-    fn records(&self, version: &str) -> Vec<Entry> {
-        let exe = self.folder.join(APP);
+    fn records(&self, version: &str, exe: &Path) -> Vec<Entry> {
         let uninstall = self.folder.join(REMOVER);
         vec![
             Entry::new(INSTALL, "Executable", exe.display().to_string()),
@@ -84,7 +83,7 @@ impl Locations {
         ]
     }
 
-    fn previous(&self, user: Registry) -> io::Result<Option<String>> {
+    fn previous_records(&self, user: Registry) -> io::Result<Option<Vec<Entry>>> {
         if !self.programs.is_absolute() || !self.desktop.is_absolute() {
             return Err(io::Error::other("无法确定当前用户的快捷方式目录。"));
         }
@@ -105,13 +104,15 @@ impl Locations {
         let version = user
             .read(INSTALL, "Version")?
             .ok_or_else(|| io::Error::other("安装记录不完整。"))?;
-        Ok(Some(version))
+        // 旧版登记的是小写文件名，先按原始路径精确核对所有权，升级成功后再写入新名称。
+        Ok(Some(self.records(&version, &registered)))
     }
 
-    fn check_records(&self, user: Registry, previous: Option<&str>) -> io::Result<()> {
-        for entry in self.records(previous.unwrap_or_default()) {
+    fn check_records(&self, user: Registry, previous: Option<Vec<Entry>>) -> io::Result<()> {
+        let fresh = previous.is_none();
+        for entry in previous.unwrap_or_else(|| self.records("", &self.folder.join(APP))) {
             if let Some(value) = user.read(&entry.key, &entry.name)?
-                && (previous.is_none() || value != entry.value)
+                && (fresh || value != entry.value)
             {
                 return Err(io::Error::other("已有其他安装或卸载记录，已保留原值。"));
             }
@@ -137,8 +138,9 @@ impl Locations {
         markdown: Markdown,
         version: &str,
     ) -> io::Result<()> {
-        let previous = self.previous(user)?;
-        self.check_records(user, previous.as_deref())?;
+        let previous = self.previous_records(user)?;
+        let fresh = previous.is_none();
+        self.check_records(user, previous)?;
         let data = self.folder.join("data");
         for path in [&self.folder, &data] {
             writable(path).map_err(|err| {
@@ -154,7 +156,7 @@ impl Locations {
         for item in self.items() {
             let source = media.join(item.source);
             let owner = user.read(INSTALL, item.receipt)?;
-            if previous.is_none() && owner.is_some() {
+            if fresh && owner.is_some() {
                 return Err(io::Error::other("发现未完成的安装记录，已停止写入。"));
             }
             if item.source.ends_with(".lnk") && !source.try_exists()? {
@@ -178,7 +180,7 @@ impl Locations {
             }
             Markdown::Omit => association.remove(user, &mut changes)?,
         };
-        for entry in self.records(version) {
+        for entry in self.records(version, &self.folder.join(APP)) {
             changes.put(entry)?;
         }
         changes.commit();
@@ -196,8 +198,8 @@ impl Locations {
     }
 
     fn remove(&self, user: Registry) -> io::Result<()> {
-        let version = self
-            .previous(user)?
+        let records = self
+            .previous_records(user)?
             .ok_or_else(|| io::Error::other("此位置没有安装记录。"))?;
         let mut files = Files::default();
         let mut changes = Changes::new(user);
@@ -211,7 +213,7 @@ impl Locations {
         }
         let association = Association::installed(self.folder.join(APP));
         let removed = association.remove(user, &mut changes)?;
-        for entry in self.records(&version) {
+        for entry in records {
             changes.remove_matching(entry)?;
         }
         changes.commit();

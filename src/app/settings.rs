@@ -2,7 +2,7 @@ use std::fmt::Display;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use cpui::{Appearance, FileDialog, Key, Keymap, Options, Response, Shortcut, Theme, Ui, Window};
+use cpui::{FileDialog, Key, Keymap, Options, Response, Shortcut, Theme, Ui, Window};
 
 use crate::chrome;
 use crate::document::images::{Location, Settings};
@@ -226,16 +226,6 @@ impl Preferences {
     #[cfg(windows)]
     pub(super) fn opening_picker(&self) -> bool {
         self.panel.picker.is_some()
-    }
-
-    pub(super) fn set_theme(&mut self, ui: &mut Ui<'_>, theme: Appearance) {
-        self.apply_look(
-            ui,
-            Look {
-                theme,
-                ..self.look.clone()
-            },
-        );
     }
 
     pub(super) fn wheel_zoom(&mut self, ui: &mut Ui<'_>, page: &Response) {
