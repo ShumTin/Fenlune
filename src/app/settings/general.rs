@@ -2,9 +2,8 @@ use std::path::Path;
 
 use cpui::{Appearance, Theme, Ui};
 
-use crate::app::Edition;
 use crate::document::images::{Location, RemoteImages, Settings};
-use crate::editor::{EditorSettings, Indent, View};
+use crate::editor::{DEFAULT_INDENT, EditorSettings, TAB_COLUMNS, View};
 use crate::file::trash::{DeleteMethod, TrashSettings};
 use crate::style::{BodyWidth, Icon, LineSpacing, Palette, tooltip};
 use crate::tabs::Tabs;
@@ -61,12 +60,7 @@ impl Preferences {
 }
 
 impl Panel {
-    pub(super) fn general(
-        &mut self,
-        ui: &mut Ui<'_>,
-        settings: &mut General,
-        data: Option<(&Path, Edition)>,
-    ) {
+    pub(super) fn general(&mut self, ui: &mut Ui<'_>, settings: &mut General) {
         let General {
             look,
             images,
@@ -82,12 +76,17 @@ impl Panel {
             self.setting(ui, Target::Theme, "界面主题", hint, |ui| {
                 theme(ui, &mut look.theme)
             });
+        });
+        ui.row().h(21);
+        heading(ui, "字体");
+        group(ui, |ui| {
+            self.font_rows(ui, &look.fonts);
             divider(ui);
             self.setting(
                 ui,
                 Target::Size,
                 "正文字号",
-                "同时应用于编辑和阅读视图。",
+                "调整编辑和阅读视图中的文字大小（像素）。",
                 |ui| {
                     font_size(ui, &mut look.font_size);
                 },
@@ -97,7 +96,7 @@ impl Panel {
                 ui,
                 Target::WheelZoom,
                 "快速调节字号",
-                "按住 Ctrl 并滚动鼠标滚轮，放大或缩小正文。",
+                "在正文上按 Ctrl 滚动鼠标滚轮，或用触控板双指捏合缩放。",
                 |ui| {
                     ui.switch(&mut look.wheel_zoom, "")
                         .aria_label("快速调节字号");
@@ -132,30 +131,6 @@ impl Panel {
         });
         ui.row().h(21);
         self.trash_settings(ui, trash);
-        ui.row().h(21);
-        heading(ui, "本机数据");
-        if let Some((root, edition)) = data {
-            let title = match edition {
-                Edition::Installed => "应用数据目录 · 安装版",
-                Edition::Portable => "应用数据目录 · 便携版",
-            };
-            group(ui, |ui| {
-                self.directory_row(ui, Target::DataDirectory, title, "数据", Some(root), |_| {});
-            });
-            let muted = Palette::get(ui).muted;
-            ui.text("两版分别保存设置、最近记录和恢复草稿。切换版本时，原有数据保留在原目录。")
-                .text_size(HINT_SIZE)
-                .text_color(muted)
-                .w_fill();
-        } else {
-            self.setting(
-                ui,
-                Target::DataDirectory,
-                "应用数据目录不可用",
-                "偏好仅在本次运行中生效。请手动保存文稿。",
-                |_| {},
-            );
-        }
     }
 
     fn trash_settings(&mut self, ui: &mut Ui<'_>, trash: &mut TrashSettings) {
@@ -250,17 +225,48 @@ impl Panel {
                 },
             );
             divider(ui);
-            let widths = [(Indent::Two, "2 个空格"), (Indent::Four, "4 个空格")];
+            self.setting(
+                ui,
+                Target::UseTabs,
+                "使用制表符",
+                "开启后按 Tab 插入制表符，关闭后插入空格。列表和表格保留原有按键规则。",
+                |ui| {
+                    ui.switch(&mut editing.use_tabs, "")
+                        .aria_label("使用制表符");
+                },
+            );
+            divider(ui);
             self.setting(
                 ui,
                 Target::Indent,
-                "缩进宽度",
-                "设置正文每级缩进的空格数。列表和表格保持原有规则。",
+                "制表符宽度",
+                "设置制表位的列数，也是每级缩进使用的空格数。",
                 |ui| {
-                    let width = (154. * ui.theme().text_scale).min(ui.available_width());
-                    ui.select(&mut editing.indent, &widths)
-                        .w(width)
-                        .aria_label("缩进宽度");
+                    let scale = ui.theme().text_scale;
+                    let width = (224. * scale).min(ui.available_width());
+                    let colors = Palette::get(ui);
+                    let track = Theme {
+                        muted: colors.edge,
+                        ..ui.theme()
+                    };
+                    ui.row().w(width).items_center().gap(9).children(|ui| {
+                        if Icon::ROTATE_CCW
+                            .small_button(ui, "恢复默认制表符宽度")
+                            .disabled(editing.indent == DEFAULT_INDENT)
+                            .clicked()
+                        {
+                            editing.indent = DEFAULT_INDENT;
+                        }
+                        ui.row().w(34. * scale).center().children(|ui| {
+                            ui.text(editing.indent)
+                                .font_medium()
+                                .text_color(colors.brand);
+                        });
+                        ui.with_theme(track, |ui| {
+                            ui.slider(&mut editing.indent, TAB_COLUMNS)
+                                .aria_label("制表符宽度");
+                        });
+                    });
                 },
             );
             for (target, title, hint, value) in [
@@ -283,6 +289,7 @@ impl Panel {
                 });
             }
         });
+        ui.row().h(21);
         heading(ui, "正文排版");
         group(ui, |ui| {
             self.setting(
@@ -353,10 +360,7 @@ impl Panel {
                         .text_size(HINT_SIZE)
                         .text_color(colors.muted)
                         .w_fill();
-                    if matches!(
-                        target,
-                        Target::Directory | Target::TrashDirectory | Target::DataDirectory
-                    ) {
+                    if matches!(target, Target::Directory | Target::TrashDirectory) {
                         // 长目录不能把同一行的打开和复制按钮挤出窄窗口。
                         let label = if stacked {
                             text.truncate()
@@ -499,14 +503,22 @@ fn font_size(ui: &mut Ui<'_>, value: &mut i32) {
         ..ui.theme()
     };
     ui.row().w(width).items_center().gap(9).children(|ui| {
-        ui.with_theme(track, |ui| {
-            ui.slider(value, MIN_FONT..=MAX_FONT).aria_label("正文字号");
-        });
+        let default_size = Look::default().font_size;
+        if Icon::ROTATE_CCW
+            .small_button(ui, "恢复默认正文字号")
+            .disabled(*value == default_size)
+            .clicked()
+        {
+            *value = default_size;
+        }
         ui.row().w(34. * scale).center().children(|ui| {
             ui.text(*value)
                 .text_size(*value)
                 .font_medium()
                 .text_color(colors.brand);
+        });
+        ui.with_theme(track, |ui| {
+            ui.slider(value, MIN_FONT..=MAX_FONT).aria_label("正文字号");
         });
     });
 }

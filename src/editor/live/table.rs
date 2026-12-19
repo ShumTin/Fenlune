@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use cpui::{Font, Rect, Response, Ui};
+use cpui::{Rect, Response, Ui};
 
 use crate::reader::table::TableRow;
 use crate::reader::{LinkTarget, TextHighlight, hit};
@@ -94,18 +94,7 @@ impl<'a> RowLayout<'a> {
         let advance = line_metrics(ui).1;
         let block = self.preview?;
         if let Some(field) = self.field.filter(|r| r.rect().contains(point.0, point.1)) {
-            let hit = hit::character_at(
-                ui,
-                &projection.text,
-                0..projection.text.len(),
-                hit::Content::Raw(Font::ui(self.style.font_size)),
-                field.rect(),
-                point,
-                advance,
-            )?;
-            let link = block.link_at(projection.text_edge(hit.offset))?;
-            let start = projection.visible(link.start);
-            return Some((link, hit.link_anchor(start)));
+            return projection.link_at(block, ui, field.rect(), point, advance);
         }
         let hit = hit::character_at(
             ui,

@@ -1,22 +1,26 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use cpui::Bitmap;
 use miniz_oxide::deflate::compress_to_vec_zlib;
 use pdf_writer::{Filter, Name, Pdf, Ref};
 
 use crate::document::images;
 use crate::file::{Control, local_reference};
+use crate::reader::formula::{Dimensions, Export, Mode};
 use crate::reader::{Picture, Reader};
 
 #[derive(Default)]
 pub(super) struct Pictures {
     files: HashMap<PathBuf, Option<usize>>,
+    pub formulas: HashMap<usize, u32>,
     pub entries: Vec<Embedded>,
 }
 
 pub(super) struct Embedded {
     pub id: Ref,
     pub size: (u32, u32),
+    pub math: Option<(Mode, Dimensions)>,
     name: String,
 }
 
@@ -48,26 +52,47 @@ impl Pictures {
                 .ok()
                 .filter(|ok| *ok)
                 .and_then(|_| images::load(&path));
-            let index = bitmap.map(|bitmap| {
-                let size = bitmap.size();
-                let bytes = on_white(bitmap.rgba());
-                let id = next.bump();
-                let mut image = pdf.image_xobject(id, &bytes);
-                image.filter(Filter::FlateDecode);
-                image.width(size.0 as i32).height(size.1 as i32);
-                image.color_space().device_rgb();
-                image.bits_per_component(8);
-                let index = pictures.entries.len();
-                pictures.entries.push(Embedded {
-                    id,
-                    size,
-                    name: format!("Im{index}"),
-                });
-                index
-            });
+            let index = bitmap.map(|bitmap| pictures.embed(pdf, next, &bitmap));
             pictures.files.insert(path, index);
         }
+        let mut export = Export::default();
+        let mut seen = HashMap::new();
+        for block in &reader.blocks {
+            for (span, expression) in block.formulas() {
+                let mode = expression.mode;
+                control.check()?;
+                let key = (mode, expression.tex);
+                let index = seen.entry(key).or_insert_with(|| {
+                    let (bitmap, dimensions) = export.raster(mode, expression.tex).ok()?;
+                    let index = pictures.embed(pdf, next, &bitmap);
+                    pictures.entries[index].math = Some((mode, dimensions));
+                    u32::try_from(index).ok()
+                });
+                if let Some(index) = *index {
+                    pictures.formulas.insert(span.start, index);
+                }
+            }
+        }
         Ok(pictures)
+    }
+
+    fn embed(&mut self, pdf: &mut Pdf, next: &mut Ref, bitmap: &Bitmap) -> usize {
+        let size = bitmap.size();
+        let bytes = on_white(bitmap.rgba());
+        let id = next.bump();
+        let mut image = pdf.image_xobject(id, &bytes);
+        image.filter(Filter::FlateDecode);
+        image.width(size.0 as i32).height(size.1 as i32);
+        image.color_space().device_rgb();
+        image.bits_per_component(8);
+        let index = self.entries.len();
+        self.entries.push(Embedded {
+            id,
+            size,
+            math: None,
+            name: format!("Im{index}"),
+        });
+        index
     }
 
     pub fn get(&self, note: Option<&Path>, picture: &Picture) -> Option<&Embedded> {

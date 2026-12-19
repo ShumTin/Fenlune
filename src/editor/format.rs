@@ -1,5 +1,6 @@
 use std::ops::Range;
 
+use crate::reader::formula::Mode;
 use crate::reader::{Inline, InlineStyle, Reader};
 
 use super::commands::Line;
@@ -88,6 +89,27 @@ fn inline(source: &str, range: Range<usize>, marker: &str, reader: &Reader) -> O
             text: text.into(),
             selection: offset(range.start)..offset(range.end),
         });
+    }
+    if marker == "$" {
+        if let Some((span, expression)) = blocks
+            .iter()
+            .flat_map(|b| b.formulas())
+            .find(|(s, _)| s.start < range.end && range.start < s.end)
+        {
+            if expression.mode != Mode::Inline || range.start < span.start || range.end > span.end {
+                return None;
+            }
+            let inner = span.start + 1..span.end - 1;
+            let pos = |at: usize| at.clamp(inner.start, inner.end) - 1;
+            return Some(Edit {
+                target: span,
+                text: source[inner.clone()].to_owned(),
+                selection: pos(range.start)..pos(range.end),
+            });
+        }
+        if source[range.clone()].contains('\n') {
+            return None;
+        }
     }
     if let Some(part) = parts().find(|part| toggles(part, marker, &range)) {
         let inset = part.inner.start - part.outer.start;

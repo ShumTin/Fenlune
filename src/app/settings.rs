@@ -8,7 +8,7 @@ use crate::chrome;
 use crate::document::images::{Location, Settings};
 use crate::editor::EditorSettings;
 use crate::file::trash::TrashSettings;
-use crate::style::{Icon, Palette};
+use crate::style::{Families, Icon, Palette};
 use crate::tabs::Tabs;
 use crate::workflow;
 
@@ -23,6 +23,7 @@ use super::window::initial_bounds;
 mod association;
 #[cfg(windows)]
 mod caption;
+mod fonts;
 mod general;
 mod keys;
 mod store;
@@ -79,6 +80,9 @@ enum Page {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Target {
     Theme,
+    InterfaceFont,
+    BodyFont,
+    MonoFont,
     Size,
     WheelZoom,
     Location,
@@ -87,12 +91,12 @@ enum Target {
     DeleteMethod,
     ConfirmDelete,
     TrashDirectory,
-    DataDirectory,
     DefaultView,
     BodyWidth,
     LineSpacing,
     AutoPair,
     ContinueLists,
+    UseTabs,
     Indent,
     Binding(Binding),
     #[cfg(windows)]
@@ -106,6 +110,9 @@ impl Target {
     fn page(self) -> Page {
         match self {
             Self::Theme
+            | Self::InterfaceFont
+            | Self::BodyFont
+            | Self::MonoFont
             | Self::Size
             | Self::WheelZoom
             | Self::Location
@@ -113,13 +120,13 @@ impl Target {
             | Self::RemoteImages
             | Self::DeleteMethod
             | Self::ConfirmDelete
-            | Self::TrashDirectory
-            | Self::DataDirectory => Page::General,
+            | Self::TrashDirectory => Page::General,
             Self::DefaultView
             | Self::BodyWidth
             | Self::LineSpacing
             | Self::AutoPair
             | Self::ContinueLists
+            | Self::UseTabs
             | Self::Indent => Page::Editor,
             Self::Binding(..) => Page::Keys,
             #[cfg(windows)]
@@ -142,6 +149,7 @@ struct Panel {
     query: String,
     highlight: Option<Highlight>,
     capture: Option<Capture>,
+    font_picker: Option<fonts::Picker>,
     key_error: Option<(Binding, String)>,
     key_click: Option<KeyClick>,
     opening: Option<workflow::Reveal>,
@@ -160,6 +168,8 @@ pub(super) struct Preferences {
     pub(super) look: Look,
     pub(super) keymap: Keymap,
     panel: Panel,
+    applied_fonts: Families,
+    pinch_size: Option<(Duration, f32)>,
 }
 
 impl Default for Preferences {
@@ -169,6 +179,8 @@ impl Default for Preferences {
             look: Look::default(),
             keymap: shortcuts::parse(""),
             panel: Panel::default(),
+            applied_fonts: Families::default(),
+            pinch_size: None,
         }
     }
 }
@@ -202,29 +214,53 @@ impl Preferences {
     }
 
     pub(super) fn set_theme(&mut self, ui: &mut Ui<'_>, theme: Appearance) {
-        self.apply_look(ui, Look { theme, ..self.look });
+        self.apply_look(
+            ui,
+            Look {
+                theme,
+                ..self.look.clone()
+            },
+        );
     }
 
     pub(super) fn wheel_zoom(&mut self, ui: &mut Ui<'_>, page: &Response) {
-        // 让 CPUI 在正文区域接管 Ctrl+滚轮，避免字号变化时文稿也跟着滚动。
+        // 让 CPUI 只在正文区域接管滚轮缩放和双指捏合。
         if !self.look.wheel_zoom {
+            self.pinch_size = None;
             return;
         }
         let Some(zoom) = ui.pinch_on(page) else {
             return;
         };
         let input = ui.input();
-        if !input.command || !input.scroll_notches || input.shift || zoom.factor == 1. {
+        if input.shift || !zoom.factor.is_finite() || zoom.factor <= 0. || zoom.factor == 1. {
             return;
         }
-        let step = if zoom.factor > 1. { 1 } else { -1 };
-        let font_size = (self.look.font_size + step).clamp(MIN_FONT, MAX_FONT);
+        let current = self.look.font_size;
+        let font_size = if input.scroll_notches {
+            self.pinch_size = None;
+            let step = if zoom.factor > 1. { 1 } else { -1 };
+            (current + step).clamp(MIN_FONT, MAX_FONT)
+        } else {
+            // 连续手势每帧的增量很小，累积小数，跨过整数像素才更新设置。
+            let now = ui.elapsed();
+            let size = self
+                .pinch_size
+                .filter(|(last, size)| {
+                    now.saturating_sub(*last) <= Duration::from_millis(350)
+                        && size.round() as i32 == current
+                })
+                .map_or(current as f32, |(_, size)| size);
+            let next = (size * zoom.factor).clamp(MIN_FONT as f32, MAX_FONT as f32);
+            self.pinch_size = Some((now, next));
+            next.round() as i32
+        };
         if font_size != self.look.font_size {
             self.apply_look(
                 ui,
                 Look {
                     font_size,
-                    ..self.look
+                    ..self.look.clone()
                 },
             );
         }
@@ -232,7 +268,7 @@ impl Preferences {
 
     fn apply_look(&mut self, ui: &mut Ui<'_>, next: Look) {
         if let Some(root) = &self.root
-            && let Err(err) = next.save(root, self.look)
+            && let Err(err) = next.save(root, &self.look)
         {
             write_warning(
                 ui,
@@ -282,7 +318,7 @@ impl Preferences {
             }
         }
         let mut general = General {
-            look: self.look,
+            look: self.look.clone(),
             images: tabs.images.clone(),
             trash: tabs.trash.clone(),
         };
@@ -300,6 +336,7 @@ impl Preferences {
         self.panel.record_shortcut(ui);
         let data = self.root.as_deref().map(|root| (root, edition));
         let reset = self.panel.show(ui, &mut general, &mut editing, data);
+        self.font_dialog(ui, &mut general.look.fonts);
         match reset {
             Some(Page::General) => {
                 self.reset_general(ui, tabs, &general);
@@ -474,7 +511,7 @@ impl Panel {
                     return;
                 }
                 match self.page {
-                    Page::General => self.general(ui, general, data),
+                    Page::General => self.general(ui, general),
                     Page::Editor => self.editor(ui, editing, root),
                     Page::Keys => self.shortcuts(ui),
                     Page::About => {
@@ -493,7 +530,7 @@ impl Panel {
     fn navigation(&mut self, ui: &mut Ui<'_>, images: &Settings) {
         let colors = Palette::get(ui);
         let composing = !ui.input().preedit.is_empty();
-        let navigating = !composing && self.capture.is_none();
+        let navigating = !composing && self.capture.is_none() && self.font_picker.is_none();
         #[cfg(windows)]
         let navigating = navigating && !ui.is_dialog_open(association::PROMPT);
         let find = navigating && ui.shortcut_pressed(Shortcut::command('f'));
@@ -591,13 +628,28 @@ impl Panel {
                 Target::Theme,
             ),
             (
+                "界面字体",
+                "常规 外观 字体 菜单 界面 UI font",
+                Target::InterfaceFont,
+            ),
+            (
+                "正文字体",
+                "常规 外观 字体 笔记 编辑 阅读 body font",
+                Target::BodyFont,
+            ),
+            (
+                "等宽字体",
+                "常规 外观 字体 代码 源码 monospace font",
+                Target::MonoFont,
+            ),
+            (
                 "正文字号",
-                "常规 外观 字体 文字 大小 阅读 编辑 缩放 font size",
+                "常规 外观 字体 文字 大小 字体大小 阅读 编辑 缩放 font size",
                 Target::Size,
             ),
             (
                 "快速调节字号",
-                "常规 外观 字体 大小 快速调整字体大小 鼠标 滚轮 Ctrl 缩放 zoom",
+                "常规 外观 字体 大小 快速调整字体大小 鼠标 滚轮 Ctrl 触摸板 触控板 捏合 手势 缩放 zoom",
                 Target::WheelZoom,
             ),
             (
@@ -631,11 +683,6 @@ impl Panel {
                 Target::TrashDirectory,
             ),
             (
-                "应用数据目录",
-                "常规 安装版 便携版 本机 数据目录 配置 路径 草稿恢复 localappdata",
-                Target::DataDirectory,
-            ),
-            (
                 "默认打开视图",
                 "编辑器 即时模式 源码视图 阅读视图 分栏模式 view",
                 Target::DefaultView,
@@ -650,7 +697,12 @@ impl Panel {
                 "编辑器 排版 行高 紧凑 标准 宽松 spacing",
                 Target::LineSpacing,
             ),
-            ("缩进宽度", "编辑器 空格 2 4 tab indent", Target::Indent),
+            ("使用制表符", "编辑器 空格 tab 缩进 indent", Target::UseTabs),
+            (
+                "制表符宽度",
+                "编辑器 缩进宽度 空格 tab indent",
+                Target::Indent,
+            ),
             (
                 "自动配对 Markdown 符号",
                 "编辑器 符号自动配对 格式 标记 反引号 代码块 pair",

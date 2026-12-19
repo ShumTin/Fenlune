@@ -294,29 +294,33 @@ fn shift_items<'a>(
             group = Some(level);
         }
         if delta != 0 {
-            append_indent(&mut edit, source, selection, marker, delta);
+            let start = marker.saturating_add_signed(delta.min(0));
+            let spaces = " ".repeat(delta.max(0) as usize);
+            append_indent(&mut edit, source, selection, start..marker, &spaces);
         }
     }
     found.then_some(edit)
 }
 
-fn outdent(raw: &str, limit: usize) -> isize {
-    let width = if raw.starts_with('\t') {
+fn outdent(raw: &str, limit: usize) -> usize {
+    if raw.starts_with('\t') {
         1
     } else {
         raw.bytes().take(limit).take_while(|&b| b == b' ').count()
-    };
-    -(width as isize)
+    }
 }
 
-fn shift_text(source: &str, selection: &Range<usize>, step: impl Fn(&str) -> isize) -> Edit {
+fn shift_text<'a>(
+    source: &str,
+    selection: &Range<usize>,
+    step: impl Fn(&str) -> (usize, &'a str),
+) -> Edit {
     let mut edit = line_edit(source, selection);
     for (start, raw) in selected_lines(source, edit.target.start, last_selected(source, selection))
     {
-        let delta = step(raw);
-        if delta != 0 {
-            let marker = start + (-delta).max(0) as usize;
-            append_indent(&mut edit, source, selection, marker, delta);
+        let (remove, prefix) = step(raw);
+        if remove != 0 || !prefix.is_empty() {
+            append_indent(&mut edit, source, selection, start..start + remove, prefix);
         }
     }
     edit
@@ -326,13 +330,12 @@ fn append_indent(
     edit: &mut Edit,
     source: &str,
     selection: &Range<usize>,
-    marker: usize,
-    delta: isize,
+    range: Range<usize>,
+    prefix: &str,
 ) {
-    let at = marker.saturating_add_signed(delta.min(0));
+    let (at, marker) = (range.start, range.end);
     edit.text.push_str(&source[edit.target.end..at]);
-    edit.text
-        .extend(std::iter::repeat_n(' ', delta.max(0) as usize));
+    edit.text.push_str(prefix);
     edit.target.end = marker;
     // 整行选择包含新增缩进，行内的两个端点保持原方向并跟随文字。
     for (offset, mapped) in [
@@ -353,11 +356,20 @@ impl Editor {
         let edit = if action == Binding::Outdent {
             reader
                 .and_then(|r| shift_items(source, r, &selection, ListLevel::outdent))
-                .unwrap_or_else(|| shift_text(source, &selection, |line| outdent(line, width)))
+                .unwrap_or_else(|| {
+                    shift_text(source, &selection, |line| (outdent(line, width), ""))
+                })
         } else {
             reader
                 .and_then(|r| shift_items(source, r, &selection, ListLevel::indent))
-                .unwrap_or_else(|| shift_text(source, &selection, |_| width as isize))
+                .unwrap_or_else(|| {
+                    let prefix = if self.settings.use_tabs {
+                        "\t".to_owned()
+                    } else {
+                        " ".repeat(width)
+                    };
+                    shift_text(source, &selection, |_| (0, &prefix))
+                })
         };
         if has_indent_change(&edit) {
             ui.take_key(Key::Tab);

@@ -228,10 +228,10 @@ fn submenus_are_reachable_in_a_small_window() {
             h.settle();
             assert!(h.find(Role::MenuItem, "插入链接").is_none());
             if h.get(Role::MenuItem, item).rect().bottom() > 300. {
-                let first = if group == "段落" {
-                    "任务列表"
-                } else {
-                    "粗体"
+                let first = match group {
+                    "段落" => "任务列表",
+                    "插入" => "插入表格",
+                    _ => "粗体",
                 };
                 h.scroll_at(h.get(Role::MenuItem, first).center(), 0., 900.);
                 h.settle();
@@ -509,6 +509,23 @@ fn inserted_table_accepts_text_across_cells_without_rewriting_other_columns() {
         text(&h),
         blank.replacen("|     |     |", "| 标题    | 乙    |", 1)
     );
+}
+
+#[test]
+fn inline_formula_menu_and_shortcut_wrap_edit_and_unwrap_without_changing_other_text() {
+    let mut h = draft("x^2");
+    h.key(Key::SelectAll);
+    choose(&mut h, "插入", "插入行内公式");
+    assert_eq!(text(&h), "$x^2$");
+    h.shortcut(Shortcut::command('m'));
+    assert_eq!(text(&h), "x^2");
+    h.key(Key::End);
+    h.shortcut(Shortcut::command('m'));
+    h.type_text("y_1");
+    assert_eq!(text(&h), "x^2$y_1$");
+    h.key(Key::Undo);
+    h.key(Key::Undo);
+    assert_eq!(text(&h), "x^2");
 }
 
 #[test]

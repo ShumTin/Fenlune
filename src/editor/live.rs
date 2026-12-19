@@ -175,7 +175,10 @@ impl Row {
         };
         let bounds = block.show_live(ui, source, highlights);
         if block.is_code()
-            || block.editable() && block.inline.is_empty() && !block.plain_text(source)
+            || block.editable()
+                && block.inline.is_empty()
+                && block.formulas().next().is_none()
+                && !block.plain_text(source)
         {
             measure_source(ui, source, block);
         }
@@ -348,7 +351,7 @@ impl RowLayout<'_> {
         match self.preview {
             Some(block) => hit::Content::Preview(block),
             None if row.block.is_some() => hit::Content::Raw(Font::mono(size)),
-            None => hit::Content::Raw(Font::ui(size)),
+            None => hit::Content::Raw(crate::style::body_font(size)),
         }
     }
 
@@ -677,7 +680,7 @@ impl<'a> Paragraph<'a> {
             revealed.0..revealed.1
         };
         let projection = match cell {
-            Some(cell) => Projection::cell(self.source, range, cell),
+            Some(cell) => Projection::cell(self.source, range, cell, shown),
             None => Projection::new(self.source, range, prose, shown),
         };
         let colors = Palette::get(ui);
@@ -752,7 +755,14 @@ impl<'a> Paragraph<'a> {
                             };
                             let result = tables.show(ui, index, grid, focus, |ui| {
                                 self.table_row(ui, grid, highlight, editing, |ui| {
-                                    self.input(ui, full, last, &projection)
+                                    ui.column().w_fill().children(|ui| {
+                                        let field = ui
+                                            .stack()
+                                            .w_fill()
+                                            .children(|ui| self.input(ui, full, last, &projection));
+                                        projection.formula_preview(ui);
+                                        field
+                                    })
                                 })
                             });
                             // 在表格后绘制光标，按下鼠标失焦时不改变表格的控件标识。
@@ -930,7 +940,7 @@ impl<'a> Paragraph<'a> {
                             );
                         }
                         if field.is_some() {
-                            projection.link_at(ui, surface.rect(), point, advance)
+                            projection.link_at(block, ui, surface.rect(), point, advance)
                         } else {
                             let hit = hit::character_at(
                                 ui,
@@ -1065,7 +1075,7 @@ impl<'a> Paragraph<'a> {
             *drag = Some(Drag {
                 row: layout.index,
                 origin: point,
-                native: projection.code.is_empty() && layout.field.is_some_and(|r| r.pressed()),
+                native: !projection.mixed() && layout.field.is_some_and(|r| r.pressed()),
                 viewport: list.rect(),
                 anchor: anchor(offset),
             });
@@ -1101,7 +1111,9 @@ impl<'a> Paragraph<'a> {
         previous: Option<Response>,
         projection: &Projection<'_>,
     ) -> Field {
-        if let Some(block) = block.filter(|b| !b.plain_text(self.source)) {
+        if let Some(block) =
+            block.filter(|b| !b.plain_text(self.source) && b.formulas().next().is_none())
+        {
             let (line, advance) = line_metrics(ui);
             ui.column()
                 .w_fill()
@@ -1112,11 +1124,15 @@ impl<'a> Paragraph<'a> {
         let margin = block.map_or(0., Block::source_top);
         let code_pad = ui.theme().font_size / CODE_SCALE;
         ui.key("paragraph", |ui| {
-            let mut body = ui.stack().w_fill().mt(margin);
-            if block.is_some_and(Block::is_code) {
-                body = body.px(code_pad).bg_muted().rounded(6);
-            }
-            body.children(|ui| self.input(ui, full, previous, projection))
+            ui.column().w_fill().children(|ui| {
+                let mut body = ui.stack().w_fill().mt(margin);
+                if block.is_some_and(Block::is_code) {
+                    body = body.px(code_pad).bg_muted().rounded(6);
+                }
+                let field = body.children(|ui| self.input(ui, full, previous, projection));
+                projection.formula_preview(ui);
+                field
+            })
         })
     }
 
@@ -1162,7 +1178,7 @@ impl<'a> Paragraph<'a> {
                 && let Some(range) = self.multi_click_selection(cursor.range(), projection)
             {
                 ui.select_text(full, range);
-            } else if !projection.code.is_empty()
+            } else if projection.mixed()
                 && (ui.input().pressed || ui.input().down || ui.input().released || local.clicked())
             {
                 if ui.input().pressed
@@ -1220,7 +1236,7 @@ impl<'a> Paragraph<'a> {
             .highlights(area, Palette::get(ui))
             .filter_map(|hit| projection.highlight(hit))
             .collect();
-        if !projection.code.is_empty()
+        if projection.mixed()
             && expected.start != expected.end
             && self.search.current() != Some(self.selection.range())
         {
@@ -1230,7 +1246,7 @@ impl<'a> Paragraph<'a> {
                 color: ui.theme().selection,
             });
         }
-        let mixed = (!projection.code.is_empty()).then(|| projection.layout(ui, &highlights));
+        let mixed = (projection.mixed()).then(|| projection.layout(ui, &highlights));
         let height = match &mixed {
             Some(layout) => Some(layout.height() + advance - line),
             None => previous
@@ -1258,17 +1274,7 @@ impl<'a> Paragraph<'a> {
                 } else {
                     expected.start.min(expected.end)
                 };
-                caret = Some(
-                    hit::inline_cursor(
-                        ui,
-                        &projection.text,
-                        &projection.code,
-                        pos,
-                        input.rect().w,
-                        advance,
-                    )
-                    .0,
-                );
+                caret = Some(projection.cursor(ui, pos, input.rect().w, advance).0);
             }
         } else if let Some(code) = source {
             code.overlay(ui, advance);
@@ -1327,6 +1333,7 @@ impl<'a> Paragraph<'a> {
         // 末行也占完整行距，段落随内容展开，整篇只由列表滚动。
         let mut field = ui
             .textarea(value)
+            .font(crate::style::BODY)
             .aria_label("当前段落")
             .unframed()
             .multiline(1);

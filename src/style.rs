@@ -4,8 +4,8 @@ use std::fmt::Display;
 use cpui::FontSystem;
 use cpui::accesskit::Role;
 use cpui::{
-    Color, Element, Font, FontSet, FontSpec, Locale, Place, Rect, Response, Sizing, Text, Theme,
-    Ui, Widget,
+    Color, Element, Font, FontKind, FontSet, FontSpec, FontStack, Locale, Place, Rect, Response,
+    Sizing, Text, Theme, Ui, Widget,
 };
 #[cfg(all(test, windows))]
 use cpui_test::{Harness, Setup};
@@ -46,7 +46,7 @@ impl Widget for LinkTooltip<'_> {
     fn show(self, ui: &mut Ui<'_>) -> Response {
         let theme = ui.theme();
         let (width, height) = ui.window_size();
-        let (line, advance) = text_metrics(ui, theme.font_size_sm);
+        let (line, advance) = metrics(ui, Font::ui(theme.font_size_sm));
         // 预留上下内边距各 4 像素，以及 CPUI 在链接和窗口两端各留的 4 像素。
         let room = self.anchor.y.max(height - self.anchor.bottom()) - 16.;
         let lines = 1 + ((room - line) / advance) as u32;
@@ -137,7 +137,12 @@ pub(crate) fn code_size(size: f32) -> f32 {
 
 // 与 CPUI 无边框文字使用相同的首行高度和行距。
 pub(crate) fn text_metrics(ui: &Ui<'_>, size: f32) -> (f32, f32) {
-    let metrics = ui.font_system().metrics(Font::ui(size));
+    metrics(ui, body_font(size))
+}
+
+fn metrics(ui: &Ui<'_>, font: Font) -> (f32, f32) {
+    let size = font.size;
+    let metrics = ui.font_system().metrics(font);
     let line = (metrics.ascent + metrics.descent).ceil();
     let advance = (size * 1.5).max(line).round();
     (line, advance)
@@ -147,7 +152,38 @@ pub(crate) fn code_line_height(theme: Theme) -> f32 {
     (theme.font_size / theme.text_scale * 1.45).round() * theme.text_scale
 }
 
-// 只指定等宽字体，正文和缺字回退仍交给 CPUI。
+// 未指定独立正文时，CPUI 会把没有注册的字体栈回退到界面字体。
+pub(crate) const BODY: FontKind = FontKind::Custom(0);
+
+pub(crate) fn body_font(size: f32) -> Font {
+    Font::new(BODY, size)
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Families {
+    pub interface: String,
+    pub body: String,
+    pub mono: String,
+}
+
+impl Families {
+    pub(crate) fn font_set(&self) -> FontSet {
+        let mut set = fonts();
+        if !self.interface.is_empty() {
+            set.ui.push(FontSpec::Name(self.interface.clone()));
+        }
+        if !self.body.is_empty() {
+            set.add(FontStack::proportional(vec![FontSpec::Name(
+                self.body.clone(),
+            )]));
+        }
+        if !self.mono.is_empty() {
+            set.mono.insert(0, FontSpec::Name(self.mono.clone()));
+        }
+        set
+    }
+}
+
 pub(crate) fn fonts() -> FontSet {
     let mut set = FontSet::default();
     let families = [

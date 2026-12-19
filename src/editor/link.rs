@@ -157,7 +157,7 @@ impl Editor {
             ui,
             source,
             0..source.len(),
-            hit::Content::Raw(Font::ui(ui.theme().font_size)),
+            hit::Content::Raw(Font::mono(ui.theme().font_size)),
             source_bounds(ui, input),
             point,
             line_metrics(ui).1,

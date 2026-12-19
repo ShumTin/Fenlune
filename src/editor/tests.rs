@@ -535,6 +535,60 @@ fn active_paragraph(h: &mut Harness<Fenlune>, start: usize, text: &str) -> Rect 
 }
 
 #[test]
+fn rendered_math_clicks_reveal_the_source_then_reflow_after_edit_and_undo() {
+    for (raw, insert) in [("$x^2$", 1), ("$$\n\\frac{a}{b}\n$$", 3)] {
+        let before = format!("{raw}\n\n后文");
+        let mut h = crate::tests::draft(&before);
+        let center = h.get(Role::Label, raw).rect();
+        let x = if insert == 1 {
+            center.x + 8.
+        } else {
+            center.x + center.w * 0.5
+        };
+        h.click_at((x, center.y + center.h * 0.5));
+        h.settle();
+        let field = active_paragraph(&mut h, 0, raw);
+        let preview = h.get(Role::Label, raw).rect();
+        assert!(preview.y >= field.bottom(), "{preview:?} {field:?}");
+        h.type_text("k");
+        h.settle();
+        let mut expected = before.clone();
+        expected.insert(insert, 'k');
+        assert_eq!(h.app.tabs.current().document.source, expected);
+        h.key(Key::Undo);
+        h.settle();
+        assert_eq!(h.app.tabs.current().document.source, before);
+        let other = h.get(Role::Label, "后文").rect();
+        h.click_at((other.x + 5., other.y + 5.));
+        h.settle();
+        assert_eq!(h.get(Role::Label, raw).rect(), center);
+    }
+}
+
+#[test]
+fn live_mixed_math_preserves_chinese_insertions_and_ime_after_a_fraction() {
+    let raw = r"甲 $\frac{x}{y}$ 乙 $z^2$ 末尾";
+    let mut h = crate::tests::draft(raw);
+    let before = h.output().ime_area.unwrap();
+    h.key(Key::Left);
+    h.key(Key::Left);
+    h.settle();
+    let caret = h.output().ime_area.unwrap();
+    assert!(caret.x < before.x);
+    h.click_at((caret.x, caret.y + 5.));
+    h.settle();
+    assert!(h.compose("han").ime_area.is_some());
+    h.type_text("汉");
+    h.settle();
+    assert_eq!(
+        h.app.tabs.current().document.source,
+        raw.replace("末尾", "汉末尾")
+    );
+    h.key(Key::Undo);
+    assert_eq!(h.app.tabs.current().document.source, raw);
+}
+
+#[test]
 fn hovering_short_live_paragraphs_keeps_both_edges_clear() {
     let mut h = Harness::new(Fenlune::with_draft());
     for (addition, text) in [("", ""), ("请问", "请问"), ("\n第二行", "请问\n第二行")] {

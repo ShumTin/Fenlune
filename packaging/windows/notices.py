@@ -33,7 +33,7 @@ def license_files(package):
     files = {p for p in root.iterdir() if p.is_file() and p.name.lower().startswith(names)}
     if package["license_file"]:
         files.add((root / package["license_file"]).resolve())
-    if not files and package["name"].startswith("winc-"):
+    if not files and package["name"].startswith(("winc-", "antheia-")):
         repo = next(p for p in root.parents if (p / ".git").exists())
         files.update(p for p in [repo / "LICENSE", repo / "NOTICE"] if p.exists())
     return sorted(files)
@@ -65,6 +65,7 @@ def notices():
         "Fenlune  ·  第三方组件清单和许可文本",
         f"以下 {len(index)} 个组件按 Cargo.lock 与 Windows x64 的普通依赖树列出，包含传递依赖。相同的许可文本仅附一次。组件声明取自随包元数据。未单独列入构建脚本和测试专用依赖。",
         "应用界面图标采用 Lucide，另附 Lucide 和 Feather 许可。下列声明仅对应所列组件。",
+        "Fenlune 修改了 CPUI 与 cpui-render 0.3.0 的字体和制表位处理。数学排版改编自 Antheia-MD 0.3.0 的 antheia-typeset，适用下列 antheia-md 条目中的 Apache 2.0 许可和 NOTICE。",
         "组件及版本  |  组件声明  |  文件及正文编号\n" + "\n".join(index),
         "Lucide / Feather\n" + (ROOT / "src/style/icon/LICENSE").read_text(encoding="utf-8").strip(),
     ]

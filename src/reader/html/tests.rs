@@ -10,6 +10,33 @@ use crate::file::Control;
 use super::{Html, STANDARD, export, render};
 
 #[test]
+fn math_is_embedded_locally_in_both_formats_and_errors_remain_literal() {
+    let raw = concat!(
+        "前 $x^2$ 后，价格 $5–$10\n\n$$\n\\frac{1}{2}\n$$\n\n",
+        "$\\text{\"<script>\"}$ 和 $\\bad{<b>}$\n\n~~~\n$x$\n~~~",
+    );
+    for kind in [Html::Standard, Html::Offline] {
+        let file = kind
+            .generate(raw, "公式", None, &Control::default())
+            .unwrap();
+        let html = String::from_utf8(file.bytes).unwrap();
+        assert_eq!(html.matches("class=\"math\"").count(), 3);
+        assert_eq!(html.matches("class=\"math-display\"").count(), 1);
+        assert_eq!(html.matches("class=\"math-error\"").count(), 1);
+        assert!(html.contains("alt=\"$x^2$\"") && html.contains("前 <img"));
+        assert!(html.contains("价格 $5–$10"));
+        assert!(html.contains("$\\bad{&lt;b&gt;}$") && html.contains("$x$\n</code>"));
+        assert!(html.contains("&quot;&lt;script&gt;&quot;") && !html.contains("<script"));
+        for image in html.split("src=\"data:image/png;base64,").skip(1) {
+            let data = STANDARD.decode(image.split_once('"').unwrap().0).unwrap();
+            let bitmap = Bitmap::from_png(&data).unwrap();
+            assert!(bitmap.rgba().as_chunks::<4>().0.iter().any(|p| p[3] > 128));
+        }
+        assert!(file.missing_image.is_none());
+    }
+}
+
+#[test]
 fn only_plain_break_tags_in_table_cells_become_line_breaks() {
     let page = render(
         "段外<br>文字\n\n| 名称 | 内容 |\n|---|---|\n\

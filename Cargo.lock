@@ -181,6 +181,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "antheia-md"
+version = "0.3.0"
+source = "git+https://github.com/zzhlunark/antheia-MD?rev=c0376358197b07279956cb8c73a880ff23147789#c0376358197b07279956cb8c73a880ff23147789"
+dependencies = [
+ "memchr",
+ "pulldown-cmark",
+ "thin-vec",
+]
+
+[[package]]
 name = "arrayref"
 version = "0.3.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -552,8 +562,6 @@ dependencies = [
 [[package]]
 name = "cpui"
 version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9e9b1ca18f8f4061d38b85621f4f344f917de4a046268ca49b2148c61ec75e0a"
 dependencies = [
  "accesskit",
  "accesskit_winit",
@@ -591,8 +599,6 @@ checksum = "f63a7ea9b38a3a60225b4bcc35848dcb41e599135b6683959005cc82cd494d40"
 [[package]]
 name = "cpui-render"
 version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ae113b77cb5fc3362934cfba3c0bc26cdc66d2728eab865e3d5599ede0fee1bc"
 dependencies = [
  "fontconfig",
  "harfrust",
@@ -779,10 +785,12 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
 name = "fenlune"
-version = "0.4.0-alpha.68"
+version = "0.4.0-alpha.69"
 dependencies = [
+ "antheia-md",
  "base64",
  "cpui",
+ "cpui-render",
  "cpui-test",
  "html5gum",
  "icu_segmenter",
@@ -2240,6 +2248,12 @@ dependencies = [
  "rustix 1.1.6",
  "windows-sys 0.61.2",
 ]
+
+[[package]]
+name = "thin-vec"
+version = "0.2.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d6a4b9ba8738cb4a4f399d37e266becfd475e75eb73425b87a05a2f2039ba63e"
 
 [[package]]
 name = "thiserror"

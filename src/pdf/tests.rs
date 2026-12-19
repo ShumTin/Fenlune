@@ -4,7 +4,45 @@ use cpui::{Bitmap, ClipboardImage};
 use miniz_oxide::inflate::decompress_to_vec_zlib;
 use tempfile::tempdir;
 
-use super::{Reader, export, letters, render};
+use super::{Block, Letter, Pictures, Reader, export, render};
+
+fn letters(block: &Block) -> Vec<Letter> {
+    super::letters(block, &Pictures::default())
+}
+
+#[test]
+fn inline_display_and_table_math_share_embedded_objects_and_keep_errors_as_text() {
+    let raw = concat!(
+        "前 $x^2$ 后 $x^2$\n\n$$\\frac{1}{2}$$\n\n",
+        "| 名称 | 结果 |\n|---|---|\n| $x^2$ | $\\sqrt{x}$ |\n\n",
+        "$\\unknown{a}$\n\n~~~\n$x^2$\n~~~"
+    );
+    let file = render(raw, None).unwrap();
+    let pdf = String::from_utf8_lossy(&file);
+    assert_eq!(pdf.matches("/Subtype /Image").count(), 3);
+    assert_eq!(pdf.matches("/Im0 Do").count(), 3);
+    assert_eq!(pdf.matches("/Im1 Do").count(), 1);
+    assert_eq!(pdf.matches("/Im2 Do").count(), 1);
+    assert!(!pdf.contains("<FFFC>"));
+    assert!(pdf.contains("<005C>") && pdf.contains("<0024>"));
+    assert_eq!(pdf.matches("/Type /Page\n").count(), 1);
+}
+
+#[test]
+fn math_alone_and_tall_table_cells_paginate_without_dropping_objects() {
+    let formula = r"$$\begin{pmatrix}a&b\\c&d\end{pmatrix}$$";
+    let file = render(formula, None).unwrap();
+    assert_eq!(String::from_utf8_lossy(&file).matches("/Im0 Do").count(), 1);
+    let table = format!(
+        "| 左 | 右 |\n|---|---|\n{}",
+        format!("| {formula} | 结果 |\n").repeat(110)
+    );
+    let file = render(&table, None).unwrap();
+    let pdf = String::from_utf8_lossy(&file);
+    assert_eq!(pdf.matches("/Subtype /Image").count(), 1);
+    assert_eq!(pdf.matches("/Im0 Do").count(), 110);
+    assert!(pdf.matches("/Type /Page").count() > 3);
+}
 
 #[test]
 fn local_pictures_keep_order_and_scale_and_are_embedded_once() {

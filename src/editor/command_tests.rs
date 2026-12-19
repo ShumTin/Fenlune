@@ -3,7 +3,7 @@ use cpui_test::Role;
 
 use crate::tests::{draft, select_view};
 
-use super::{Indent, View};
+use super::View;
 
 #[test]
 fn disabling_continuation_keeps_empty_exits_and_code_indentation() {
@@ -43,11 +43,64 @@ fn disabling_continuation_keeps_empty_exits_and_code_indentation() {
 }
 
 #[test]
+fn tab_indentation_keeps_the_source_until_a_command_and_undoes_as_one_edit() {
+    for view in [View::Live, View::Split, View::Source] {
+        let raw = "第一行\n  第二行\n末行";
+        let mut h = draft(raw);
+        h.app.tabs.editing.use_tabs = true;
+        h.app.tabs.editing.indent = 3;
+        let editor = &mut h.app.tabs.current_mut().editor;
+        editor.view = view;
+        editor.reveal(0..raw.find("末行").unwrap());
+        h.settle();
+        h.key(Key::Tab);
+        let indented = "\t第一行\n\t  第二行\n末行";
+        assert_eq!(h.app.tabs.current().document.source, indented, "{view:?}");
+        h.app.tabs.editing.indent = 8;
+        h.app.tabs.editing.use_tabs = false;
+        h.settle();
+        assert_eq!(h.app.tabs.current().document.source, indented);
+        h.shortcut(Shortcut::new(Key::Tab).shift());
+        assert_eq!(h.app.tabs.current().document.source, raw);
+        h.key(Key::Undo);
+        assert_eq!(h.app.tabs.current().document.source, indented);
+        h.key(Key::Undo);
+        assert_eq!(h.app.tabs.current().document.source, raw);
+    }
+}
+
+#[test]
+fn fenced_code_preserves_real_tabs_across_enter_and_outdent() {
+    let raw = "~~~rust\n  let n = 1;\n~~~";
+    let mut h = draft(raw);
+    h.app.tabs.editing.use_tabs = true;
+    h.app.tabs.editing.indent = 4;
+    h.app
+        .tabs
+        .current_mut()
+        .editor
+        .jump(raw.find(';').unwrap() + 1);
+    h.settle();
+    h.key(Key::Tab);
+    h.key(Key::Enter);
+    h.type_text("n");
+    assert_eq!(
+        h.app.tabs.current().document.source,
+        "~~~rust\n\t  let n = 1;\n\t  n\n~~~"
+    );
+    h.shortcut(Shortcut::new(Key::Tab).shift());
+    assert_eq!(
+        h.app.tabs.current().document.source,
+        "~~~rust\n\t  let n = 1;\n  n\n~~~"
+    );
+}
+
+#[test]
 fn four_space_indentation_round_trips_ranges_without_changing_list_or_table_navigation() {
     for view in [View::Live, View::Split, View::Source] {
         let raw = "第一行\n  第二行\n末行";
         let mut h = draft(raw);
-        h.app.tabs.editing.indent = Indent::Four;
+        h.app.tabs.editing.indent = 4;
         let editor = &mut h.app.tabs.current_mut().editor;
         editor.view = view;
         editor.reveal(raw.find("末行").unwrap()..0);
@@ -64,11 +117,13 @@ fn four_space_indentation_round_trips_ranges_without_changing_list_or_table_navi
         assert_eq!(h.app.tabs.current().document.source, "第一行\n第二行\n末行");
     }
     let mut h = draft("- 甲\n- 乙");
-    h.app.tabs.editing.indent = Indent::Four;
+    h.app.tabs.editing.use_tabs = true;
+    h.app.tabs.editing.indent = 4;
     h.key(Key::Tab);
     assert_eq!(h.app.tabs.current().document.source, "- 甲\n  - 乙");
     let mut h = draft("| 甲 | 乙 |\n| --- | --- |");
-    h.app.tabs.editing.indent = Indent::Four;
+    h.app.tabs.editing.use_tabs = true;
+    h.app.tabs.editing.indent = 4;
     h.app.tabs.current_mut().editor.jump(2);
     h.settle();
     h.key(Key::Tab);

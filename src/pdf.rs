@@ -9,6 +9,7 @@ use crate::file;
 
 use self::fonts::Fonts;
 use self::pictures::{Embedded, Pictures};
+use super::formula::{Dimensions, Mode};
 use super::picture::Part;
 use super::{Block, Body, Reader, Run};
 
@@ -33,6 +34,7 @@ pub(crate) fn export(source: &str, note: Option<&Path>, path: &Path) -> Result<(
 
 #[derive(Clone, Copy, Default, PartialEq)]
 struct Format {
+    formula: Option<u32>,
     bold: bool,
     italic: bool,
     strike: bool,
@@ -57,12 +59,20 @@ fn append(text: &mut Vec<Letter>, input: &str, format: Format) {
     }
 }
 
-fn prose(text: &mut Vec<Letter>, block: &Block, runs: &[Run]) {
+fn prose(text: &mut Vec<Letter>, block: &Block, runs: &[Run], pictures: &Pictures) {
     for run in runs {
+        let formula = run
+            .math()
+            .and_then(|_| pictures.formulas.get(&run.span.start).copied());
         append(
             text,
-            &run.text,
+            if formula.is_some() {
+                "\u{fffc}"
+            } else {
+                &run.text
+            },
             Format {
+                formula,
                 bold: run.bold || matches!(block.body, Body::Prose(Some(_), _)),
                 italic: run.italic,
                 strike: run.strike,
@@ -81,11 +91,11 @@ fn marker(block: &Block) -> Vec<Letter> {
     text
 }
 
-fn letters(block: &Block) -> Vec<Letter> {
+fn letters(block: &Block, pictures: &Pictures) -> Vec<Letter> {
     let plain = Format::default();
     let mut text = marker(block);
     match &block.body {
-        Body::Prose(_, runs) => prose(&mut text, block, runs),
+        Body::Prose(_, runs) => prose(&mut text, block, runs, pictures),
         Body::Code {
             language,
             text: code,
@@ -107,7 +117,7 @@ fn letters(block: &Block) -> Vec<Letter> {
         Body::Literal(literal) => append(&mut text, literal, plain),
         Body::TableRow(row) => {
             for cell in &row.cells {
-                prose(&mut text, block, &cell.runs);
+                prose(&mut text, block, &cell.runs, pictures);
             }
         }
         Body::Rule => {}
@@ -122,16 +132,16 @@ enum Segment<'a> {
 
 fn segments<'a>(block: &Block, pictures: &'a Pictures, note: Option<&Path>) -> Vec<Segment<'a>> {
     let Body::Prose(_, runs) = &block.body else {
-        return vec![Segment::Text(letters(block))];
+        return vec![Segment::Text(letters(block, pictures))];
     };
     if block.pictures.is_empty() {
-        return vec![Segment::Text(letters(block))];
+        return vec![Segment::Text(letters(block, pictures))];
     }
     let mut items = Vec::new();
     let mut text = marker(block);
     for part in block.parts(runs) {
         match part {
-            Part::Text(runs) => prose(&mut text, block, runs),
+            Part::Text(runs) => prose(&mut text, block, runs, pictures),
             Part::Image(picture) => {
                 if let Some(image) = pictures.get(note, picture) {
                     if !text.is_empty() {
@@ -182,7 +192,12 @@ pub(crate) fn generate(
         }
         for item in segments(block, &pictures, note) {
             if let Segment::Text(text) = item {
-                chars.extend(text.into_iter().map(|l| l.ch).filter(|&ch| ch != '\n'));
+                chars.extend(
+                    text.into_iter()
+                        .filter(|l| l.format.formula.is_none())
+                        .map(|l| l.ch)
+                        .filter(|&ch| ch != '\n'),
+                );
             }
         }
     }
@@ -192,6 +207,7 @@ pub(crate) fn generate(
         next,
         tree,
         fonts: &fonts,
+        pictures: &pictures,
         pages: Vec::new(),
         content: Content::new(),
         y: HEIGHT - MARGIN,
@@ -207,7 +223,7 @@ pub(crate) fn generate(
         }
     }
     Ok(file::Rendered {
-        bytes: layout.finish(&pictures),
+        bytes: layout.finish(),
         missing_image,
     })
 }
@@ -217,13 +233,15 @@ struct Layout<'a> {
     next: Ref,
     tree: Ref,
     fonts: &'a Fonts,
+    pictures: &'a Pictures,
     pages: Vec<Ref>,
     content: Content,
     y: f32,
 }
 
 impl Layout<'_> {
-    fn finish(mut self, pictures: &Pictures) -> Vec<u8> {
+    fn finish(mut self) -> Vec<u8> {
+        let pictures = self.pictures;
         self.end_page();
         {
             let mut root = self.pdf.pages(self.tree);
@@ -312,12 +330,13 @@ impl Layout<'_> {
 
     fn lines(&mut self, block: &Block, text: &[Letter], left: f32, size: f32) {
         let width = WIDTH - MARGIN - left;
-        let height = size * 1.65;
         for line in text.split(|l| l.ch == '\n') {
             let mut remaining = line;
             loop {
                 let count = self.wrap(remaining, size, width);
                 let (row, rest) = remaining.split_at(count);
+                let metrics = self.metrics(row, size, width, size * 1.65);
+                let height = metrics.height();
                 self.reserve(height);
                 self.y -= height;
                 if block.quotes > 0 {
@@ -332,7 +351,14 @@ impl Layout<'_> {
                         .rect(left - 5., self.y, width + 10., height)
                         .fill_nonzero();
                 }
-                self.line(row, left, size);
+                let x = if let [letter] = row
+                    && self.display(letter)
+                {
+                    left + (width - self.advance(letter, size, width)) / 2.
+                } else {
+                    left
+                };
+                self.line(row, x, size, width, self.y + metrics.desc);
                 if rest.is_empty() {
                     break;
                 }
@@ -341,11 +367,54 @@ impl Layout<'_> {
         }
     }
 
+    fn display(&self, letter: &Letter) -> bool {
+        letter.format.formula.is_some_and(|i| {
+            matches!(
+                self.pictures.entries[i as usize].math,
+                Some((Mode::Display, _))
+            )
+        })
+    }
+
+    fn dimensions(&self, index: u32, size: f32, width: f32) -> Dimensions {
+        let (_, dims) = self.pictures.entries[index as usize]
+            .math
+            .expect("公式具有排版尺寸");
+        let scale = size
+            .min(width / dims.width)
+            .min((HEIGHT - 2. * MARGIN) / 3. / dims.height);
+        Dimensions {
+            width: dims.width * scale,
+            height: dims.height * scale,
+            below: dims.below * scale,
+        }
+    }
+
+    fn advance(&self, letter: &Letter, size: f32, width: f32) -> f32 {
+        match letter.format.formula {
+            Some(index) => self.dimensions(index, size, width).width,
+            None => self.fonts.glyphs[&letter.ch].width * size,
+        }
+    }
+
+    fn metrics(&self, row: &[Letter], size: f32, width: f32, height: f32) -> LineMetrics {
+        let mut line = LineMetrics::new(size, height);
+        for index in row.iter().filter_map(|l| l.format.formula) {
+            let dims = self.dimensions(index, size, width);
+            line.asc = line.asc.max(dims.height - dims.below);
+            line.desc = line.desc.max(dims.below);
+        }
+        line
+    }
+
     // 优先在词间及中文标点允许的位置换行，长网址也不能伸出页面。
     fn wrap(&self, text: &[Letter], size: f32, width: f32) -> usize {
         let mut end = 0;
         let mut used = 0.;
         for (i, letter) in text.iter().enumerate() {
+            if self.display(letter) {
+                return i.max(1);
+            }
             let c = letter.ch;
             if i > 0 {
                 let prev = text[i - 1].ch;
@@ -356,7 +425,7 @@ impl Layout<'_> {
                     end = i;
                 }
             }
-            used += self.fonts.glyphs[&c].width * size;
+            used += self.advance(letter, size, width);
             if used > width {
                 return if end > 0 { end } else { i.max(1) };
             }
@@ -364,12 +433,26 @@ impl Layout<'_> {
         text.len()
     }
 
-    fn line(&mut self, row: &[Letter], mut left: f32, size: f32) {
+    fn line(&mut self, row: &[Letter], mut left: f32, size: f32, max_width: f32, baseline: f32) {
         let fonts = &self.fonts.glyphs;
-        let groups =
-            row.chunk_by(|a, b| a.format == b.format && fonts[&a.ch].font == fonts[&b.ch].font);
+        let groups = row.chunk_by(|a, b| {
+            a.format.formula.is_none()
+                && a.format == b.format
+                && fonts[&a.ch].font == fonts[&b.ch].font
+        });
         for group in groups {
             let first = group[0];
+            if let Some(index) = first.format.formula {
+                let image = &self.pictures.entries[index as usize];
+                let dims = self.dimensions(index, size, max_width);
+                self.content
+                    .save_state()
+                    .transform([dims.width, 0., 0., dims.height, left, baseline - dims.below])
+                    .x_object(image.name())
+                    .restore_state();
+                left += dims.width;
+                continue;
+            }
             let skew = if first.format.italic { 0.2 } else { 0. };
             let mode = if first.format.bold {
                 TextRenderingMode::FillStroke
@@ -384,7 +467,7 @@ impl Layout<'_> {
             if first.format.marked {
                 self.content
                     .set_fill_rgb(1., 0.93, 0.62)
-                    .rect(left, self.y + size * 0.24, width, size * 1.16)
+                    .rect(left, baseline - size * 0.24, width, size * 1.16)
                     .fill_nonzero();
             }
             self.content
@@ -394,15 +477,35 @@ impl Layout<'_> {
                 .begin_text()
                 .set_font(fonts[&first.ch].font, size)
                 .set_text_rendering_mode(mode)
-                .set_text_matrix([1., 0., skew, 1., left, self.y + size * 0.48])
+                .set_text_matrix([1., 0., skew, 1., left, baseline])
                 .show(Str(&codes))
                 .end_text();
             if first.format.strike {
                 self.content
-                    .rect(left, self.y + size * 0.8, width, size * 0.055)
+                    .rect(left, baseline + size * 0.32, width, size * 0.055)
                     .fill_nonzero();
             }
             left += width;
         }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct LineMetrics {
+    asc: f32,
+    desc: f32,
+}
+
+impl LineMetrics {
+    fn new(size: f32, height: f32) -> Self {
+        let desc = size * 0.48;
+        Self {
+            asc: height - desc,
+            desc,
+        }
+    }
+
+    fn height(self) -> f32 {
+        self.asc + self.desc
     }
 }

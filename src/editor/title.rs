@@ -39,14 +39,19 @@ impl FileTitle {
     pub(super) fn show(&mut self, ui: &mut Ui<'_>, limit: f32) {
         let base = ui.theme();
         let (size, _) = title_metrics(base);
-        self.draw(ui, Font::ui(base.with_font_size(size).font_size), 0., limit);
+        self.draw(
+            ui,
+            crate::style::body_font(base.with_font_size(size).font_size),
+            0.,
+            limit,
+        );
     }
 
     pub(super) fn show_reading(&mut self, ui: &mut Ui<'_>, limit: f32) {
         // 阅读和分栏预览的富文本分别缩放字号和行高，输入框在同一行高中居中。
         let base = ui.theme();
         let (size, height) = title_metrics(base);
-        let face = Font::ui(base.text_size(size));
+        let face = crate::style::body_font(base.text_size(size));
         let metrics = ui.font_system().metrics(face);
         let line = (metrics.ascent + metrics.descent).ceil();
         self.draw(
@@ -98,7 +103,11 @@ impl FileTitle {
     fn input(&mut self, ui: &mut Ui<'_>, face: Font) -> Response {
         let mut theme = ui.theme();
         let idle = self.state == TitleState::Idle;
-        let face = if idle { face } else { Font::ui(face.size) };
+        let face = if idle {
+            face
+        } else {
+            crate::style::body_font(face.size)
+        };
         let composing = !idle && !ui.input().preedit.is_empty();
         // 输入框保留光标、选区和组词，文字与正文的一级标题复用同一套粗体绘制。
         if !composing {
@@ -109,6 +118,7 @@ impl FileTitle {
         let field = ui.with_theme(theme, |ui| {
             let available = ui.available_width();
             ui.text_input(&mut self.text)
+                .font(crate::style::BODY)
                 .aria_label("文件名")
                 .placeholder("未命名")
                 .unframed()

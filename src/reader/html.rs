@@ -11,6 +11,7 @@ use pulldown_cmark_escape::escape_html;
 use crate::document::images;
 use crate::file;
 
+use super::formula::{Export, Mode, currency_range};
 use super::{InlineStyle, Picture, Reader, events, links, outline, table};
 
 #[cfg(test)]
@@ -158,6 +159,39 @@ fn render(source: &str, title: &str, note: Option<&Path>) -> String {
     String::from_utf8(result.bytes).unwrap()
 }
 
+fn formula(export: &mut Export, mode: Mode, raw: &str, tex: &str) -> Event<'static> {
+    let mut html = String::new();
+    let mut escaped = String::new();
+    escape_html(&mut escaped, raw).unwrap();
+    let rendered = export
+        .raster(mode, tex.trim())
+        .and_then(|(bitmap, dimensions)| {
+            let png = ClipboardImage::from_bitmap(&bitmap).ok_or("无法编码公式图像")?;
+            Ok((png, dimensions))
+        });
+    if mode == Mode::Display {
+        html.push_str(r#"<span class="math-display">"#);
+    }
+    match rendered {
+        Ok((png, dimensions)) => {
+            write!(html,r#"<img class="math" alt="{escaped}" style="width:{:.4}em;vertical-align:-{:.4}em" src="data:image/png;base64,"#,dimensions.width,dimensions.below).unwrap();
+            STANDARD.encode_string(png.png(), &mut html);
+            html.push_str("\">");
+        }
+        Err(reason) => {
+            write!(
+                html,
+                r#"<span class="math-error" title="{reason}">{escaped}</span>"#
+            )
+            .unwrap();
+        }
+    }
+    if mode == Mode::Display {
+        html.push_str("</span>");
+    }
+    Event::InlineHtml(html.into())
+}
+
 fn body<'a>(
     source: &'a str,
     media: &mut Media<'_>,
@@ -168,12 +202,20 @@ fn body<'a>(
     let marks = delimiters(source);
     let mut result = Vec::new();
     let mut input = events(source);
+    let mut math = Export::default();
     let mut link = false;
     let mut in_cell = false;
     let mut nested = 0;
     while let Some((mut event, span)) = input.next() {
         control.check()?;
         match &mut event {
+            Event::InlineMath(_) if currency_range(source, &span) => {
+                event = Event::Text(source[span].into());
+            }
+            Event::InlineMath(tex) => event = formula(&mut math, Mode::Inline, &source[span], tex),
+            Event::DisplayMath(tex) => {
+                event = formula(&mut math, Mode::Display, &source[span], tex)
+            }
             Event::Start(Tag::TableCell) => in_cell = true,
             Event::End(TagEnd::TableCell) => in_cell = false,
             Event::Start(Tag::Item | Tag::BlockQuote(_)) => nested += 1,

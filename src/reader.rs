@@ -3,7 +3,7 @@ use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 
 use cpui::accesskit::Role;
-use cpui::{Align, Color, Element, Font, Rect, Response, RichText, Sizing, Ui};
+use cpui::{Align, Color, Element, Rect, Response, RichText, Sizing, Ui};
 use pulldown_cmark::{
     CodeBlockKind, Event, HeadingLevel, LinkType, OffsetIter, Options, Parser, Tag, TagEnd,
 };
@@ -13,6 +13,7 @@ use crate::style::{Icon, LineSpacing};
 pub(crate) use self::picture::Picture;
 
 mod code;
+pub(crate) mod formula;
 pub(crate) mod hit;
 pub(crate) mod html;
 pub(crate) mod links;
@@ -125,7 +126,7 @@ impl Bullet {
 
     fn number_width(ui: &mut Ui<'_>, digits: usize) -> f32 {
         let size = ui.theme().font_size;
-        let font = Font::ui(size);
+        let font = crate::style::body_font(size);
         let fonts = ui.font_system();
         let width = fonts.measure(font, "0") * digits as f32 + fonts.measure(font, ".");
         width.ceil().max(size)
@@ -148,7 +149,7 @@ impl Bullet {
         let size = ui.theme().font_size;
         let mut indent = 0.;
         if self.parent_extra_digits > 0 {
-            let digit = ui.font_system().measure(Font::ui(size), "0");
+            let digit = ui.font_system().measure(crate::style::body_font(size), "0");
             indent = (digit * self.parent_extra_digits as f32).ceil();
         }
         if self.column_digits > 1 && !matches!(self.kind, ListMarker::Number) {
@@ -241,7 +242,24 @@ struct Run {
     style: Style,
 }
 
+impl Style {
+    // 只有带引用前缀或表格转义时，解析出的公式才不同于定界符内的原文。
+    fn formula(mode: formula::Mode, raw: &str, tex: &str) -> (String, Self) {
+        let tex = tex.trim();
+        let cooked = (mode.tex(raw) != tex).then(|| Box::from(tex));
+        (raw.to_owned(), Self::Math(mode, cooked))
+    }
+}
+
 impl Run {
+    fn math(&self) -> Option<formula::Expression<'_>> {
+        let Style::Math(mode, cooked) = &self.style else {
+            return None;
+        };
+        let tex = cooked.as_deref().unwrap_or_else(|| mode.tex(&self.text));
+        Some(formula::Expression { mode: *mode, tex })
+    }
+
     // 普通段落开头的一到三个空格会被 Markdown 略过，保留它们的原文位置和可见宽度。
     fn indentation(source: &str, span: Range<usize>) -> Self {
         Self {
@@ -275,6 +293,7 @@ impl Run {
     fn fragment(&self, ui: &Ui<'_>, heading: Option<HeadingLevel>) -> Fragment<'_> {
         let part = Fragment {
             text: &self.text,
+            math: self.math(),
             code: self.style == Style::Code,
             italic: self.italic,
             strike: self.strike,
@@ -327,6 +346,7 @@ impl Run {
 enum Style {
     Plain,
     Raw,
+    Math(formula::Mode, Option<Box<str>>),
     Task(bool),
     Code,
     Destination,
@@ -879,9 +899,16 @@ fn prose<'a>(
             Event::InlineHtml(tag) if in_cell && table::is_line_break(&tag) => {
                 ("\n".into(), Style::Plain)
             }
-            Event::InlineMath(_) | Event::DisplayMath(_) | Event::InlineHtml(_) => {
-                (source.get(span.clone())?.to_owned(), Style::Raw)
+            Event::InlineMath(_) if formula::currency_range(source, &span) => {
+                (source.get(span.clone())?.to_owned(), Style::Plain)
             }
+            Event::InlineMath(tex) => {
+                Style::formula(formula::Mode::Inline, source.get(span.clone())?, &tex)
+            }
+            Event::DisplayMath(tex) => {
+                Style::formula(formula::Mode::Display, source.get(span.clone())?, &tex)
+            }
+            Event::InlineHtml(_) => (source.get(span.clone())?.to_owned(), Style::Raw),
             _ => continue,
         };
         let run = Run {
@@ -902,6 +929,7 @@ fn prose<'a>(
             && last.link == run.link
             && last.target == run.target
             && last.style == run.style
+            && run.math().is_none()
             && last.span.end == run.span.start
             && last.span.len() == last.text.len()
             && run.span.len() == run.text.len()
@@ -966,6 +994,19 @@ impl Block {
 
     pub(crate) fn editable(&self) -> bool {
         matches!(self.body, Body::Prose(..))
+    }
+
+    pub(crate) fn formulas(
+        &self,
+    ) -> impl Iterator<Item = (Range<usize>, formula::Expression<'_>)> + '_ {
+        let runs = match &self.body {
+            Body::Prose(_, runs) => runs.as_slice(),
+            _ => &[],
+        };
+        let cells = self.table_row().into_iter().flat_map(|row| &row.cells);
+        runs.iter()
+            .filter_map(|r| Some((r.span.clone(), r.math()?)))
+            .chain(cells.flat_map(table::Cell::formulas))
     }
 
     pub(crate) fn link_at(&self, offset: usize) -> Option<LinkTarget<'_>> {
@@ -1082,7 +1123,7 @@ impl Block {
         self.live_body(ui, &local, |ui, heading, runs| {
             let (_, area) = ui.stack().w_fill().children_with_response(|ui| {
                 let parts = live_fragments(ui, heading, runs, source, highlights);
-                if parts.iter().any(|p| p.code) {
+                if parts.iter().any(|p| p.code || p.math.is_some()) {
                     mixed::Layout::live(ui, &parts).label(ui);
                 } else {
                     draw_fragments(ui, &parts);
@@ -1096,7 +1137,7 @@ impl Block {
         self.live_body(ui, &[], |ui, heading, runs| {
             ui.stack().w_fill().children(|ui| {
                 let parts = live_fragments(ui, heading, runs, source, &[]);
-                if parts.iter().any(|p| p.code) {
+                if parts.iter().any(|p| p.code || p.math.is_some()) {
                     let height = mixed::Layout::live(ui, &parts).height();
                     ui.column().w_fill().h(height);
                 } else {
@@ -1316,7 +1357,10 @@ fn reading_text(
     align: Align,
 ) -> Option<String> {
     let theme = ui.theme();
-    if runs.iter().any(|r| r.style == Style::Code) {
+    if runs
+        .iter()
+        .any(|r| r.style == Style::Code || r.math().is_some())
+    {
         return ui.with_theme(theme.with_font_size(size), |ui| {
             let parts: Vec<_> = runs
                 .iter()
@@ -1413,6 +1457,7 @@ pub(crate) struct Fragment<'a> {
     pub target: Option<&'a str>,
     pub syntax: bool,
     pub code: bool,
+    pub math: Option<formula::Expression<'a>>,
     pub background: Option<Color>,
 }
 
@@ -1431,7 +1476,7 @@ impl<'a> Fragment<'a> {
             return self;
         }
         let fonts = ui.font_system();
-        let face = Font::ui(ui.theme().font_size);
+        let face = crate::style::body_font(ui.theme().font_size);
         self.weight =
             if (fonts.measure(face, self.text) - fonts.measure(face.bold(), self.text)).abs() > 0.1
             {
@@ -1448,6 +1493,14 @@ impl<'a> Fragment<'a> {
         parts: &mut Vec<Self>,
         highlights: impl Iterator<Item = (Range<usize>, Color)>,
     ) {
+        if self.math.is_some() {
+            let mut part = self;
+            if let Some((_, color)) = highlights.into_iter().next() {
+                part.background = Some(color);
+            }
+            parts.push(part);
+            return;
+        }
         let mut from = 0;
         for (range, color) in highlights {
             if range.end <= from {

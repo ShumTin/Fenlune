@@ -1,8 +1,9 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
-use cpui::{Font, Key, Rect, TextSelection, Ui};
+use cpui::{Align, Font, Key, Rect, TextSelection, Ui};
 
+use crate::reader::formula::Expression;
 use crate::reader::table::Cell;
 use crate::reader::{
     Block, Fragment, Inline, InlineStyle, LinkTarget, TextHighlight, draw_fragments, hit, mixed,
@@ -48,6 +49,8 @@ pub(super) struct Projection<'a> {
     markers: Vec<Marker>,
     breaks: Vec<Range<usize>>,
     pub code: Vec<Range<usize>>,
+    formulas: Vec<(Range<usize>, Expression<'a>)>,
+    editing_formula: Option<(Range<usize>, Expression<'a>)>,
     block: Option<&'a Block>,
 }
 
@@ -76,6 +79,7 @@ impl<'a> Projection<'a> {
             }
         }
         let start = range.start;
+        let end = range.end;
         let text = if markers.is_empty() {
             Cow::Borrowed(&source[range])
         } else {
@@ -102,19 +106,121 @@ impl<'a> Projection<'a> {
         {
             hit::push_code(&mut code, pair[0].shown.end..pair[1].shown.start);
         }
-        Self {
+        let mut projection = Self {
             text,
             source,
             start,
             markers,
             breaks: Vec::new(),
             code,
+            formulas: Vec::new(),
+            editing_formula: None,
             block,
+        };
+        if let Some(block) = block {
+            projection.project_formulas(block.formulas(), end, selected);
+        }
+        projection
+    }
+
+    fn project_formulas(
+        &mut self,
+        formulas: impl Iterator<Item = (Range<usize>, Expression<'a>)>,
+        end: usize,
+        selected: Range<usize>,
+    ) {
+        for (span, expression) in formulas {
+            if span.start < self.start || span.end > end {
+                continue;
+            }
+            if selected.start < span.end && selected.end > span.start {
+                if selected.start >= span.start && selected.end <= span.end {
+                    self.editing_formula = Some((span, expression));
+                }
+            } else {
+                let shown = self.visible(span.start)..self.visible(span.end);
+                self.formulas.push((shown, expression));
+            }
         }
     }
 
+    pub fn mixed(&self) -> bool {
+        !self.formulas.is_empty() || !self.code.is_empty()
+    }
+
+    pub fn formula_preview(&self, ui: &mut Ui<'_>) {
+        if let Some((span, expression)) = &self.editing_formula {
+            let part = Fragment {
+                text: &self.source[span.clone()],
+                math: Some(*expression),
+                ..Default::default()
+            };
+            let advance = ui.theme().font_size * 1.5;
+            ui.column().w_fill().pt(6).pb(4).children(|ui| {
+                let width = ui.available_width();
+                mixed::Layout::formulas(ui, &[part], width, advance, Align::Center).label(ui);
+            });
+        }
+    }
+
+    fn formula_layout(&self, ui: &Ui<'_>, width: f32, advance: f32) -> Option<mixed::Layout<'_>> {
+        if self.formulas.is_empty() {
+            return None;
+        }
+        Some(mixed::Layout::formulas(
+            ui,
+            &self.fragments(ui),
+            width,
+            advance,
+            Align::Start,
+        ))
+    }
+
+    pub fn cursor(
+        &self,
+        ui: &Ui<'_>,
+        pos: usize,
+        width: f32,
+        advance: f32,
+    ) -> (Rect, Range<usize>) {
+        if let Some(layout) = self.formula_layout(ui, width, advance) {
+            return layout.cursor(ui.font_system(), pos);
+        }
+        hit::inline_cursor(ui, &self.text, &self.code, pos, width, advance)
+    }
+
+    pub fn wrap_end(
+        &self,
+        ui: &Ui<'_>,
+        pos: usize,
+        width: f32,
+        advance: f32,
+    ) -> Option<(Range<usize>, Rect)> {
+        if let Some(layout) = self.formula_layout(ui, width, advance) {
+            let (_, line) = layout.cursor(ui.font_system(), pos);
+            if line.end == self.text.len() || self.text[line.end..].starts_with('\n') {
+                return None;
+            }
+            let caret = layout.line_end(&line, width)?;
+            return Some((line, caret));
+        }
+        hit::wrap_end(
+            ui,
+            &self.text,
+            pos,
+            width,
+            self.content(ui.theme().font_size),
+            advance,
+        )
+    }
+
     // 表格的源码始终占一行。局部输入框把一整段换行标记映射为一个可编辑的换行符。
-    pub fn cell(source: &'a str, range: Range<usize>, cell: &Cell) -> Self {
+    pub fn cell(
+        source: &'a str,
+        range: Range<usize>,
+        cell: &'a Cell,
+        selected: Range<usize>,
+    ) -> Self {
         let mut projection = Self::new(source, range.clone(), None, 0..0);
         let mut from = range.start;
         let mut text = String::new();
@@ -131,6 +237,7 @@ impl<'a> Projection<'a> {
             text.push_str(&source[from..range.end]);
             projection.text = Cow::Owned(text);
         }
+        projection.project_formulas(cell.formulas(), range.end, selected);
         projection
     }
 
@@ -221,7 +328,7 @@ impl<'a> Projection<'a> {
         } else if self.block.is_some_and(|b| !b.editable()) {
             hit::Content::Raw(Font::mono(size))
         } else {
-            hit::Content::Raw(Font::ui(size))
+            hit::Content::Raw(crate::style::body_font(size))
         }
     }
 
@@ -232,6 +339,9 @@ impl<'a> Projection<'a> {
         point: (f32, f32),
         advance: f32,
     ) -> usize {
+        if let Some(layout) = self.formula_layout(ui, bounds.w, advance) {
+            return layout.offset(ui.font_system(), point.0 - bounds.x, point.1 - bounds.y);
+        }
         hit::offset_at(
             ui,
             &self.text,
@@ -243,13 +353,22 @@ impl<'a> Projection<'a> {
         )
     }
 
-    pub(super) fn link_at(
+    pub(super) fn link_at<'b>(
         &self,
+        block: &'b Block,
         ui: &Ui<'_>,
         bounds: Rect,
         point: (f32, f32),
         advance: f32,
-    ) -> Option<(LinkTarget<'a>, Rect)> {
+    ) -> Option<(LinkTarget<'b>, Rect)> {
+        if let Some(layout) = self.formula_layout(ui, bounds.w, advance) {
+            let (at, mut rect) =
+                layout.character(ui.font_system(), point.0 - bounds.x, point.1 - bounds.y)?;
+            let link = block.link_at(self.selected(at..at).start)?;
+            rect.x += bounds.x;
+            rect.y += bounds.y;
+            return Some((link, rect));
+        }
         let hit = hit::character_at(
             ui,
             &self.text,
@@ -260,7 +379,7 @@ impl<'a> Projection<'a> {
             advance,
         )?;
         let offset = self.selected(hit.offset..hit.offset).start;
-        let link = self.block?.link_at(offset)?;
+        let link = block.link_at(offset)?;
         Some((link, hit.link_anchor(self.visible(link.start))))
     }
 
@@ -391,7 +510,44 @@ impl<'a> Projection<'a> {
             };
             fragments.push(if heading { part.bold(ui) } else { part });
         }
-        fragments
+        if self.formulas.is_empty() {
+            return fragments;
+        }
+        let mut split = Vec::with_capacity(fragments.len() + self.formulas.len() * 2);
+        let mut at = 0;
+        let mut formulas = self.formulas.iter().peekable();
+        for part in fragments {
+            let end = at + part.text.len();
+            while let Some(&(span, expression)) = formulas.peek() {
+                if span.start >= end {
+                    break;
+                }
+                formulas.next();
+                if span.start < at || span.end > end {
+                    continue;
+                }
+                if at < span.start {
+                    split.push(Fragment {
+                        text: &self.text[at..span.start],
+                        ..part
+                    });
+                }
+                split.push(Fragment {
+                    text: &self.text[span.clone()],
+                    math: Some(*expression),
+                    ..part
+                });
+                at = span.end;
+            }
+            if at < end {
+                split.push(Fragment {
+                    text: &self.text[at..end],
+                    ..part
+                });
+            }
+            at = end;
+        }
+        split
     }
 
     fn highlighted(&self, ui: &Ui<'_>, highlights: &[TextHighlight]) -> Vec<Fragment<'_>> {

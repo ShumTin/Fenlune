@@ -8,7 +8,7 @@ use tempfile::tempdir;
 
 use crate::app::Fenlune;
 use crate::document::images::{Location, Settings};
-use crate::editor::{EditorSettings, Indent};
+use crate::editor::EditorSettings;
 use crate::file::trash::DeleteMethod;
 use crate::style;
 
@@ -20,7 +20,7 @@ fn reset_buttons(h: &Harness<Fenlune>) -> Vec<String> {
     h.all(Role::Button)
         .into_iter()
         .filter_map(|button| button.name().map(str::to_owned))
-        .filter(|name| name.starts_with("恢复"))
+        .filter(|name| name.starts_with("恢复") && name.ends_with("默认值"))
         .collect()
 }
 
@@ -57,7 +57,7 @@ fn general_reset_covers_hidden_and_visible_groups_preserving_other_pages_and_fil
     assert_eq!(h.app.tabs.images.shared(), Some(photos.as_path()));
     assert_eq!(h.app.tabs.trash.directory.as_deref(), Some(trash.as_path()));
     let editor = h.app.tabs.editing;
-    assert_eq!(editor.indent, Indent::Four);
+    assert_eq!(editor.indent, 4);
     let button = h.get(Role::Button, GENERAL).rect();
     h.scroll_at((640., 500.), 0., 1200.);
     h.settle();

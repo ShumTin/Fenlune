@@ -5,6 +5,7 @@ use std::sync::Arc;
 use cpui::{Align, Rect, Response, Ui};
 use pulldown_cmark::{Alignment, Event, OffsetIter, Tag, TagEnd};
 
+use super::formula::Expression;
 use super::{
     Block, Body, Inline, Run, TextHighlight, Weight, draw_fragments, live_fragments, mixed, prose,
     reading_text, source_lines,
@@ -43,6 +44,12 @@ impl Block {
 }
 
 impl Cell {
+    pub(crate) fn formulas(&self) -> impl Iterator<Item = (Range<usize>, Expression<'_>)> + '_ {
+        self.runs
+            .iter()
+            .filter_map(|r| Some((r.span.clone(), r.math()?)))
+    }
+
     pub(crate) fn line_breaks(&self) -> impl Iterator<Item = Range<usize>> + '_ {
         self.runs
             .iter()
@@ -110,7 +117,7 @@ impl Cell {
         let parts = live_fragments(ui, None, &self.runs, source, highlights);
         if parts
             .iter()
-            .any(|part| part.code || part.weight == Weight::Overprint)
+            .any(|part| part.code || part.math.is_some() || part.weight == Weight::Overprint)
         {
             mixed::Layout::new(ui, &parts, advance, align).label(ui);
         } else {

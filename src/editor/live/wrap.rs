@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use cpui::{Key, Rect, Response, Ui};
 
-use super::{Projection, hit, line_metrics};
+use super::{Projection, line_metrics};
 
 // 两个显示行共用同一字节位置时，CPUI 默认绘制下行首。仅 End 需要记住上行末。
 struct Edge {
@@ -23,7 +23,7 @@ pub(super) fn line_end(
     if input.pressed || !input.text.is_empty() || !input.preedit.is_empty() {
         return None;
     }
-    if previous.is_none() && projection.code.is_empty() && input.keys.as_slice() != [Key::End] {
+    if previous.is_none() && !projection.mixed() && input.keys.as_slice() != [Key::End] {
         return None;
     }
     let width = field.rect().w;
@@ -33,26 +33,19 @@ pub(super) fn line_end(
     match input.keys.as_slice() {
         &[key @ (Key::Home | Key::End | Key::Up | Key::Down)] if !input.command => {
             if key == Key::End && edge.is_none() {
-                let content = projection.content(ui.theme().font_size);
-                edge = hit::wrap_end(ui, &projection.text, selection.end, width, content, advance)
+                edge = projection
+                    .wrap_end(ui, selection.end, width, advance)
                     .map(|(line, caret)| Edge { line, caret, width });
             }
             let pos = match (&edge, key) {
                 (Some(e), Key::End) => e.line.end,
                 (Some(e), Key::Home) => e.line.start,
-                _ if projection.code.is_empty() => return None,
+                _ if !projection.mixed() => return None,
                 _ => {
                     // 混排行的行首、行尾和上下移动都使用真实字宽。
                     let (caret, line) = match &edge {
                         Some(e) => (e.caret, e.line.clone()),
-                        None => hit::inline_cursor(
-                            ui,
-                            &projection.text,
-                            &projection.code,
-                            selection.end,
-                            width,
-                            advance,
-                        ),
+                        None => projection.cursor(ui, selection.end, width, advance),
                     };
                     match key {
                         Key::Home => line.start,

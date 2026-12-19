@@ -330,6 +330,7 @@ impl Fenlune {
         // 侧栏显隐和文稿排序都不能改变输入框身份。
         let (_, page) = ui.key("pages", |ui| {
             ui.stack()
+                .when(!start, |stack| stack.font(crate::style::BODY))
                 .fill()
                 .overflow_hidden()
                 .children_with_response(|ui| {
@@ -592,6 +593,8 @@ impl App for Fenlune {
     }
 
     fn ui(&mut self, ui: &mut Ui<'_>) {
+        self.preferences.sync_fonts(ui);
+        ui.font_system().set_tab_columns(self.tabs.editing.indent);
         #[cfg(windows)]
         icon::install(ui);
         if ui.keymap() != &self.preferences.keymap {

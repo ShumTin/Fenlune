@@ -7,7 +7,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::style::code_size;
 
-use super::{Block, Body, Style, table::Cell};
+use super::{Block, Body, Style, mixed, table::Cell};
 
 // 代码预览隐藏围栏，活动段和跨段选择则保留原文，但三者使用同一等宽字体。
 #[derive(Clone, Copy)]
@@ -16,6 +16,28 @@ pub(crate) enum Content<'a> {
     Cell(&'a Cell, Align),
     Raw(Font),
     Inline(&'a [Range<usize>]),
+}
+
+impl<'a> Content<'a> {
+    fn formula_layout(self, ui: &Ui<'_>, width: f32, advance: f32) -> Option<mixed::Layout<'a>> {
+        let (heading, runs, align) = match self {
+            Self::Preview(Block {
+                body: Body::Prose(heading, runs),
+                ..
+            }) => (*heading, runs, Align::Start),
+            Self::Cell(cell, align) => (None, &cell.runs, align),
+            _ => return None,
+        };
+        if !runs.iter().any(|run| run.math().is_some()) {
+            return None;
+        }
+        let parts: Vec<_> = runs
+            .iter()
+            .filter(|r| r.visible())
+            .map(|r| r.fragment(ui, heading))
+            .collect();
+        Some(mixed::Layout::formulas(ui, &parts, width, advance, align))
+    }
 }
 
 // 选区可能把同一段代码切成几个样式片段，只有整段的首尾需要留白。
@@ -70,10 +92,12 @@ impl<'a> Paragraph<'a> {
             Content::Raw(font) => (None, font),
             Content::Inline(ranges) => {
                 code = Cow::Borrowed(ranges);
-                (None, Font::ui(size))
+                (None, crate::style::body_font(size))
             }
-            Content::Cell(..) => (None, Font::ui(size)),
-            Content::Preview(block) if block.editable() => (Some(block), Font::ui(size)),
+            Content::Cell(..) => (None, crate::style::body_font(size)),
+            Content::Preview(block) if block.editable() => {
+                (Some(block), crate::style::body_font(size))
+            }
             Content::Preview(block) => (Some(block), Font::mono(size)),
         };
         let mut spans = Vec::new();
@@ -106,7 +130,11 @@ impl<'a> Paragraph<'a> {
                     spans.push(Span {
                         visible: start..text.len(),
                         source: run.span.clone(),
-                        origin: run.origin(source),
+                        origin: if run.math().is_some() {
+                            Some(run.span.start)
+                        } else {
+                            run.origin(source)
+                        },
                     });
                 }
                 Cow::Owned(text)
@@ -167,10 +195,7 @@ impl<'a> Paragraph<'a> {
             if self.text.as_bytes()[start] == b'\t' {
                 end = start + 1;
                 let digit = self.fonts.measure(self.font, "0");
-                let step = digit * 4.;
-                if step > 0. {
-                    x = (((x + digit / 2.) / step).floor() + 1.) * step;
-                }
+                x = self.fonts.tab_stop(x, digit);
             } else {
                 if let Some(tab) = self.text[start..end].find('\t') {
                     end = start + tab;
@@ -396,6 +421,9 @@ pub(crate) struct Character<'a> {
 impl Character<'_> {
     // 跨行的链接以命中行上第一个可见字为准，避免提示框盖在后续行的鼠标上。
     pub fn link_anchor(&self, start: usize) -> Rect {
+        if self.line.is_empty() {
+            return self.row;
+        }
         let pos = self
             .paragraph
             .visible_at(start)
@@ -419,6 +447,24 @@ pub(crate) fn character_at<'a>(
         return None;
     }
     let paragraph = Paragraph::new(ui, source, range, content);
+    if let Some(layout) = content.formula_layout(ui, bounds.w, advance) {
+        let (index, mut row) = layout.character(ui.font_system(), x - bounds.x, y - bounds.y)?;
+        row.x += bounds.x;
+        row.y += bounds.y;
+        let span = paragraph
+            .spans
+            .iter()
+            .find(|s| s.visible.contains(&index))?;
+        let offset = span
+            .origin
+            .map_or(span.source.start, |from| from + index - span.visible.start);
+        return Some(Character {
+            offset,
+            paragraph,
+            line: 0..0,
+            row,
+        });
+    }
     let row = ((y - bounds.y) / advance) as usize;
     let (actual, line) = paragraph.line(bounds.w, |i, _| i == row);
     let left = bounds.x + paragraph.inset(content, bounds.w, &line);
@@ -465,6 +511,13 @@ pub(crate) fn offset_at(
         return range.start;
     }
     let paragraph = Paragraph::new(ui, source, range.clone(), content);
+    if let Some(layout) = content.formula_layout(ui, bounds.w, advance) {
+        let at = layout.offset(ui.font_system(), x - bounds.x, y - bounds.y);
+        return paragraph
+            .source_at(at)
+            .unwrap_or(range.end)
+            .clamp(range.start, range.end);
+    }
     let row = ((y - bounds.y) / advance) as usize;
     let (_, line) = paragraph.line(bounds.w, |i, _| i == row);
     let dx = x - bounds.x - paragraph.inset(content, bounds.w, &line);
@@ -492,7 +545,7 @@ pub(crate) fn move_lines(
         .rmatch_indices('\n')
         .nth(delta.min(0).unsigned_abs())
         .map_or(0, |(i, _)| i + 1);
-    let body = Content::Raw(Font::ui(ui.theme().font_size));
+    let body = Content::Raw(Font::mono(ui.theme().font_size));
     let paragraph = Paragraph::new(ui, source, from..source.len(), body);
     let (row, line) = paragraph.line(width, |_, end| end > caret - from);
     let Some(goal) = row.checked_add_signed(delta) else {
@@ -517,6 +570,12 @@ pub(crate) fn caret_at(
 ) -> Rect {
     let paragraph = Paragraph::new(ui, source, range, content);
     let pos = paragraph.visible_at(offset);
+    if let Some(layout) = content.formula_layout(ui, bounds.w, advance) {
+        let (mut caret, _) = layout.cursor(ui.font_system(), pos);
+        caret.x += bounds.x;
+        caret.y += bounds.y;
+        return caret;
+    }
     let (mut caret, line) = paragraph.cursor(pos, bounds.w, advance);
     caret.x += bounds.x + paragraph.inset(content, bounds.w, &line);
     caret.y += bounds.y;

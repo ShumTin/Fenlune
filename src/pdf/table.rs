@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use pulldown_cmark::Alignment;
 
-use super::{Block, HEIGHT, Layout, Letter, MARGIN, WIDTH, prose};
+use super::{Block, HEIGHT, Layout, Letter, LineMetrics, MARGIN, WIDTH, prose};
 
 const SIZE: f32 = 10.5;
 const ADVANCE: f32 = 16.;
@@ -15,7 +15,7 @@ struct Row<'a> {
     index: usize,
     columns: &'a [Alignment],
     cells: Vec<Cell>,
-    lines: usize,
+    lines: Vec<LineMetrics>,
 }
 
 struct Cell {
@@ -25,7 +25,7 @@ struct Cell {
 
 impl Row<'_> {
     fn height(&self) -> f32 {
-        self.lines as f32 * ADVANCE + PADDING * 2.
+        self.lines.iter().map(|l| l.height()).sum::<f32>() + PADDING * 2.
     }
 }
 
@@ -72,13 +72,21 @@ impl Layout<'_> {
     fn table_row<'a>(&self, block: &'a Block, columns: Range<usize>) -> Row<'a> {
         let row = block.table_row().expect("表格范围中只包含表格行");
         let width = WIDTH_AVAILABLE / columns.len() as f32 - PADDING * 2.;
-        let mut lines = 1;
+        let mut lines = vec![LineMetrics::new(SIZE, ADVANCE)];
         let mut cells = Vec::with_capacity(columns.len());
         for cell in &row.cells[columns.clone()] {
             let mut text = Vec::new();
-            prose(&mut text, block, &cell.runs);
+            prose(&mut text, block, &cell.runs, self.pictures);
             let cell = self.wrap_cell(text, width);
-            lines = lines.max(cell.lines.len());
+            lines.resize(
+                lines.len().max(cell.lines.len()),
+                LineMetrics::new(SIZE, ADVANCE),
+            );
+            for (line, range) in lines.iter_mut().zip(&cell.lines) {
+                let metrics = self.metrics(&cell.text[range.clone()], SIZE, width, ADVANCE);
+                line.asc = line.asc.max(metrics.asc);
+                line.desc = line.desc.max(metrics.desc);
+            }
             cells.push(cell);
         }
         Row {
@@ -112,18 +120,23 @@ impl Layout<'_> {
     fn draw_row(&mut self, row: &Row<'_>, header: Option<&Row<'_>>) {
         let space = PAGE - header.map_or(0., Row::height);
         let mut start = 0;
-        while start < row.lines {
+        while start < row.lines.len() {
             let available = self.y - MARGIN;
-            if available < ADVANCE + PADDING * 2.
+            if available < row.lines[start].height() + PADDING * 2.
                 || start == 0 && row.height() <= space && row.height() > available
             {
                 self.end_page();
                 if let Some(header) = header {
-                    self.draw_cells(header, 0..header.lines);
+                    self.draw_cells(header, 0..header.lines.len());
                 }
             }
-            let capacity = ((self.y - MARGIN - 2. * PADDING) / ADVANCE) as usize;
-            let end = (start + capacity).min(row.lines);
+            let mut free = self.y - MARGIN - 2. * PADDING;
+            let mut end = start;
+            while end < row.lines.len() && row.lines[end].height() <= free {
+                free -= row.lines[end].height();
+                end += 1;
+            }
+            let end = end.max(start + 1);
             self.draw_cells(row, start..end);
             start = end;
         }
@@ -131,7 +144,11 @@ impl Layout<'_> {
 
     fn draw_cells(&mut self, row: &Row<'_>, lines: Range<usize>) {
         let top = self.y;
-        let height = lines.len() as f32 * ADVANCE + 2. * PADDING;
+        let height = row.lines[lines.clone()]
+            .iter()
+            .map(|l| l.height())
+            .sum::<f32>()
+            + 2. * PADDING;
         let bottom = top - height;
         let width = WIDTH_AVAILABLE / row.cells.len() as f32;
         if row.index == 0 {
@@ -150,6 +167,7 @@ impl Layout<'_> {
             self.content.move_to(x, top).line_to(x, bottom).stroke();
         }
         for (i, cell) in row.cells.iter().enumerate() {
+            let mut y = top - PADDING;
             for (j, range) in cell
                 .lines
                 .iter()
@@ -160,7 +178,7 @@ impl Layout<'_> {
                 let line = &cell.text[range.clone()];
                 let ink = line
                     .iter()
-                    .map(|ch| self.fonts.glyphs[&ch.ch].width * SIZE)
+                    .map(|ch| self.advance(ch, SIZE, width - 2. * PADDING))
                     .sum::<f32>();
                 let extra = (width - PADDING * 2. - ink).max(0.);
                 let offset = match row.columns[i] {
@@ -168,8 +186,15 @@ impl Layout<'_> {
                     Alignment::Center => extra / 2.,
                     _ => 0.,
                 };
-                self.y = top - PADDING - ADVANCE * (j + 1) as f32;
-                self.line(line, MARGIN + i as f32 * width + PADDING + offset, SIZE);
+                let metrics = row.lines[lines.start + j];
+                y -= metrics.height();
+                self.line(
+                    line,
+                    MARGIN + i as f32 * width + PADDING + offset,
+                    SIZE,
+                    width - 2. * PADDING,
+                    y + metrics.desc,
+                );
             }
         }
         self.y = bottom;

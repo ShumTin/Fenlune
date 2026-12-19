@@ -6,19 +6,20 @@ use cpui::{Action, Appearance, Keymap, Shortcut};
 
 use crate::app::shortcuts::{self, Binding};
 use crate::document::images::{Location, RemoteImages, Settings};
-use crate::editor::{EditorSettings, Indent, View};
+use crate::editor::{EditorSettings, TAB_COLUMNS, View};
 use crate::file::trash::{DeleteMethod, TrashSettings};
 use crate::file::{self, FileError, Snapshot};
-use crate::style::{BodyWidth, LineSpacing};
+use crate::style::{BodyWidth, Families, LineSpacing};
 
 use super::general::General;
 
 pub(super) const MIN_FONT: i32 = 12;
 pub(super) const MAX_FONT: i32 = 24;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::app) struct Look {
     pub theme: Appearance,
+    pub fonts: Families,
     pub font_size: i32,
     pub wheel_zoom: bool,
 }
@@ -27,6 +28,7 @@ impl Default for Look {
     fn default() -> Self {
         Self {
             theme: Appearance::System,
+            fonts: Families::default(),
             font_size: 16,
             wheel_zoom: false,
         }
@@ -51,6 +53,9 @@ pub(super) fn load(root: &Path) -> (Look, EditorSettings, TrashSettings, bool) {
             ("theme", "light") => look.theme = Appearance::Light,
             ("theme", "dark") => look.theme = Appearance::Dark,
             ("theme", "system") => look.theme = Appearance::System,
+            ("interface_font", name) if valid_family(name) => look.fonts.interface = name.into(),
+            ("body_font", name) if valid_family(name) => look.fonts.body = name.into(),
+            ("mono_font", name) if valid_family(name) => look.fonts.mono = name.into(),
             ("font_size", size) => {
                 if let Ok(size @ MIN_FONT..=MAX_FONT) = size.parse() {
                     look.font_size = size;
@@ -73,8 +78,14 @@ pub(super) fn load(root: &Path) -> (Look, EditorSettings, TrashSettings, bool) {
             ("line_spacing", "compact") => editor.layout.spacing = LineSpacing::Compact,
             ("line_spacing", "standard") => editor.layout.spacing = LineSpacing::Standard,
             ("line_spacing", "loose") => editor.layout.spacing = LineSpacing::Loose,
-            ("indent_width", "2") => editor.indent = Indent::Two,
-            ("indent_width", "4") => editor.indent = Indent::Four,
+            ("indent_width", value) => {
+                if let Ok(size) = value.parse()
+                    && TAB_COLUMNS.contains(&size)
+                {
+                    editor.indent = size;
+                }
+            }
+            ("use_tabs", value) => editor.use_tabs = value.parse().unwrap_or(editor.use_tabs),
             ("delete_method", "fenlune") => trash.method = DeleteMethod::Fenlune,
             ("delete_method", "permanent") => trash.method = DeleteMethod::Permanent,
             ("delete_method", _) => trash.method = DeleteMethod::System,
@@ -86,6 +97,13 @@ pub(super) fn load(root: &Path) -> (Look, EditorSettings, TrashSettings, bool) {
         }
     }
     (look, editor, trash, automatic)
+}
+
+pub(super) fn valid_family(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 256
+        && !name.contains(['/', '\\', ':'])
+        && !name.contains(char::is_control)
 }
 
 #[cfg(windows)]
@@ -105,6 +123,9 @@ pub(super) fn reset_general(
             &root.join("settings.ini"),
             &[
                 "theme",
+                "interface_font",
+                "body_font",
+                "mono_font",
                 "font_size",
                 "wheel_zoom",
                 "delete_method",
@@ -196,8 +217,21 @@ pub(super) fn save_trash(
 }
 
 impl Look {
-    pub(super) fn save(self, root: &Path, previous: Self) -> Result<(), FileError> {
+    pub(super) fn save(&self, root: &Path, previous: &Self) -> Result<(), FileError> {
         let mut fields = Vec::new();
+        for (key, now, old) in [
+            (
+                "interface_font",
+                &self.fonts.interface,
+                &previous.fonts.interface,
+            ),
+            ("body_font", &self.fonts.body, &previous.fonts.body),
+            ("mono_font", &self.fonts.mono, &previous.fonts.mono),
+        ] {
+            if now != old {
+                fields.push((key, (!now.is_empty()).then_some(now.as_str())));
+            }
+        }
         if self.theme != previous.theme {
             let theme = match self.theme {
                 Appearance::Light => "light",
@@ -236,6 +270,7 @@ pub(super) fn save_editor(
         fields.push(("default_view", Some(view)));
     }
     for (key, current, old) in [
+        ("use_tabs", settings.use_tabs, previous.use_tabs),
         ("auto_pair", settings.auto_pair, previous.auto_pair),
         (
             "continue_lists",
@@ -264,12 +299,9 @@ pub(super) fn save_editor(
         };
         fields.push(("line_spacing", Some(spacing)));
     }
+    let width = settings.indent.to_string();
     if settings.indent != previous.indent {
-        let width = match settings.indent {
-            Indent::Two => "2",
-            Indent::Four => "4",
-        };
-        fields.push(("indent_width", Some(width)));
+        fields.push(("indent_width", Some(&width)));
     }
     update(root, "settings.ini", &fields)
 }

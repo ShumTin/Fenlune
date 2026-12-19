@@ -1,8 +1,11 @@
 use cpui::accesskit::Role;
-use cpui::{Align, CursorIcon, Font, Metrics, Painter, Rect, Sizing, Ui};
+use cpui::{Align, Color, CursorIcon, Font, Metrics, Painter, Rect, Sizing, Ui};
 
+use self::flow::{Line, Placed};
 use super::{Fragment, Weight, hit};
 use crate::style::code_size;
+
+mod flow;
 
 // CPUI 的富文本只能给整段设置字号。含行内代码的段落改用命中测试的分行结果，
 // 按正文基线绘制各片段，输入和剪贴板仍由原生文本框处理。
@@ -11,6 +14,8 @@ pub(crate) struct Layout<'a> {
     spans: Vec<Span<'a>>,
     backgrounds: Vec<Rect>,
     height: f32,
+    lines: Vec<Line>,
+    warning: Option<&'static str>,
 }
 
 struct Span<'a> {
@@ -18,10 +23,13 @@ struct Span<'a> {
     font: Font,
     rect: Rect,
     top: f32,
+    start: usize,
+    formula: Option<Placed>,
+    invalid: bool,
 }
 
 // CPUI 的画布文字按大写字母高度居中，和直接使用字体上升高度的基线不同。
-fn baseline(m: &Metrics) -> f32 {
+pub(super) fn baseline(m: &Metrics) -> f32 {
     if m.cap_height > 0. {
         (m.ascent + m.descent + m.cap_height) / 2.
     } else {
@@ -36,6 +44,10 @@ impl<'a> Layout<'a> {
     }
 
     pub(super) fn new(ui: &mut Ui<'_>, parts: &[Fragment<'a>], advance: f32, align: Align) -> Self {
+        if parts.iter().any(|p| p.math.is_some()) {
+            let width = ui.available_width();
+            return Self::formulas(ui, parts, width, advance, align);
+        }
         let mut text = String::new();
         let mut code = Vec::new();
         for part in parts {
@@ -49,7 +61,7 @@ impl<'a> Layout<'a> {
         let rows = hit::layout(ui, &text, hit::Content::Inline(&code), width);
         let fonts = ui.font_system();
         let size = ui.theme().font_size;
-        let body = fonts.metrics(Font::ui(size));
+        let body = fonts.metrics(crate::style::body_font(size));
         let mono = fonts.metrics(Font::mono(code_size(size)));
         let offset = baseline(&body) - baseline(&mono);
         let line = (body.ascent + body.descent).ceil();
@@ -103,6 +115,9 @@ impl<'a> Layout<'a> {
                         font: piece.font,
                         rect: Rect::new(x + inset, y, right - x, line),
                         top: y + if part.code { offset } else { 0. },
+                        start: from,
+                        formula: None,
+                        invalid: false,
                     });
                     x = right;
                     from = to;
@@ -114,6 +129,8 @@ impl<'a> Layout<'a> {
             spans,
             backgrounds,
             height,
+            lines: Vec::new(),
+            warning: None,
         }
     }
 
@@ -175,14 +192,18 @@ impl<'a> Layout<'a> {
         for span in &self.spans {
             let part = span.part;
             let rect = span.rect;
-            let ink = if part.syntax {
+            let ink = if span.invalid {
+                error_color(theme)
+            } else if part.syntax {
                 theme.muted_foreground.alpha(0.75)
             } else if part.target.is_some() {
                 theme.accent
             } else {
                 theme.foreground
             };
-            if part.text != "\t" {
+            if let Some(formula) = &span.formula {
+                formula.paint(p, rect.x, span.top);
+            } else if part.text != "\t" {
                 let mut font = span.font;
                 if part.italic {
                     font = font.italic();
@@ -202,5 +223,17 @@ impl<'a> Layout<'a> {
                 p.rect(Rect::new(rect.x, rect.y + rect.h * 0.52, rect.w, 1.), ink);
             }
         }
+        if let Some(warning) = self.warning {
+            p.text(
+                Font::ui(theme.font_size_sm),
+                (0., self.height - theme.font_size_sm * 1.6),
+                warning,
+                error_color(theme),
+            );
+        }
     }
+}
+
+fn error_color(theme: cpui::Theme) -> Color {
+    Color::hex(if theme.is_dark() { 0xff958c } else { 0xb3261e })
 }

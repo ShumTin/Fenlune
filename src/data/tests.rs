@@ -155,7 +155,6 @@ fn long_directories_keep_the_actions_visible_at_minimum_size_and_copy_the_full_p
     for (query, name, path) in [
         ("统一目录", "截图", root.join("images")),
         ("回收站目录", "回收站", root.join("trash")),
-        ("应用数据目录", "数据", root),
     ] {
         search(&mut h, query);
         let copy = format!("复制{name}路径");
@@ -221,15 +220,15 @@ fn concurrent_editions_display_save_and_reset_their_own_directories() {
     let mut b = settings(start(&copy));
     a.click(Role::RadioButton, "深色");
     b.click(Role::RadioButton, "浅色");
-    for (h, root, label) in [
-        (&mut a, &installed, "应用数据目录 · 安装版"),
-        (&mut b, &portable, "应用数据目录 · 便携版"),
-    ] {
+    for (h, root) in [(&mut a, &installed), (&mut b, &portable)] {
         h.settle();
+        assert!(h.find(Role::Label, "本机数据").is_none());
+        assert!(h.find(Role::Label, root.to_str().unwrap()).is_none());
+        assert!(h.find(Role::Button, "打开数据目录").is_none());
+        assert!(h.find(Role::Button, "复制数据路径").is_none());
         for (query, button, dir) in [
             ("统一目录", "复制截图路径", root.join("images")),
             ("回收站目录", "复制回收站路径", root.join("trash")),
-            ("应用数据目录", "复制数据路径", root.clone()),
         ] {
             search(h, query);
             h.get(Role::Label, dir.to_str().unwrap());
@@ -238,7 +237,12 @@ fn concurrent_editions_display_save_and_reset_their_own_directories() {
                 dir.to_str()
             );
         }
-        h.get(Role::Label, label);
+        h.shortcut(Shortcut::command('f'));
+        h.type_text("应用数据目录");
+        h.settle();
+        h.get(Role::Label, "没有找到匹配的设置或快捷键");
+        h.key(Key::Escape);
+        h.settle();
     }
     search(&mut a, "统一目录");
     a.click(Role::Button, "选择文件夹…");

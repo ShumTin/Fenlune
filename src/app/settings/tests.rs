@@ -9,7 +9,7 @@ use tempfile::tempdir;
 use crate::app::Fenlune;
 use crate::document::Document;
 use crate::document::images::{Location, RemoteImages, Settings, resolve};
-use crate::editor::{EditorSettings, Indent, View};
+use crate::editor::{EditorSettings, View};
 use crate::style::{self, BodyWidth, LineSpacing, PageLayout};
 use crate::tests::choose_path;
 use crate::workflow::Flow;
@@ -19,6 +19,7 @@ use super::{Group, MIN, Page, SIZE, Target, window_id};
 
 #[cfg(windows)]
 mod association;
+mod fonts;
 mod reset;
 mod shortcuts;
 mod trash;
@@ -55,7 +56,8 @@ fn editor_controls_fit_a_short_window_without_changing_document_font_size() {
     let mut previous = h.get(Role::Label, "设置").rect();
     for (role, name) in [
         (Role::ComboBox, "默认打开视图"),
-        (Role::ComboBox, "缩进宽度"),
+        (Role::Switch, "使用制表符"),
+        (Role::Slider, "制表符宽度"),
         (Role::Switch, "自动配对 Markdown 符号"),
         (Role::Switch, "回车延续列表和引用"),
     ] {
@@ -111,7 +113,7 @@ fn editor_controls_persist_independently_and_reset_only_the_editor() {
     h.click(Role::Button, "编辑器");
     h.settle();
     assert!(h.find(Role::Button, "恢复编辑器默认值").is_none());
-    assert_eq!(h.all(Role::Switch).len(), 2);
+    assert_eq!(h.all(Role::Switch).len(), 3);
     assert!(
         h.app
             .preferences
@@ -120,14 +122,12 @@ fn editor_controls_persist_independently_and_reset_only_the_editor() {
             .iter()
             .all(|(label, _)| !label.contains("富文本"))
     );
-    for (name, choice) in [("默认打开视图", "阅读视图"), ("缩进宽度", "4 个空格")]
-    {
-        h.click(Role::ComboBox, name);
-        h.settle();
-        h.click(Role::ListBoxOption, choice);
-        h.settle();
-    }
-    for name in ["自动配对 Markdown 符号", "回车延续列表和引用"] {
+    h.click(Role::ComboBox, "默认打开视图");
+    h.settle();
+    h.click(Role::ListBoxOption, "阅读视图");
+    h.settle();
+    set_tab_width_four(&mut h);
+    for name in ["使用制表符", "自动配对 Markdown 符号", "回车延续列表和引用"] {
         h.click(Role::Switch, name);
         h.settle();
     }
@@ -138,7 +138,8 @@ fn editor_controls_persist_independently_and_reset_only_the_editor() {
             default_view: View::Read,
             auto_pair: false,
             continue_lists: false,
-            indent: Indent::Four,
+            indent: 4,
+            use_tabs: true,
             ..EditorSettings::default()
         }
     );
@@ -423,6 +424,8 @@ fn screenshot_location_controls_the_path_and_leaves_existing_files_alone() {
     let mut h = panel(root);
     assert!(h.find(Role::ComboBox, "图片引用方式").is_none());
     assert!(h.find(Role::Button, "路径示例").is_none());
+    h.scroll_at((720., 520.), 0., 340.);
+    h.settle();
     h.click(Role::Button, "选择文件夹…");
     choose_path(&mut h, Vec::new());
     h.settle();
@@ -483,6 +486,8 @@ fn failed_writes_leave_themes_sizes_and_image_settings_in_sync_with_disk() {
     h.click(Role::Slider, "正文字号");
     h.settle();
     assert_eq!(h.app.preferences.look, Look::default());
+    h.scroll_at((720., 520.), 0., 340.);
+    h.settle();
     h.click(Role::ComboBox, "截图保存位置");
     h.settle();
     h.click(Role::ListBoxOption, "随文稿存放");
@@ -507,7 +512,7 @@ fn invalid_editor_fields_fall_back_without_discarding_the_valid_ones() {
     let dir = tempdir().unwrap();
     fs::write(
         dir.path().join("settings.ini"),
-        "default_view=other\nindent_width=8\nauto_pair=false\ncontinue_lists=false\n",
+        "default_view=other\nindent_width=9\nauto_pair=false\ncontinue_lists=false\n",
     )
     .unwrap();
     assert_eq!(
@@ -532,8 +537,8 @@ fn enter_in_settings_search_scrolls_to_the_entire_stacked_row() {
     h.settle();
     h.key(Key::Enter);
     h.settle();
-    let label = h.get(Role::Label, "缩进宽度").rect();
-    let control = h.get(Role::ComboBox, "缩进宽度").rect();
+    let label = h.get(Role::Label, "制表符宽度").rect();
+    let control = h.get(Role::Slider, "制表符宽度").rect();
     assert!(
         label.y > 40. && control.bottom() <= MIN.1,
         "{label:?} {control:?}"
@@ -568,7 +573,8 @@ fn search_reveals_editor_controls_at_minimum_size_with_large_text() {
         ),
         ("正文宽度", "正文宽度", Role::ComboBox, Target::BodyWidth),
         ("正文行距", "正文行距", Role::ComboBox, Target::LineSpacing),
-        ("缩进宽度", "缩进宽度", Role::ComboBox, Target::Indent),
+        ("使用制表符", "使用制表符", Role::Switch, Target::UseTabs),
+        ("缩进宽度", "制表符宽度", Role::Slider, Target::Indent),
     ] {
         h.shortcut(Shortcut::command('f'));
         h.type_text(term);
@@ -583,11 +589,17 @@ fn search_reveals_editor_controls_at_minimum_size_with_large_text() {
             "{name} {rect:?}"
         );
     }
-    h.click(Role::ComboBox, "缩进宽度");
+    set_tab_width_four(&mut h);
+}
+
+fn set_tab_width_four(h: &mut Harness<Fenlune>) {
+    h.click(Role::Slider, "制表符宽度");
+    h.key(Key::Home);
+    for _ in 0..3 {
+        h.key(Key::Right);
+    }
     h.settle();
-    h.click(Role::ListBoxOption, "4 个空格");
-    h.settle();
-    assert_eq!(h.app.tabs.editing.indent, Indent::Four);
+    assert_eq!(h.app.tabs.editing.indent, 4);
 }
 
 #[test]
@@ -684,7 +696,7 @@ fn slider_and_mouse_wheel_share_one_persistent_size_for_every_document_view() {
 }
 
 #[test]
-fn wheel_zoom_ignores_gestures_plain_scrolling_and_non_document_areas() {
+fn pinch_zoom_accumulates_small_steps_and_ignores_plain_scrolling_and_non_document_areas() {
     let mut h = Harness::new(Fenlune::with_draft());
     h.resize(1024, 720);
     h.settle();
@@ -695,12 +707,33 @@ fn wheel_zoom_ignores_gestures_plain_scrolling_and_non_document_areas() {
     h.frame();
     assert_eq!(h.app.preferences.look, Look::default());
     h.app.preferences.look.wheel_zoom = true;
+    h.frame();
     h.settle();
+    h.hold_command(false);
+    for _ in 0..4 {
+        h.ctx.input.pinch = Some(cpui::Pinch {
+            center: (520., 320.),
+            factor: 1.01,
+        });
+        h.frame();
+    }
+    assert_eq!(
+        h.app.preferences.look.font_size, 17,
+        "{:?}",
+        h.app.preferences.pinch_size
+    );
     h.ctx.input.pinch = Some(cpui::Pinch {
         center: (520., 320.),
         factor: 1.5,
     });
     h.frame();
+    assert_eq!(h.app.preferences.look.font_size, MAX_FONT);
+    h.ctx.input.pinch = Some(cpui::Pinch {
+        center: (520., 320.),
+        factor: 2. / 3.,
+    });
+    h.frame();
+    assert_eq!(h.app.preferences.look.font_size, 16);
     h.ctx.input.scroll = -12.;
     h.frame();
     h.hold_command(false);
@@ -710,6 +743,11 @@ fn wheel_zoom_ignores_gestures_plain_scrolling_and_non_document_areas() {
     h.hold_command(true);
     for point in [(30., 370.), (510., 30.), (550., 707.)] {
         h.move_to(point);
+        h.ctx.input.pinch = Some(cpui::Pinch {
+            center: point,
+            factor: 1.15,
+        });
+        h.frame();
         h.ctx.input.scroll_notches = true;
         h.ctx.input.scroll = -48.;
         h.frame();
@@ -842,8 +880,13 @@ fn controls_fit_the_default_window_at_each_display_scale_and_leave_the_title_bar
         assert!(h.find(Role::Label, "Fenlune").is_none());
         let search = h.get(Role::TextInput, "搜索设置").rect();
         let appearance = h.get(Role::Label, "外观").rect();
-        let last = h.get(Role::Button, "选择文件夹…").rect();
         assert!(search.right() < appearance.x);
+        let zoom = h.get(Role::Switch, "快速调节字号").rect();
+        assert!(zoom.bottom() < SIZE.1 && zoom.right() < SIZE.0);
+        h.scroll_at((720., 520.), 0., 340.);
+        h.settle();
+        let last = h.get(Role::Button, "选择文件夹…").rect();
+        assert!(last.y > title.bottom());
         assert!(last.bottom() < SIZE.1 && last.right() < SIZE.0);
         assert!(h.find(Role::Button, "恢复常规默认值").is_none());
         h.click(Role::Button, "关于");

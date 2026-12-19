@@ -44,7 +44,7 @@ struct Item {
     command: EditCommand,
 }
 
-fn insertions() -> [Item; 4] {
+fn insertions() -> [Item; 5] {
     [
         Item {
             label: "插入表格",
@@ -57,6 +57,12 @@ fn insertions() -> [Item; 4] {
             icon: Icon::BRACES,
             binding: Binding::Code,
             command: EditCommand::Insert(Insert::Code),
+        },
+        Item {
+            label: "插入行内公式",
+            icon: Icon::SIGMA,
+            binding: Binding::InlineFormula,
+            command: EditCommand::Format(Mark::Inline("$")),
         },
         Item {
             label: "插入公式块",
@@ -404,7 +410,7 @@ fn source_hit(ui: &mut Ui<'_>, field: &Response, source: &str, selection: &Range
             ui,
             source,
             0..source.len(),
-            hit::Content::Raw(Font::ui(ui.theme().font_size)),
+            hit::Content::Raw(Font::mono(ui.theme().font_size)),
             source_bounds(ui, field),
             point,
             line_metrics(ui).1,

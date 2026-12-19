@@ -81,19 +81,16 @@ impl View {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum Indent {
-    #[default]
-    Two = 2,
-    Four = 4,
-}
+pub(crate) const DEFAULT_INDENT: u8 = 2;
+pub(crate) const TAB_COLUMNS: std::ops::RangeInclusive<u8> = 1..=8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct EditorSettings {
     pub default_view: View,
     pub auto_pair: bool,
     pub continue_lists: bool,
-    pub indent: Indent,
+    pub indent: u8,
+    pub use_tabs: bool,
     pub layout: PageLayout,
 }
 
@@ -103,7 +100,8 @@ impl Default for EditorSettings {
             default_view: View::default(),
             auto_pair: true,
             continue_lists: true,
-            indent: Indent::default(),
+            indent: DEFAULT_INDENT,
+            use_tabs: false,
             layout: PageLayout::default(),
         }
     }
@@ -129,6 +127,7 @@ pub(crate) struct Editor {
     scroll: Option<f32>,
     page_scroll: Option<(usize, f32)>,
     page_font_size: f32,
+    page_font_revision: u64,
     page_layout: PageLayout,
     active: Option<live::ActiveParagraph>,
     drag: Option<live::Drag>,
@@ -364,7 +363,7 @@ impl Editor {
             .children(|ui| {
                 ui.column().fill().children(|ui| {
                     source_area(ui, limit, |ui| {
-                        hidden_input(ui.textarea(source).unframed().h_fill().read_only());
+                        hidden_input(ui.textarea(source).mono().unframed().h_fill().read_only());
                     })
                 });
                 if self.view == View::Split {
@@ -566,8 +565,10 @@ impl Editor {
             let moved = (self.view == View::Split || input.focused() || self.search.focused)
                 && caret != self.caret(ui);
             let font_size = ui.theme().font_size;
-            let resized =
-                self.page_font_size != font_size || self.page_layout != self.settings.layout;
+            let resized = self.page_font_size != font_size
+                || self.page_layout != self.settings.layout
+                || self.page_font_revision != ui.font_system().revision();
+            self.page_font_revision = ui.font_system().revision();
             self.page_layout = self.settings.layout;
             self.page_font_size = font_size;
             if jump.as_ref().is_some_and(|range| range.end == source.len()) {
@@ -731,7 +732,7 @@ impl Editor {
                 }
                 let len = source.len();
                 let colors = Palette::get(ui);
-                let mut field = ui.textarea(source).unframed().h_fill();
+                let mut field = ui.textarea(source).mono().unframed().h_fill();
                 match self.view {
                     View::Source | View::Split => {
                         for hit in self.search.highlights(0..len, colors) {
