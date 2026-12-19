@@ -71,7 +71,8 @@ fn upgrade_and_removal_preserve_notes_custom_files_and_the_other_edition() {
     let desktop = locations.desktop.join("Fenlune.lnk");
     assert_eq!(fs::read(&desktop).unwrap(), b"desktop");
     let notes = [
-        "data/settings.ini",
+        "data/settings.json",
+        "data/trash-index.json",
         "data/recovery/saved.draft",
         "data/trash/旧文.md",
         "文稿.md",

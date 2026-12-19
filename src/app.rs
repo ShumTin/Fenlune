@@ -18,6 +18,7 @@ use self::shortcuts::Binding;
 use self::window::WindowState;
 pub(crate) use fenlune::Edition;
 
+pub(crate) mod config;
 #[cfg(windows)]
 mod icon;
 mod navigation;
@@ -58,6 +59,7 @@ fn editing(ui: &Ui<'_>) -> bool {
 pub(crate) struct Fenlune {
     pub(crate) edition: Edition,
     pub(crate) data_warning: Option<String>,
+    config_warning: Option<String>,
     pub(crate) tabs: Tabs,
     pub(crate) flow: Flow,
     pub(crate) reveal: Option<workflow::Reveal>,
@@ -82,6 +84,7 @@ impl Default for Fenlune {
         Self {
             edition: Edition::default(),
             data_warning: None,
+            config_warning: None,
             tabs: Tabs::default(),
             flow: Flow::Idle,
             reveal: None,
@@ -113,10 +116,17 @@ impl Fenlune {
     }
 
     pub(crate) fn restore_local(&mut self, dir: &Path) {
-        self.preferences.load(dir, &mut self.tabs);
-        self.sidebar.restore_recent(dir.join("recent.txt"));
-        self.sidebar.restore_folders(dir.join("folders.txt"));
-        self.window.restore(dir.join("window.txt"));
+        let loaded = config::load(dir);
+        let data = loaded.config;
+        self.preferences.load(dir, &mut self.tabs, &data);
+        // 读取失败时不让空历史或默认窗口位置覆盖磁盘中的原始数据。
+        let root = loaded.warning.is_none().then_some(dir);
+        self.config_warning = loaded
+            .warning
+            .map(|error| format!("{}\n{error}", dir.join(config::NAME).display()));
+        self.sidebar.restore_recent(root, data.recent);
+        self.sidebar.restore_folders(root, data.folders);
+        self.window.restore(root, data.window);
     }
 
     pub(crate) fn skip_trash_confirmation(&mut self, ui: &mut Ui<'_>) {
@@ -616,6 +626,11 @@ impl App for Fenlune {
         self.preferences.poll_update(ui, self.edition);
         if let Some(reason) = self.data_warning.take() {
             ui.toast("本机数据读写已暂停，请手动保存文稿")
+                .description(reason)
+                .warning();
+        }
+        if let Some(reason) = self.config_warning.take() {
+            ui.toast("无法读取设置，已保留原文件")
                 .description(reason)
                 .warning();
         }

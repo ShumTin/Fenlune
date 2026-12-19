@@ -88,8 +88,7 @@ fn source_caret_tracks_the_mono_family_and_tab_stops_without_rewriting_text() {
 fn separate_families_round_trip_and_can_be_reset_together_or_individually() {
     let dir = tempdir().unwrap();
     let root = dir.path();
-    let ini = root.join("settings.ini");
-    fs::write(&ini, "\u{feff}# 保留\r\nother=42\r\n").unwrap();
+    crate::app::config::seed(root, serde_json::json!({"other":42}));
     let [interface, body, mono] = names();
     let mut h = panel(root);
     choose(&mut h, "选择正文字体", body);
@@ -115,10 +114,7 @@ fn separate_families_round_trip_and_can_be_reset_together_or_individually() {
     h.click(Role::Button, "恢复常规默认值");
     h.settle();
     assert_eq!(settings(root), Families::default());
-    assert_eq!(
-        fs::read_to_string(ini).unwrap(),
-        "\u{feff}# 保留\r\nother=42\r\n"
-    );
+    assert_eq!(crate::app::config::saved(root)["other"], 42);
 }
 
 #[test]
@@ -131,8 +127,8 @@ fn picker_can_close_without_saving_and_failed_save_keeps_previous_value() {
     h.key(Key::Escape);
     h.settle();
     assert!(h.find(Role::TextInput, "搜索本机字体").is_none());
-    assert!(!root.join("settings.ini").exists());
-    fs::create_dir(root.join("settings.ini")).unwrap();
+    assert!(!root.join("settings.json").exists());
+    fs::create_dir(root.join("settings.json")).unwrap();
     choose(&mut h, "选择正文字体", names()[1]);
     assert_eq!(h.app.preferences.look, Look::default());
 }
@@ -141,7 +137,10 @@ fn picker_can_close_without_saving_and_failed_save_keeps_previous_value() {
 fn picker_and_sliders_remain_reachable_at_minimum_window_size() {
     let dir = tempdir().unwrap();
     let root = dir.path();
-    fs::write(root.join("settings.ini"), "interface_font=C:\\fonts\\bad.ttf\nbody_font=不存在的字体\nfont_size=23\nindent_width=7\nuse_tabs=true\n").unwrap();
+    crate::app::config::seed(
+        root,
+        serde_json::json!({"interface_font":r"C:\fonts\bad.ttf","body_font":"不存在的字体","font_size":23,"indent_width":7,"use_tabs":true}),
+    );
     assert!(settings(root).interface.is_empty());
     let mut h = panel(root);
     h.resize(MIN.0, MIN.1);

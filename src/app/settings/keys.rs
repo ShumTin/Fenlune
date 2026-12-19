@@ -90,7 +90,7 @@ impl Preferences {
                 ui.request_repaint();
             }
             Some(KeyClick::Clear(binding)) => self.set_shortcut(ui, binding, None),
-            Some(KeyClick::Reset) => self.apply_keymap(ui, shortcuts::parse(""), store::reset_keys),
+            Some(KeyClick::Reset) => self.apply_keymap(ui, shortcuts::parse([]), store::reset_keys),
             None => {}
         }
     }
@@ -115,7 +115,7 @@ impl Preferences {
             write_warning(
                 ui,
                 "快捷键未保存，已保留原值",
-                &root.join("shortcuts.ini"),
+                &root.join(super::config::NAME),
                 err,
             );
             return;

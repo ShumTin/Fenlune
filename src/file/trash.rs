@@ -3,6 +3,8 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
+
 use super::{FileError, Snapshot, check_directory, rename_file, verify};
 
 pub(crate) use self::catalog::TrashItem;
@@ -11,7 +13,8 @@ mod catalog;
 #[cfg(windows)]
 mod recycle;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub(crate) enum DeleteMethod {
     #[default]
     System,
@@ -50,7 +53,7 @@ impl TrashSettings {
     pub fn defaults(root: &Path) -> Self {
         Self {
             directory: Some(root.join("trash")),
-            index: Some(root.join("trash-index.txt")),
+            index: Some(root.join(catalog::NAME)),
             ..Self::default()
         }
     }

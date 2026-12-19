@@ -34,22 +34,12 @@ fn general_reset_covers_hidden_and_visible_groups_preserving_other_pages_and_fil
     fs::create_dir(&trash).unwrap();
     fs::write(photos.join("保留.png"), [1, 2, 3]).unwrap();
     fs::write(trash.join("保留.md"), "原稿").unwrap();
-    let settings = root.join("settings.ini");
-    let images = root.join("images.ini");
-    let keys = root.join("shortcuts.ini");
-    let keep = "\u{feff}# 保留\r\nindent_width=4\r\nauto_pair=false\r\nother=1\r\n";
-    fs::write(&settings, format!(
-        "{keep}theme=dark\r\nfont_size=20\r\nwheel_zoom=true\r\ndelete_method=permanent\r\nconfirm_delete=false\r\ntrash_directory={}\r\n", trash.display()
-    )).unwrap();
-    fs::write(
-        &images,
-        format!(
-            "\u{feff}# 保留\r\nlocation=assets\r\ndirectory={}\r\npath=absolute\r\nother=1",
-            photos.display()
-        ),
-    )
-    .unwrap();
-    fs::write(&keys, "new=f3\n").unwrap();
+    crate::app::config::seed(
+        root,
+        serde_json::json!({"indent_width":4,"auto_pair":false,"other":1,"theme":"dark","font_size":20,"wheel_zoom":true,
+        "delete_method":"permanent","confirm_delete":false,"trash_directory":trash,
+        "image_location":"assets","image_directory":photos,"shortcuts":{"new":"f3"}}),
+    );
     let mut h = panel(root);
     assert_eq!(reset_buttons(&h), [GENERAL]);
     assert!(h.ctx.theme().is_dark());
@@ -64,12 +54,12 @@ fn general_reset_covers_hidden_and_visible_groups_preserving_other_pages_and_fil
     assert_eq!(h.get(Role::Button, GENERAL).rect(), button);
     h.click(Role::Button, GENERAL);
     h.settle();
-    assert_eq!(fs::read_to_string(&settings).unwrap(), keep);
-    assert_eq!(
-        fs::read_to_string(&images).unwrap(),
-        "\u{feff}# 保留\r\npath=absolute\r\nother=1"
-    );
-    assert_eq!(fs::read_to_string(&keys).unwrap(), "new=f3\n");
+    let saved = crate::app::config::saved(root);
+    assert_eq!(saved["shortcuts"]["new"], "f3");
+    assert_eq!(saved["indent_width"], 4);
+    assert_eq!(saved["auto_pair"], false);
+    assert!(saved["image_directory"].is_null() && saved["trash_directory"].is_null());
+    assert_eq!(saved["other"], 1);
     assert_eq!(fs::read(photos.join("保留.png")).unwrap(), [1, 2, 3]);
     assert_eq!(fs::read_to_string(trash.join("保留.md")).unwrap(), "原稿");
     let loaded = panel(root);
@@ -96,15 +86,13 @@ fn general_reset_covers_hidden_and_visible_groups_preserving_other_pages_and_fil
 
 #[test]
 fn reset_stays_on_its_page_at_minimum_size_and_search_and_about_have_none() {
-    let dir = tempdir().unwrap();
-    let root = dir.path();
     for scale in [1., 2.] {
-        fs::write(
-            root.join("settings.ini"),
-            "indent_width=4\nconfirm_delete=false\n",
-        )
-        .unwrap();
-        fs::write(root.join("shortcuts.ini"), "copy=none\nbold=none\n").unwrap();
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        crate::app::config::seed(
+            root,
+            serde_json::json!({"indent_width":4,"confirm_delete":false,"shortcuts":{"copy":"none","bold":"none"}}),
+        );
         let mut h = panel(root);
         h.resize(MIN.0, MIN.1);
         h.ctx.set_text_scale(TextScale::Fixed(scale));
@@ -161,39 +149,39 @@ fn reset_stays_on_its_page_at_minimum_size_and_search_and_about_have_none() {
 }
 
 #[test]
-fn unreadable_image_config_does_not_reset_the_other_general_preferences() {
+fn unreadable_json_does_not_reset_any_general_preferences() {
     let dir = tempdir().unwrap();
-    let settings = dir.path().join("settings.ini");
-    let images = dir.path().join("images.ini");
-    let original = "font_size=22\ndelete_method=fenlune\n";
-    fs::write(&settings, original).unwrap();
-    fs::write(&images, "location=assets\n").unwrap();
+    crate::app::config::seed(
+        dir.path(),
+        serde_json::json!({"font_size":22,"delete_method":"fenlune","image_location":"assets"}),
+    );
     let mut h = panel(dir.path());
-    fs::write(&images, [255, 254]).unwrap();
+    let json = dir.path().join("settings.json");
+    fs::write(&json, [255, 254]).unwrap();
     h.click(Role::Button, GENERAL);
     h.settle();
     assert_eq!(h.app.preferences.look.font_size, 22);
     assert_eq!(h.app.tabs.images.location, Location::Assets);
     assert_eq!(h.app.tabs.trash.method, DeleteMethod::Fenlune);
-    assert_eq!(fs::read(&images).unwrap(), [255, 254]);
-    assert_eq!(fs::read_to_string(settings).unwrap(), original);
+    assert_eq!(fs::read(&json).unwrap(), [255, 254]);
     assert_eq!(reset_buttons(&h), [GENERAL]);
 }
 
 #[cfg(windows)]
 #[test]
-fn a_locked_image_config_rolls_back_the_first_write_and_can_be_retried() {
+fn locked_settings_prevent_partial_general_reset_and_allow_retry() {
     let dir = tempdir().unwrap();
-    let settings = dir.path().join("settings.ini");
-    let original = "\u{feff}# 保留\r\ntheme=dark\r\nwheel_zoom=true\r\nconfirm_delete=false\r\n";
-    let images = dir.path().join("images.ini");
-    fs::write(&settings, original).unwrap();
-    fs::write(&images, "location=assets\n").unwrap();
+    crate::app::config::seed(
+        dir.path(),
+        serde_json::json!({"theme":"dark","wheel_zoom":true,"confirm_delete":false,"image_location":"assets"}),
+    );
     let mut h = panel(dir.path());
+    let json = dir.path().join("settings.json");
+    let before = fs::read(&json).unwrap();
     let lock = fs::File::options()
         .read(true)
         .share_mode(1)
-        .open(&images)
+        .open(&json)
         .unwrap();
     h.click(Role::Button, GENERAL);
     h.settle();
@@ -201,14 +189,15 @@ fn a_locked_image_config_rolls_back_the_first_write_and_can_be_retried() {
     assert!(h.app.preferences.look.wheel_zoom);
     assert_eq!(h.app.tabs.images.location, Location::Assets);
     assert!(!h.app.tabs.trash.confirm);
-    assert_eq!(fs::read_to_string(&settings).unwrap(), original);
-    assert_eq!(fs::read_to_string(&images).unwrap(), "location=assets\n");
+    assert_eq!(fs::read(&json).unwrap(), before);
     drop(lock);
     h.click(Role::Button, GENERAL);
     h.settle();
     assert!(reset_buttons(&h).is_empty());
-    assert_eq!(fs::read_to_string(&settings).unwrap(), "\u{feff}# 保留\r\n");
-    assert_eq!(fs::read_to_string(&images).unwrap(), "");
+    let saved = crate::app::config::saved(dir.path());
+    assert_eq!(saved["theme"], "system");
+    assert_eq!(saved["confirm_delete"], true);
+    assert_eq!(saved["image_location"], "shared");
 }
 
 #[test]

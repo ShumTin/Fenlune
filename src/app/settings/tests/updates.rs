@@ -9,12 +9,13 @@ use super::{MIN, Page, panel, window_id};
 use crate::app::settings::store;
 
 #[test]
-fn turn_off_updates_per_edition_and_preserve_the_other_ini_fields() {
+fn turn_off_updates_per_edition_and_preserve_the_other_preferences() {
     let installed = tempdir().unwrap();
     let portable = tempdir().unwrap();
-    let path = installed.path().join("settings.ini");
-    let original = "\u{feff}theme=dark\r\n; 其他选项\r\nextra=value\r\n";
-    fs::write(&path, original).unwrap();
+    crate::app::config::seed(
+        installed.path(),
+        serde_json::json!({"theme":"dark","extra":"value"}),
+    );
     let mut h = panel(installed.path());
     h.app.edition = Edition::Installed;
     h.click(Role::Button, "关于");
@@ -24,9 +25,12 @@ fn turn_off_updates_per_edition_and_preserve_the_other_ini_fields() {
     h.settle();
     assert!(!h.app.preferences.panel.updates.automatic);
     assert_eq!(
-        fs::read_to_string(&path).unwrap(),
-        format!("{original}auto_update=false\r\n")
+        crate::app::config::saved(installed.path())["extra"],
+        "value"
     );
+    let saved = crate::app::config::saved(installed.path());
+    assert_eq!(saved["auto_update"], false);
+    assert_eq!(saved["theme"], "dark");
     assert!(h.app.close_requested(window_id()));
     assert!(!h.app.preferences.panel.updates.automatic);
     assert!(
@@ -45,7 +49,7 @@ fn turn_off_updates_per_edition_and_preserve_the_other_ini_fields() {
             .updates
             .automatic
     );
-    assert!(!portable.path().join("settings.ini").exists());
+    assert!(!portable.path().join("settings.json").exists());
 }
 
 #[test]
@@ -76,14 +80,14 @@ fn update_controls_fit_search_results_at_minimum_size_with_large_text() {
 
 #[test]
 fn unreadable_or_malformed_settings_do_not_enable_network_checks() {
-    let root = tempdir().unwrap();
-    let path = root.path().join("settings.ini");
-    for invalid in [b"auto_update=maybe".as_slice(), b"\xff\xfe\xff"] {
+    for invalid in [br#"{"auto_update":"maybe"}"#.as_slice(), b"\xff\xfe\xff"] {
+        let root = tempdir().unwrap();
+        let path = root.path().join("settings.json");
         fs::write(&path, invalid).unwrap();
         assert!(!store::load(root.path()).3);
         assert_eq!(fs::read(&path).unwrap(), invalid);
     }
     let data = tempdir().unwrap();
-    fs::create_dir(data.path().join("settings.ini")).unwrap();
+    fs::create_dir(data.path().join("settings.json")).unwrap();
     assert!(!store::load(data.path()).3);
 }

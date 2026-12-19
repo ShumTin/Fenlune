@@ -15,7 +15,7 @@ fn trash_directory_is_ready_on_first_launch_and_changes_do_not_migrate_files() {
     let root = tempdir().unwrap();
     let data = root.path().join("Fenlune");
     let default = data.join("trash");
-    let config = data.join("settings.ini");
+    let config = data.join("settings.json");
     let chosen = root.path().join("自定义 = 目录");
     fs::create_dir(&chosen).unwrap();
     let mut h = panel(&data);
@@ -24,7 +24,7 @@ fn trash_directory_is_ready_on_first_launch_and_changes_do_not_migrate_files() {
     assert_eq!(h.app.tabs.trash.method, DeleteMethod::System);
     assert_eq!(h.app.tabs.trash.directory.as_ref(), Some(&default));
     fs::write(default.join("旧文.md"), "旧文").unwrap();
-    fs::write(&config, "\u{feff}# 注释\r\nfont_size=17\r\nextra=1\r\n").unwrap();
+    fs::write(&config, r#"{"font_size":17,"extra":1}"#).unwrap();
     h.shortcut(Shortcut::command('f'));
     h.type_text("trash");
     h.settle();
@@ -55,10 +55,11 @@ fn trash_directory_is_ready_on_first_launch_and_changes_do_not_migrate_files() {
     h.settle();
     h.click(Role::ListBoxOption, "移至 Fenlune 回收站");
     h.settle();
-    let ini = fs::read_to_string(&config).unwrap();
-    assert!(ini.starts_with("\u{feff}# 注释\r\nfont_size=17\r\nextra=1\r\n"));
-    assert!(ini.contains("delete_method=fenlune\r\n"));
-    assert!(ini.contains(&format!("trash_directory={}\r\n", chosen.display())));
+    let saved = crate::app::config::saved(&data);
+    assert_eq!(saved["extra"], 1);
+    assert_eq!(saved["font_size"], 17);
+    assert_eq!(saved["delete_method"], "fenlune");
+    assert_eq!(saved["trash_directory"], serde_json::json!(chosen));
     fs::write(chosen.join("自存.md"), "自存").unwrap();
     let mut h = panel(&data);
     assert_eq!(h.app.tabs.trash.method, DeleteMethod::Fenlune);
@@ -77,10 +78,8 @@ fn trash_directory_is_ready_on_first_launch_and_changes_do_not_migrate_files() {
     assert_eq!(restored.app.tabs.trash.method, DeleteMethod::System);
     assert_eq!(restored.app.tabs.trash.directory.as_ref(), Some(&default));
     assert_eq!(restored.app.preferences.look, super::Look::default());
-    assert_eq!(
-        fs::read_to_string(config).unwrap(),
-        "\u{feff}# 注释\r\nextra=1\r\n"
-    );
+    assert_eq!(crate::app::config::saved(&data)["extra"], 1);
+    assert!(crate::app::config::saved(&data)["trash_directory"].is_null());
     assert_eq!(fs::read_to_string(default.join("旧文.md")).unwrap(), "旧文");
     assert_eq!(fs::read_to_string(chosen.join("自存.md")).unwrap(), "自存");
     assert_eq!(default.read_dir().unwrap().count(), 1);
@@ -90,7 +89,6 @@ fn trash_directory_is_ready_on_first_launch_and_changes_do_not_migrate_files() {
 #[test]
 fn confirmation_can_be_re_enabled_but_permanent_deletion_always_prompts() {
     let dir = tempdir().unwrap();
-    let config = dir.path().join("settings.ini");
     let mut h = panel(dir.path());
     h.scroll_at((720., 520.), 0., 1200.);
     h.settle();
@@ -100,8 +98,8 @@ fn confirmation_can_be_re_enabled_but_permanent_deletion_always_prompts() {
     assert!(!h.app.tabs.trash.requires_confirmation());
     assert!(!panel(dir.path()).app.tabs.trash.confirm);
     assert_eq!(
-        fs::read_to_string(&config).unwrap().trim(),
-        "confirm_delete=false"
+        crate::app::config::saved(dir.path())["confirm_delete"],
+        false
     );
     h.click(Role::ComboBox, "删除方式");
     h.settle();
@@ -119,7 +117,10 @@ fn confirmation_can_be_re_enabled_but_permanent_deletion_always_prompts() {
     h.click(Role::Switch, "删除前确认");
     h.settle();
     assert!(panel(dir.path()).app.tabs.trash.confirm);
-    assert_eq!(fs::read_to_string(config).unwrap().trim(), "");
+    assert_eq!(
+        crate::app::config::saved(dir.path())["confirm_delete"],
+        true
+    );
 }
 
 #[test]
@@ -127,7 +128,7 @@ fn unusable_data_directory_or_config_does_not_redirect_trash_or_change_preferenc
     let root = tempdir().unwrap();
     let path = root.path().join("trash");
     fs::write(&path, "同名文件").unwrap();
-    let config = root.path().join("settings.ini");
+    let config = root.path().join("settings.json");
     fs::write(&config, [255, 254]).unwrap();
     let mut h = panel(root.path());
     assert_eq!(h.app.tabs.trash.directory, None);
@@ -140,7 +141,10 @@ fn unusable_data_directory_or_config_does_not_redirect_trash_or_change_preferenc
     assert_eq!(h.app.tabs.trash.method, DeleteMethod::System);
     assert_eq!(fs::read(&config).unwrap(), [255, 254]);
     assert_eq!(fs::read_to_string(path).unwrap(), "同名文件");
-    fs::write(config, "delete_method=未知\ntrash_directory=../相对路径\n").unwrap();
+    crate::app::config::seed(
+        root.path(),
+        serde_json::json!({"trash_directory":"../相对路径"}),
+    );
     let h = panel(root.path());
     assert_eq!(h.app.tabs.trash.directory, None);
     assert_eq!(h.app.tabs.trash.method, DeleteMethod::System);

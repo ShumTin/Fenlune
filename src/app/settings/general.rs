@@ -36,7 +36,7 @@ impl General {
 }
 
 impl Preferences {
-    pub(super) fn reset_general(&mut self, ui: &mut Ui<'_>, tabs: &mut Tabs, current: &General) {
+    pub(super) fn reset_general(&mut self, ui: &mut Ui<'_>, tabs: &mut Tabs) {
         let mut defaults = General::defaults(self.root.as_deref());
         if let Some(root) = &self.root {
             if let Err(err) = defaults.trash.reset_directory(root) {
@@ -48,7 +48,7 @@ impl Preferences {
                 );
                 return;
             }
-            if let Err(err) = store::reset_general(root, current, &defaults) {
+            if let Err(err) = store::reset_general(root) {
                 write_warning(ui, "无法恢复常规默认值，请检查配置文件", root, err);
                 return;
             }

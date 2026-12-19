@@ -5,20 +5,24 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use cpui::ClipboardImage;
+use serde::{Deserialize, Serialize};
 use tempfile::Builder;
 
+use crate::app::config::Config;
 use crate::reader::Reader;
 
 use super::{MAX_FILE, address_from, file_address, local_path, resolve};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub(crate) enum Location {
     #[default]
     Shared,
     Assets,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub(crate) enum RemoteImages {
     #[default]
     Visible,
@@ -42,26 +46,19 @@ impl Settings {
         }
     }
 
-    pub(crate) fn load(root: &Path) -> Self {
+    pub(crate) fn from_config(root: &Path, data: &Config) -> Self {
         let mut settings = Self::defaults(root);
-        if let Ok(text) = fs::read_to_string(root.join("images.ini")) {
-            for line in text.trim_start_matches('\u{feff}').lines() {
-                let Some((key, value)) = line.split_once('=') else {
-                    continue;
-                };
-                match (key.trim(), value.trim()) {
-                    ("remote", "click") => settings.remote = RemoteImages::Click,
-                    ("remote", "visible") => settings.remote = RemoteImages::Visible,
-                    ("location", "assets") => settings.location = Location::Assets,
-                    ("location", "shared") => settings.location = Location::Shared,
-                    ("directory", dir) if !dir.is_empty() => {
-                        settings.shared = local_path(Path::new(dir)).then(|| dir.into());
-                    }
-                    _ => {}
-                }
-            }
+        settings.location = data.image_location;
+        settings.remote = data.remote_images;
+        if let Some(dir) = &data.image_directory {
+            settings.shared = local_path(dir).then(|| dir.clone());
         }
         settings
+    }
+
+    #[cfg(test)]
+    pub(crate) fn load(root: &Path) -> Self {
+        Self::from_config(root, &crate::app::config::load(root).config)
     }
 
     pub(crate) fn shared(&self) -> Option<&Path> {

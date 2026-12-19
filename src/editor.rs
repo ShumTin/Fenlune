@@ -2,6 +2,7 @@ use std::ops::Range;
 
 use cpui::accesskit::Role;
 use cpui::{CursorIcon, Element, Key, Rect, Response, Shortcut, TextInput, Ui};
+use serde::{Deserialize, Serialize};
 
 use crate::app::shortcuts::Binding;
 use crate::reader::{Reader, hit};
@@ -58,7 +59,8 @@ mod update_tests;
 const BLOCK_PADDING: f32 = 8.;
 const PAGE_PADDING_X: f32 = 24.;
 
-#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub(crate) enum View {
     Source,
     #[default]

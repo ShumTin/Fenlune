@@ -1,21 +1,19 @@
 use std::collections::BTreeSet;
-use std::fs;
-use std::io::{self, Read};
-use std::path::{Component, Path, PathBuf};
+use std::io;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 use std::time::Duration;
 
 use cpui::Ui;
 
+use crate::app::config::{self, Folders, Root};
 use crate::file;
 
 use super::{Entry, EntryKind, FileGroups, Sidebar};
 
 #[cfg(test)]
 mod tests;
-
-const MAX_BYTES: u64 = 4 * 1024 * 1024;
 
 #[derive(Clone)]
 pub(super) struct Folder {
@@ -47,7 +45,11 @@ struct Loaded {
 enum Restore {
     #[default]
     Idle,
-    Deferred(PathBuf, Option<Duration>),
+    Deferred {
+        root: Option<PathBuf>,
+        folders: Folders,
+        first: Option<Duration>,
+    },
     Queued,
     Reading {
         results: Receiver<Loaded>,
@@ -57,7 +59,7 @@ enum Restore {
 
 #[derive(Default)]
 pub(super) struct FolderSession {
-    file: Option<PathBuf>,
+    root: Option<PathBuf>,
     pub roots: Vec<Folder>,
     restore: Restore,
     unavailable: Option<PathBuf>,
@@ -83,50 +85,45 @@ impl FolderSession {
     }
 
     fn save(&self, groups: &FileGroups) -> Result<(), file::FileError> {
-        let Some(path) = &self.file else {
+        let Some(dir) = &self.root else {
             return Ok(());
         };
-        let mut text = String::new();
-        if !groups.folders_open {
-            text.push_str("group=closed\n");
-        }
-        for root in &self.roots {
-            let Some(name) = stored_path(&root.path) else {
-                continue;
-            };
-            text.push_str("root=");
-            text.push_str(name);
-            text.push('\n');
-            for path in &root.expanded {
-                let Ok(relative) = path.strip_prefix(&root.path) else {
-                    continue;
-                };
-                let Some(relative) = stored_path(relative) else {
-                    continue;
-                };
-                text.push_str("open=");
-                text.push_str(if relative.is_empty() { "." } else { relative });
-                text.push('\n');
-            }
-        }
-        if text.len() as u64 > MAX_BYTES {
-            return Err(io::Error::from(io::ErrorKind::InvalidData).into());
-        }
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        file::store(path, text.as_bytes())?;
-        Ok(())
+        let roots = self
+            .roots
+            .iter()
+            .map(|folder| {
+                let expanded = folder
+                    .expanded
+                    .iter()
+                    .filter_map(|path| {
+                        let relative = path.strip_prefix(&folder.path).ok()?;
+                        Some(if relative.as_os_str().is_empty() {
+                            PathBuf::from(".")
+                        } else {
+                            relative.to_owned()
+                        })
+                    })
+                    .collect();
+                Root {
+                    path: folder.path.clone(),
+                    expanded,
+                }
+            })
+            .collect();
+        config::update(dir, |data| {
+            data.folders.collapsed = !groups.folders_open;
+            data.folders.roots = roots;
+        })
     }
 }
 
-fn stored_path(path: &Path) -> Option<&str> {
-    path.to_str().filter(|s| !s.contains(['\r', '\n', '\0']))
-}
-
 impl Sidebar {
-    pub fn restore_folders(&mut self, file: PathBuf) {
-        self.session.restore = Restore::Deferred(file, None);
+    pub fn restore_folders(&mut self, root: Option<&Path>, folders: Folders) {
+        self.session.restore = Restore::Deferred {
+            root: root.map(Path::to_owned),
+            folders,
+            first: None,
+        };
     }
 
     pub fn report_storage_errors(&mut self, ui: &mut Ui<'_>) {
@@ -143,10 +140,10 @@ impl Sidebar {
     }
 
     pub(super) fn prepare_folder_state(&mut self, ui: &mut Ui<'_>) {
-        let Restore::Deferred(_, first) = &mut self.session.restore else {
+        let Restore::Deferred { first, .. } = &mut self.session.restore else {
             return;
         };
-        // 同一帧可能多次布局。首帧只安排下一次绘制，连配置文件也不读取。
+        // 同一帧可能多次布局。首帧只安排下一次绘制，不扫描磁盘目录。
         let now = ui.elapsed();
         if *first.get_or_insert(now) == now {
             ui.request_repaint_after(Duration::from_millis(16));
@@ -156,30 +153,13 @@ impl Sidebar {
     }
 
     pub(super) fn load_folder_state(&mut self) {
-        let Restore::Deferred(path, _) = &self.session.restore else {
+        let Restore::Deferred { root, folders, .. } = &mut self.session.restore else {
             return;
         };
-        let path = path.clone();
+        self.session.root = root.take();
+        let folders = std::mem::take(folders);
         self.session.restore = Restore::Idle;
-        let file = match fs::File::open(&path) {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                self.session.file = Some(path);
-                return;
-            }
-            Err(_) => {
-                self.session.unavailable = Some(path);
-                return;
-            }
-        };
-        let mut text = String::new();
-        if file.take(MAX_BYTES + 1).read_to_string(&mut text).is_err()
-            || text.len() as u64 > MAX_BYTES
-        {
-            self.session.unavailable = Some(path);
-            return;
-        }
-        self.session.file = Some(path);
+        self.groups.folders_open = !folders.collapsed;
         let known = self.session.roots.len();
         let mut seen: BTreeSet<_> = self
             .session
@@ -187,45 +167,36 @@ impl Sidebar {
             .iter()
             .map(|root| root.path.clone())
             .collect();
-        let mut current = None;
-        for line in text.trim_start_matches('\u{feff}').lines() {
-            if let Some(name) = line.strip_prefix("root=") {
-                current = None;
-                let path = PathBuf::from(name);
-                if !file::local_path(&path) || name.contains('\0') || !seen.insert(path.clone()) {
-                    continue;
-                }
-                self.session.roots.push(Folder {
-                    path,
-                    expanded: BTreeSet::new(),
-                });
-                current = self.session.roots.last_mut();
-            } else if line == "group=closed" {
-                self.groups.folders_open = false;
-            } else if let Some(relative) = line.strip_prefix("open=")
-                && let Some(root) = current.as_deref_mut()
-            {
-                // 仅使用本根目录下的相对路径。读目录时还会逐层核对磁盘中实际存在的子项。
-                if relative == "." {
-                    root.expanded.insert(root.path.clone());
-                } else if !relative.is_empty()
-                    && !relative.contains('\0')
-                    && Path::new(relative)
-                        .components()
-                        .all(|c| matches!(c, Component::Normal(_)))
-                {
-                    root.expanded.insert(root.path.join(relative));
-                }
+        for folder in folders.roots {
+            if !seen.insert(folder.path.clone()) {
+                continue;
             }
+            let expanded = folder
+                .expanded
+                .iter()
+                .map(|relative| {
+                    if relative == Path::new(".") {
+                        folder.path.clone()
+                    } else {
+                        folder.path.join(relative)
+                    }
+                })
+                .collect();
+            self.session.roots.push(Folder {
+                path: folder.path,
+                expanded,
+            });
         }
-        self.entries
-            .extend(self.session.roots[known..].iter().map(Folder::entry));
-        self.session.restore = Restore::Queued;
+        if self.session.roots.len() > known {
+            self.entries
+                .extend(self.session.roots[known..].iter().map(Folder::entry));
+            self.session.restore = Restore::Queued;
+        }
     }
 
     pub(super) fn save_folder_state(&mut self) {
         if self.session.save(&self.groups).is_err() {
-            self.session.unavailable = self.session.file.clone();
+            self.session.unavailable = self.session.root.as_ref().map(|dir| dir.join(config::NAME));
         }
     }
 

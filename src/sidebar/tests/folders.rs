@@ -85,7 +85,7 @@ fn collapsing_parents_preserves_hidden_descendants_and_reloads_current_files() {
     toggle(&mut h, "项目");
     drop(h);
 
-    let record = fs::read_to_string(temp.path().join("Fenlune/folders.txt")).unwrap();
+    let record = crate::app::config::saved(&temp.path().join("Fenlune"))["folders"].to_string();
     assert!(!record.contains("原稿.md") && !record.contains("这个内容"));
     let mut h = restored(temp.path());
     assert_eq!(roots(&h), [root]);
@@ -203,19 +203,18 @@ fn missing_and_invalid_roots_do_not_hide_available_folders_or_traverse_outside_t
     fs::create_dir_all(root.join("子目录")).unwrap();
     fs::write(root.join("稿件.md"), "保留").unwrap();
     fs::write(root.join("子目录/不展开.md"), "保留").unwrap();
-    let state = format!(
-        "\u{feff}root={}\r\nopen=.\r\nroot=相对路径\nopen=.\nroot={}\nopen=.\nopen=../子目录\nopen={}\nroot={}\nopen=子目录\n",
-        missing.display(),
-        root.display(),
-        root.join("子目录").display(),
-        root.display()
-    );
-    fs::write(data.join("folders.txt"), &state).unwrap();
+    let state = serde_json::json!({"folders":{"roots":[
+        {"path":missing,"expanded":["."]},
+        {"path":"相对路径","expanded":["."]},
+        {"path":root,"expanded":[".","../子目录",root.join("子目录")]},
+        {"path":root,"expanded":["子目录"]}
+    ]}});
+    crate::app::config::seed(&data, state.clone());
     let mut h = restored(temp.path());
     assert_eq!(roots(&h), [missing.clone(), root]);
     folder_link(&h, "稿件.md");
     assert!(h.find(Role::Link, "不展开.md").is_none());
-    assert_eq!(fs::read_to_string(data.join("folders.txt")).unwrap(), state);
+    assert_eq!(crate::app::config::saved(&data), state);
     fs::create_dir(&missing).unwrap();
     fs::write(missing.join("恢复.md"), "内容").unwrap();
     toggle(&mut h, "暂不可用");
@@ -248,7 +247,7 @@ fn broken_folder_state_is_not_replaced_by_an_incomplete_session() {
     let data = temp.path().join("Fenlune");
     fs::create_dir(&root).unwrap();
     fs::create_dir(&data).unwrap();
-    let file = data.join("folders.txt");
+    let file = data.join("settings.json");
     fs::write(&file, [0xff, 0xfe, 0x80]).unwrap();
     let mut h = restored(temp.path());
     h.app.sidebar.add_folder(root.clone()).unwrap();
@@ -264,15 +263,15 @@ fn opening_the_sidebar_late_reads_only_the_visible_directory_chain() {
     let root = temp.path().join("迟打开");
     fs::create_dir_all(root.join("不展开/更深")).unwrap();
     fs::write(root.join("不展开/更深/内文.md"), "保持隐藏").unwrap();
+    fs::create_dir(temp.path().join("Fenlune")).unwrap();
+    crate::app::config::seed(
+        &temp.path().join("Fenlune"),
+        serde_json::json!({"folders":{"roots":[{"path":root,"expanded":[".","不展开/更深"]}]}}),
+    );
     let app = start(temp.path());
     let mut h = Harness::with(Setup::new().size(440, 660), app);
     h.advance(Duration::from_secs(1));
     assert!(h.app.sidebar.entries.is_empty());
-    fs::write(
-        temp.path().join("Fenlune/folders.txt"),
-        format!("root={}\nopen=.\nopen=不展开/更深\n", root.display()),
-    )
-    .unwrap();
     h.click(Role::Button, "切换侧栏");
     h.advance(Duration::from_millis(40));
     settle_tree(&mut h);

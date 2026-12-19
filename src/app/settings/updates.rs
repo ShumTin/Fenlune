@@ -230,7 +230,7 @@ impl Panel {
                 write_warning(
                     ui,
                     "自动更新设置未保存，已保留原值",
-                    &root.join("settings.ini"),
+                    &root.join(super::config::NAME),
                     err,
                 );
                 return;

@@ -173,8 +173,8 @@ impl Sidebar {
         Ok(())
     }
 
-    pub fn restore_recent(&mut self, file: PathBuf) {
-        self.recent.restore(file);
+    pub fn restore_recent(&mut self, root: Option<&Path>, paths: Vec<PathBuf>) {
+        self.recent.restore(root, paths);
     }
 
     pub fn opened(&mut self, path: &Path) {

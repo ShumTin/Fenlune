@@ -187,7 +187,7 @@ fn three_drafts_reopen_independently_without_replacing_an_externally_changed_fil
     drop(h);
     assert_eq!(fs::read_to_string(&original).unwrap(), "\u{feff}正文\r\n");
     fs::write(&original, "来自另一编辑器").unwrap();
-    let recent = root.join("Fenlune/recent.txt");
+    let recent = root.join("Fenlune/settings.json");
     let paths = fs::read(&recent).unwrap();
     let mut h = start(root);
     h.shortcut(Shortcut::command('n'));

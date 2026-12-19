@@ -9,6 +9,7 @@ use cpui::{
 };
 #[cfg(all(test, windows))]
 use cpui_test::{Harness, Setup};
+use serde::{Deserialize, Serialize};
 
 pub(crate) use self::icon::{Icon, menu_row};
 
@@ -77,7 +78,8 @@ pub(crate) fn locale() -> Locale {
 
 pub(crate) const STANDARD_WIDTH: f32 = 700.;
 
-#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub(crate) enum BodyWidth {
     Narrow,
     #[default]
@@ -97,7 +99,8 @@ impl BodyWidth {
     }
 }
 
-#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub(crate) enum LineSpacing {
     Compact,
     #[default]

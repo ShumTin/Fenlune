@@ -1,8 +1,7 @@
-use std::fs;
-use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use cpui::{Rect, Ui};
+use serde::{Deserialize, Serialize};
 #[cfg(windows)]
 use windows_sys::Win32::Foundation::{POINT, RECT};
 #[cfg(windows)]
@@ -10,10 +9,10 @@ use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
 #[cfg(windows)]
 use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect;
 
-use crate::file;
 #[cfg(windows)]
 use crate::workflow::window_handle;
 
+use super::config;
 use super::{INITIAL_SIZE, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 
 #[cfg(test)]
@@ -21,38 +20,22 @@ mod tests;
 
 #[derive(Default)]
 pub(crate) struct WindowState {
-    file: Option<PathBuf>,
-    unavailable: Option<PathBuf>,
+    root: Option<PathBuf>,
     pub(crate) normal: Option<Rect>,
     pub(crate) maximized: bool,
     placed: bool,
 }
 
 impl WindowState {
-    pub(super) fn restore(&mut self, path: PathBuf) {
-        match fs::read_to_string(&path) {
-            Ok(text) => {
-                if let Some((normal, maximized)) = parse(&text) {
-                    self.normal = Some(normal);
-                    self.maximized = maximized;
-                }
-            }
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-            Err(_) => {
-                self.unavailable = Some(path);
-                self.file = None;
-                return;
-            }
+    pub(super) fn restore(&mut self, root: Option<&Path>, geometry: Option<Geometry>) {
+        self.root = root.map(Path::to_owned);
+        if let Some(window) = geometry.filter(Geometry::valid) {
+            self.normal = Some(Rect::new(window.x, window.y, window.width, window.height));
+            self.maximized = window.maximized;
         }
-        self.file = Some(path);
     }
 
     pub(super) fn observe(&mut self, ui: &mut Ui<'_>) {
-        if let Some(path) = self.unavailable.take() {
-            ui.toast("无法读取窗口状态，本次不保存窗口位置")
-                .description(path.display())
-                .warning();
-        }
         let Some((x, y)) = ui.window_position() else {
             return;
         };
@@ -72,14 +55,21 @@ impl WindowState {
     }
 
     pub(crate) fn save(&self, ui: &Ui<'_>) -> Result<(), String> {
-        let (Some(path), Some(r)) = (&self.file, self.restore_bounds(ui)) else {
+        let (Some(root), Some(r)) = (&self.root, self.restore_bounds(ui)) else {
             return Ok(());
         };
-        let text = format!("{} {} {} {} {}\n", r.x, r.y, r.w, r.h, self.maximized);
-        let dir = path.parent().ok_or("窗口状态路径无效。")?;
-        fs::create_dir_all(dir)
-            .and_then(|()| file::store(path, text.as_bytes()))
-            .map_err(|err| format!("{}\n{err}", path.display()))
+        let window = Geometry {
+            x: r.x,
+            y: r.y,
+            width: r.w,
+            height: r.h,
+            maximized: self.maximized,
+        };
+        if !window.valid() {
+            return Ok(());
+        }
+        config::update(root, |data| data.window = Some(window))
+            .map_err(|err| format!("{}\n{err}", root.join(config::NAME).display()))
     }
 
     fn restore_bounds(&self, ui: &Ui<'_>) -> Option<Rect> {
@@ -110,23 +100,23 @@ impl WindowState {
     }
 }
 
-fn parse(text: &str) -> Option<(Rect, bool)> {
-    let mut values = text.split_whitespace();
-    let x: f32 = values.next()?.parse().ok()?;
-    let y: f32 = values.next()?.parse().ok()?;
-    let w: f32 = values.next()?.parse().ok()?;
-    let h: f32 = values.next()?.parse().ok()?;
-    let maximized = values.next()?.parse().ok()?;
-    // 创建原生窗口前先排除损坏的记录，避免分配异常大的绘图缓冲区。
-    if values.next().is_some()
-        || !x.is_finite()
-        || !y.is_finite()
-        || !(MIN_WINDOW_WIDTH..=16384.).contains(&w)
-        || !(MIN_WINDOW_HEIGHT..=16384.).contains(&h)
-    {
-        return None;
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Geometry {
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    maximized: bool,
+}
+
+impl Geometry {
+    // 创建原生窗口前先排除异常尺寸，避免分配过大的绘图缓冲区。
+    fn valid(&self) -> bool {
+        self.x.is_finite()
+            && self.y.is_finite()
+            && (MIN_WINDOW_WIDTH..=16384.).contains(&self.width)
+            && (MIN_WINDOW_HEIGHT..=16384.).contains(&self.height)
     }
-    Some((Rect::new(x, y, w, h), maximized))
 }
 
 pub(super) fn initial_bounds((x, y): (f32, f32), size: (f32, f32), work: Rect) -> Rect {

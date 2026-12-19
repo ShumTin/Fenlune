@@ -780,7 +780,7 @@ fn long_recent_list_and_folder_tree_scroll_independently() {
 fn restarting_restores_twenty_paths_without_opening_tabs_or_storing_content() {
     let dir = tempdir().unwrap();
     let data = dir.path().join("本机数据");
-    let history = data.join("Fenlune/recent.txt");
+    let history = data.join("Fenlune/settings.json");
     let mut app = launch(None, Some(data.clone()));
     assert!(!history.exists());
     let mut paths = Vec::new();
@@ -794,7 +794,9 @@ fn restarting_restores_twenty_paths_without_opening_tabs_or_storing_content() {
     drop(app);
     paths.truncate(20);
     let stored = fs::read_to_string(&history).unwrap();
-    assert!(stored.lines().eq(paths.iter().map(|p| p.to_str().unwrap())));
+    let saved: serde_json::Value = serde_json::from_str(&stored).unwrap();
+    assert_eq!(saved["recent"], serde_json::json!(paths));
+    assert!(!stored.contains("不写入历史的正文") && !stored.contains("只在编辑器里的草稿"));
 
     let mut h = Harness::new(launch(None, Some(data.clone())));
     h.resize(960, 600);
@@ -816,7 +818,9 @@ fn restarting_restores_twenty_paths_without_opening_tabs_or_storing_content() {
     drop(app);
     assert_eq!(launch(None, Some(data)).sidebar.recent.paths, paths);
     let stored = fs::read_to_string(history).unwrap();
-    assert!(stored.lines().eq(paths.iter().map(|p| p.to_str().unwrap())));
+    let saved: serde_json::Value = serde_json::from_str(&stored).unwrap();
+    assert_eq!(saved["recent"], serde_json::json!(paths));
+    assert!(!stored.contains("不写入历史的正文") && !stored.contains("只在编辑器里的草稿"));
 }
 
 #[test]

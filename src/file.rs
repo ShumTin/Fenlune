@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use tempfile::NamedTempFile;
 
 mod export;
+pub(crate) mod json;
 mod local;
 pub(crate) mod trash;
 
@@ -125,11 +126,6 @@ impl Snapshot {
         let target = fs::canonicalize(path)?;
         let bytes = fs::read(&target)?;
         Ok(Self { target, bytes })
-    }
-
-    // 多份配置依次写入时，只回退本次刚写出的版本，保留期间发生的外部修改。
-    pub(crate) fn restore(self, written: &Self) -> Result<(), FileError> {
-        write(self.target, self.bytes, Some(written)).map(|_| ())
     }
 
     pub fn rename(&mut self, from: &Path, to: &Path) -> Result<(), FileError> {

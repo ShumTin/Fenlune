@@ -4,104 +4,148 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::file::{self, FileError, Snapshot};
+use serde::{Deserialize, Serialize};
+
+use crate::file::{self, FileError, Snapshot, json};
 
 use super::{SelectedFile, TrashSettings};
+
+#[cfg(test)]
+mod tests;
+
+pub(super) const NAME: &str = "trash-index.json";
+const VERSION: u32 = 1;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Stamp {
     len: u64,
     modified: u128,
+    created: Option<u128>,
 }
 
 impl Stamp {
     fn read(meta: &Metadata) -> Option<Self> {
-        let modified = meta
-            .modified()
-            .ok()?
-            .duration_since(UNIX_EPOCH)
-            .ok()?
-            .as_nanos();
         Some(Self {
             len: meta.len(),
-            modified,
+            modified: nanos(meta.modified().ok()?)?,
+            created: meta.created().ok().and_then(nanos),
         })
     }
 }
 
-struct Origin {
-    path: PathBuf,
-    stamp: Stamp,
-    removed: u128,
+fn nanos(time: SystemTime) -> Option<u128> {
+    time.duration_since(UNIX_EPOCH)
+        .ok()
+        .map(|duration| duration.as_nanos())
 }
 
+#[derive(Serialize, Deserialize)]
+struct Record {
+    stored_path: PathBuf,
+    original_path: PathBuf,
+    stored_name: String,
+    original_name: String,
+    extension: Option<String>,
+    size_bytes: u64,
+    modified_ns: u128,
+    removed_ns: u128,
+    created_ns: Option<u128>,
+    readonly: bool,
+}
+
+impl Record {
+    fn read(stored: &Path, original: &Path) -> Result<Self, FileError> {
+        let meta = fs::symlink_metadata(stored)?;
+        if !meta.is_file() {
+            return Err(FileError::Conflict);
+        }
+        let stamp = Stamp::read(&meta).ok_or(FileError::Conflict)?;
+        Ok(Self {
+            stored_path: stored.to_owned(),
+            original_path: original.to_owned(),
+            stored_name: file_name(stored)?.to_owned(),
+            original_name: file_name(original)?.to_owned(),
+            extension: original
+                .extension()
+                .and_then(|s| s.to_str())
+                .map(str::to_owned),
+            size_bytes: stamp.len,
+            modified_ns: stamp.modified,
+            removed_ns: nanos(SystemTime::now()).ok_or(FileError::Conflict)?,
+            created_ns: stamp.created,
+            readonly: meta.permissions().readonly(),
+        })
+    }
+
+    fn matches(&self, stamp: Stamp) -> bool {
+        self.size_bytes == stamp.len
+            && self.modified_ns == stamp.modified
+            && self.created_ns == stamp.created
+    }
+}
+
+fn file_name(path: &Path) -> Result<&str, FileError> {
+    if !path.is_absolute() || path.as_os_str().as_encoded_bytes().contains(&0) {
+        return Err(FileError::InvalidName);
+    }
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .ok_or(FileError::InvalidName)
+}
+
+#[derive(Serialize, Deserialize)]
+struct Index<T> {
+    version: u32,
+    entries: Vec<T>,
+}
+
+#[derive(Default)]
 struct Catalog {
     disk: Option<Snapshot>,
-    entries: BTreeMap<PathBuf, Origin>,
+    entries: BTreeMap<PathBuf, Record>,
 }
 
 impl Catalog {
     // 原路径只存在本机数据目录中，切换回收站目录不丢弃旧目录的记录。
     fn read(path: &Path) -> Result<Self, FileError> {
-        let disk = match Snapshot::read(path) {
-            Ok(disk) => disk,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                return Ok(Self {
-                    disk: None,
-                    entries: BTreeMap::new(),
-                });
-            }
-            Err(err) => return Err(err.into()),
+        let Some((index, disk)) = json::read::<Index<Record>>(path)? else {
+            return Ok(Self::default());
         };
-        let (text, _) = disk.decode()?;
-        let mut entries = BTreeMap::new();
-        for line in text.lines() {
-            let mut fields = line.split('\t');
-            let mut field = || fields.next().ok_or(FileError::Conflict);
-            let stored = PathBuf::from(field()?);
-            let original = PathBuf::from(field()?);
-            let len = field()?.parse().map_err(|_| FileError::Conflict)?;
-            let modified = field()?.parse().map_err(|_| FileError::Conflict)?;
-            let removed = field()?.parse().map_err(|_| FileError::Conflict)?;
-            if fields.next().is_some() || !stored.is_absolute() || !original.is_absolute() {
-                return Err(FileError::Conflict);
-            }
-            entries.insert(
-                stored,
-                Origin {
-                    path: original,
-                    stamp: Stamp { len, modified },
-                    removed,
-                },
-            );
+        if index.version != VERSION {
+            return Err(json::invalid("此版本不支持当前回收站索引格式。"));
         }
-        Ok(Self {
+        let mut catalog = Self {
             disk: Some(disk),
-            entries,
-        })
+            entries: BTreeMap::new(),
+        };
+        for record in index.entries {
+            if file_name(&record.original_path)? != record.original_name
+                || file_name(&record.stored_path)? != record.stored_name
+            {
+                return Err(json::invalid("回收站索引中的路径与文件名不匹配。"));
+            }
+            catalog.insert(record)?;
+        }
+        Ok(catalog)
+    }
+
+    fn insert(&mut self, record: Record) -> Result<(), FileError> {
+        if self
+            .entries
+            .insert(record.stored_path.clone(), record)
+            .is_some()
+        {
+            return Err(json::invalid("回收站索引中有重复路径。"));
+        }
+        Ok(())
     }
 
     fn save(&self, path: &Path) -> Result<(), FileError> {
-        if self.disk.is_none() && path.try_exists()? {
-            return Err(FileError::Conflict);
-        }
-        let mut text = String::new();
-        for (stored, origin) in &self.entries {
-            for name in [stored, &origin.path] {
-                let value = name.to_str().ok_or(FileError::InvalidUtf8)?;
-                if value.contains(['\t', '\r', '\n']) {
-                    return Err(FileError::InvalidName);
-                }
-                text.push_str(value);
-                text.push('\t');
-            }
-            text.push_str(&format!(
-                "{}\t{}\t{}\n",
-                origin.stamp.len, origin.stamp.modified, origin.removed
-            ));
-        }
-        file::write(file::resolve(path)?, text.into_bytes(), self.disk.as_ref())?;
-        Ok(())
+        let index = Index {
+            version: VERSION,
+            entries: self.entries.values().collect(),
+        };
+        json::save(path, &index, self.disk.as_ref())
     }
 }
 
@@ -140,6 +184,7 @@ impl TrashSettings {
             .index
             .as_deref()
             .and_then(|path| Catalog::read(path).ok());
+
         let mut items = Vec::new();
         for entry in fs::read_dir(folder).map_err(|e| format!("无法读取回收站。{e}"))? {
             let entry = entry.map_err(|e| e.to_string())?;
@@ -152,11 +197,11 @@ impl TrashSettings {
                 continue;
             }
             let stamp = Stamp::read(&meta);
-            // 兼容旧版和手动移入的文稿。文件被换过后，已有记录不能再用于自动恢复。
+            // 手动移入或已被替换的文稿由用户选择恢复路径。
             let origin = catalog
                 .as_ref()
                 .and_then(|c| c.entries.get(&path))
-                .filter(|entry| Some(entry.stamp) == stamp);
+                .filter(|entry| stamp.is_some_and(|stamp| entry.matches(stamp)));
             if origin.is_none()
                 && !file::is_markdown(&path)
                 && !path
@@ -167,9 +212,9 @@ impl TrashSettings {
             }
             items.push(TrashItem {
                 path,
-                original: origin.map(|entry| entry.path.clone()),
+                original: origin.map(|entry| entry.original_path.clone()),
                 stamp,
-                removed: origin.map_or(0, |entry| entry.removed),
+                removed: origin.map_or(0, |entry| entry.removed_ns),
             });
         }
         items.sort_by(|a, b| b.removed.cmp(&a.removed).then_with(|| a.path.cmp(&b.path)));
@@ -178,20 +223,9 @@ impl TrashSettings {
 
     pub fn remember(&self, path: &Path, original: &Path) -> Result<(), FileError> {
         let index = self.index.as_deref().ok_or(FileError::Conflict)?;
-        let stamp = Stamp::read(&fs::symlink_metadata(path)?).ok_or(FileError::Conflict)?;
+        let record = Record::read(path, original)?;
         let mut catalog = Catalog::read(index)?;
-        let removed = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        catalog.entries.insert(
-            path.to_owned(),
-            Origin {
-                path: original.to_owned(),
-                stamp,
-                removed,
-            },
-        );
+        catalog.entries.insert(path.to_owned(), record);
         catalog.save(index)
     }
 

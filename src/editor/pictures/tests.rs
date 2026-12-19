@@ -310,7 +310,7 @@ fn image_clipboard_works_in_all_editors_and_plain_paste_never_writes_a_file() {
 #[test]
 fn context_paste_stages_a_draft_then_relinks_it_on_save_with_one_step_undo() {
     let dir = tempdir().unwrap();
-    fs::write(dir.path().join("images.ini"), "location=assets").unwrap();
+    crate::app::config::seed(dir.path(), serde_json::json!({"image_location":"assets"}));
     let mut h = draft(dir.path(), View::Live);
     for label in ["粘贴为纯文本", "粘贴"] {
         h.secondary_click(Role::MultilineTextInput, "当前段落");
@@ -346,11 +346,10 @@ fn context_paste_stages_a_draft_then_relinks_it_on_save_with_one_step_undo() {
 #[test]
 fn first_save_preserves_a_manually_edited_screenshot_address() {
     let dir = tempdir().unwrap();
-    fs::write(
-        dir.path().join("images.ini"),
-        "location=assets\npath=absolute\n",
-    )
-    .unwrap();
+    crate::app::config::seed(
+        dir.path(),
+        serde_json::json!({"image_location":"assets","path":"absolute"}),
+    );
     let mut h = draft(dir.path(), View::Source);
     h.shortcut(Shortcut::new(Key::Insert).shift());
     h.settle();
@@ -387,7 +386,7 @@ fn a_failed_screenshot_write_keeps_the_selection_and_document_unchanged() {
 #[test]
 fn first_save_when_assets_is_blocked_keeps_the_draft_then_retries_in_a_new_directory() {
     let dir = tempdir().unwrap();
-    fs::write(dir.path().join("images.ini"), "location=assets").unwrap();
+    crate::app::config::seed(dir.path(), serde_json::json!({"image_location":"assets"}));
     let mut h = draft(dir.path(), View::Live);
     h.shortcut(Shortcut::new(Key::Insert).shift());
     h.settle();
@@ -1378,7 +1377,7 @@ fn manual_images_need_one_click_per_url_and_require_it_again_after_cache_release
         "前言\n\n![远图]({url})\n\n![第二处|90]({url}#角落)\n\n![本地](近景.png)\n\n{}",
         "风景\n\n".repeat(85)
     );
-    fs::write(dir.path().join("images.ini"), "remote=click\n").unwrap();
+    crate::app::config::seed(dir.path(), serde_json::json!({"remote_images":"click"}));
     fs::write(dir.path().join("近景.png"), sample(80, 40).png()).unwrap();
     let mut h = open(dir.path(), &raw);
     picture(&mut h, "本地");

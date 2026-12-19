@@ -34,7 +34,7 @@ fn duplicate_documents_restore_to_their_own_locations_after_restart_without_rewr
     fs::create_dir_all(&first).unwrap();
     fs::create_dir_all(&second).unwrap();
     let mut app = configured(&data);
-    fs::write(data.join("settings.ini"), "delete_method=fenlune\n").unwrap();
+    crate::app::config::seed(&data, serde_json::json!({"delete_method":"fenlune"}));
     app.restore_local(&data);
     let mut h = sidebar(app);
     assert!(h.find(Role::Button, "切换到深色").is_none());
@@ -79,11 +79,9 @@ fn duplicate_documents_restore_to_their_own_locations_after_restart_without_rewr
     wait_for_files(&mut h);
     assert_eq!(fs::read(first.join("同名.md")).unwrap(), bytes);
     assert_eq!(trash.read_dir().unwrap().count(), 0);
-    assert!(
-        fs::read_to_string(data.join("trash-index.txt"))
-            .unwrap()
-            .is_empty()
-    );
+    let index: serde_json::Value =
+        serde_json::from_slice(&fs::read(data.join("trash-index.json")).unwrap()).unwrap();
+    assert_eq!(index["entries"], serde_json::json!([]));
     h.get(Role::Dialog, "Fenlune 回收站");
     h.click(Role::Button, "关闭回收站");
     h.settle();
@@ -311,7 +309,7 @@ fn unreadable_records_are_left_intact_and_the_document_can_still_be_restored() {
     let root = tempdir().unwrap();
     let data = root.path().join("数据");
     let mut app = configured(&data);
-    let index = data.join("trash-index.txt");
+    let index = data.join("trash-index.json");
     fs::write(&index, [255, 254]).unwrap();
     let note = root.path().join("记录损坏.md");
     fs::write(&note, "可恢复").unwrap();

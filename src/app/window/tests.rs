@@ -87,7 +87,7 @@ fn closing_tabs_and_cancelling_exit_leave_the_saved_window_alone() {
     h.resize(900, 700);
     close(&mut h);
     drop(h);
-    let file = dir.path().join("Fenlune/window.txt");
+    let file = dir.path().join("Fenlune/settings.json");
     let saved = fs::read(&file).unwrap();
     let mut h = start(dir.path());
     h.ctx.set_window_position(Some((10., 30.)));
@@ -117,29 +117,28 @@ fn closing_tabs_and_cancelling_exit_leave_the_saved_window_alone() {
 
 #[test]
 fn broken_window_data_is_ignored_and_write_failure_does_not_prevent_exit() {
-    let dir = tempdir().unwrap();
-    let base = dir.path().join("Fenlune");
-    fs::create_dir(&base).unwrap();
     for invalid in [
-        "12 34 800",
-        "NaN 1 800 500 true",
-        "0 inf 800 500 true",
-        "0 0 0 100 true",
-        "0 0 999999 777777 false",
-        "1 2 850 600 true 3",
+        r#"{"window":{"x":12,"y":34,"width":800}}"#,
+        r#"{"window":{"x":1e999,"y":1,"width":800,"height":500,"maximized":true}}"#,
+        r#"{"window":{"x":0,"y":0,"width":0,"height":100,"maximized":true}}"#,
+        r#"{"window":{"x":0,"y":0,"width":999999,"height":777777,"maximized":false}}"#,
+        r#"{"window":{"x":1,"y":2,"width":850,"height":600,"maximized":3}}"#,
     ] {
-        fs::write(base.join("window.txt"), invalid).unwrap();
+        let dir = tempdir().unwrap();
+        let base = dir.path().join("Fenlune");
+        fs::create_dir(&base).unwrap();
+        fs::write(base.join("settings.json"), invalid).unwrap();
         let options = window_options(&launch(None, Some(dir.path().to_owned())));
         assert_eq!(options.size, INITIAL_SIZE);
         assert_eq!(options.position, None);
         assert!(!options.maximized);
     }
     let other = tempdir().unwrap();
-    fs::create_dir_all(other.path().join("Fenlune/window.txt")).unwrap();
+    fs::create_dir_all(other.path().join("Fenlune/settings.json")).unwrap();
     let mut h = start(other.path());
     h.ctx.set_window_position(Some((120., 80.)));
     close(&mut h);
-    assert!(other.path().join("Fenlune/window.txt").is_dir());
+    assert!(other.path().join("Fenlune/settings.json").is_dir());
 }
 
 #[test]
@@ -148,7 +147,7 @@ fn window_storage_lost_during_editing_reports_the_path_and_allows_cancel_or_exit
     let mut h = start(temp.path());
     h.ctx.set_window_position(Some((100., 80.)));
     h.resize(900, 620);
-    let file = temp.path().join("Fenlune").join("window.txt");
+    let file = temp.path().join("Fenlune").join("settings.json");
     fs::create_dir(&file).unwrap();
     h.shortcut(Shortcut::command('n'));
     h.type_text("未保存的正文");

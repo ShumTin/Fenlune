@@ -48,7 +48,7 @@ fn panel_at_scale(root: &Path, scale: f32) -> Harness<Fenlune> {
 #[test]
 fn editor_controls_fit_a_short_window_without_changing_document_font_size() {
     let dir = tempdir().unwrap();
-    fs::write(dir.path().join("settings.ini"), "font_size=20\n").unwrap();
+    crate::app::config::seed(dir.path(), serde_json::json!({"font_size":20}));
     let mut h = panel(dir.path());
     h.resize(SIZE.0, MIN.1);
     h.click(Role::Button, "编辑器");
@@ -107,8 +107,10 @@ fn only_enabled_switches_use_fenlune_blue_in_both_themes() {
 #[test]
 fn editor_controls_persist_independently_and_reset_only_the_editor() {
     let dir = tempdir().unwrap();
-    let file = dir.path().join("settings.ini");
-    fs::write(&file, "\u{feff}# 保留\r\nfont_size=19\r\nother=yes\r\n").unwrap();
+    crate::app::config::seed(
+        dir.path(),
+        serde_json::json!({"font_size":19,"other":"yes"}),
+    );
     let mut h = panel(dir.path());
     h.click(Role::Button, "编辑器");
     h.settle();
@@ -152,19 +154,14 @@ fn editor_controls_persist_independently_and_reset_only_the_editor() {
         panel(dir.path()).app.tabs.editing,
         EditorSettings::default()
     );
-    assert!(
-        fs::read_to_string(file)
-            .unwrap()
-            .starts_with("\u{feff}# 保留\r\nfont_size=19\r\nother=yes\r\n")
-    );
-    assert!(!dir.path().join("images.ini").exists());
+    let saved = crate::app::config::saved(dir.path());
+    assert_eq!(saved["font_size"], 19);
+    assert_eq!(saved["other"], "yes");
 }
 
 #[test]
 fn default_view_applies_to_startup_and_first_open_only() {
     let dir = tempdir().unwrap();
-    let root = dir.path().join("Fenlune");
-    fs::create_dir(&root).unwrap();
     let first = dir.path().join("一.md");
     let second = dir.path().join("二.md");
     fs::write(&first, "甲乙").unwrap();
@@ -175,8 +172,14 @@ fn default_view_applies_to_startup_and_first_open_only() {
         ("split", View::Split),
         ("live", View::Live),
     ] {
-        fs::write(root.join("settings.ini"), format!("default_view={key}\n")).unwrap();
-        let mut h = Harness::new(crate::launch(Some(first.clone()), Some(dir.path().into())));
+        let profile = tempdir().unwrap();
+        let root = profile.path().join("Fenlune");
+        fs::create_dir(&root).unwrap();
+        crate::app::config::seed(&root, serde_json::json!({"default_view":key}));
+        let mut h = Harness::new(crate::launch(
+            Some(first.clone()),
+            Some(profile.path().into()),
+        ));
         h.settle();
         assert_eq!(h.app.tabs.current().editor.view, view);
         h.app.tabs.current_mut().editor.view = View::Live;
@@ -420,7 +423,7 @@ fn screenshot_location_controls_the_path_and_leaves_existing_files_alone() {
     let root = dir.path();
     let folder = root.join("相册");
     fs::create_dir(&folder).unwrap();
-    let config = root.join("images.ini");
+    let config = root.join("settings.json");
     let mut h = panel(root);
     assert!(h.find(Role::ComboBox, "图片引用方式").is_none());
     assert!(h.find(Role::Button, "路径示例").is_none());
@@ -459,7 +462,9 @@ fn screenshot_location_controls_the_path_and_leaves_existing_files_alone() {
     assert_eq!(h.app.tabs.images.location, Location::Assets);
     assert!(h.find(Role::Button, "选择文件夹…").is_none());
     assert!(!root.join("assets").exists());
-    assert!(!fs::read_to_string(&config).unwrap().contains("path="));
+    let saved = crate::app::config::saved(root);
+    assert_eq!(saved["image_location"], "assets");
+    assert!(saved["image_directory"].is_null() && saved.get("path").is_none());
     let second = Settings::load(root)
         .paste(Some(&note), image.clone())
         .unwrap();
@@ -476,8 +481,7 @@ fn screenshot_location_controls_the_path_and_leaves_existing_files_alone() {
 fn failed_writes_leave_themes_sizes_and_image_settings_in_sync_with_disk() {
     let dir = tempdir().unwrap();
     let root = dir.path();
-    fs::create_dir(root.join("settings.ini")).unwrap();
-    fs::write(root.join("images.ini"), [255, 254, 253]).unwrap();
+    fs::write(root.join("settings.json"), [255, 254, 253]).unwrap();
     let mut h = panel(root);
     h.click(Role::RadioButton, "深色");
     h.settle();
@@ -492,13 +496,18 @@ fn failed_writes_leave_themes_sizes_and_image_settings_in_sync_with_disk() {
     h.settle();
     h.click(Role::ListBoxOption, "随文稿存放");
     h.settle();
-    assert_eq!(h.app.tabs.images, Settings::defaults(root));
+    let mut expected = Settings::defaults(root);
+    expected.remote = RemoteImages::Click;
+    assert_eq!(h.app.tabs.images, expected);
     h.click(Role::ComboBox, "网络图片");
     h.settle();
-    h.click(Role::ListBoxOption, "点击后加载");
+    h.click(Role::ListBoxOption, "可见时自动加载");
     h.settle();
-    assert_eq!(h.app.tabs.images.remote, RemoteImages::Visible);
-    assert_eq!(fs::read(root.join("images.ini")).unwrap(), [255, 254, 253]);
+    assert_eq!(h.app.tabs.images.remote, RemoteImages::Click);
+    assert_eq!(
+        fs::read(root.join("settings.json")).unwrap(),
+        [255, 254, 253]
+    );
     h.click(Role::Button, "编辑器");
     h.settle();
     h.click(Role::Switch, "回车延续列表和引用");
@@ -510,11 +519,10 @@ fn failed_writes_leave_themes_sizes_and_image_settings_in_sync_with_disk() {
 #[test]
 fn invalid_editor_fields_fall_back_without_discarding_the_valid_ones() {
     let dir = tempdir().unwrap();
-    fs::write(
-        dir.path().join("settings.ini"),
-        "default_view=other\nindent_width=9\nauto_pair=false\ncontinue_lists=false\n",
-    )
-    .unwrap();
+    crate::app::config::seed(
+        dir.path(),
+        serde_json::json!({"indent_width":9,"auto_pair":false,"continue_lists":false}),
+    );
     assert_eq!(
         panel(dir.path()).app.tabs.editing,
         EditorSettings {
@@ -605,8 +613,10 @@ fn set_tab_width_four(h: &mut Harness<Fenlune>) {
 #[test]
 fn body_size_keeps_its_limits_and_invalid_settings_fall_back_per_field() {
     let dir = tempdir().unwrap();
-    let path = dir.path().join("settings.ini");
-    fs::write(&path, "theme=dark\nfont_size=27").unwrap();
+    crate::app::config::seed(
+        dir.path(),
+        serde_json::json!({"theme":"dark","font_size":27}),
+    );
     assert_eq!(
         super::store::load(dir.path()).0,
         Look {
@@ -615,7 +625,8 @@ fn body_size_keeps_its_limits_and_invalid_settings_fall_back_per_field() {
         }
     );
     for (limit, key) in [(MIN_FONT, Key::Left), (MAX_FONT, Key::Right)] {
-        fs::write(&path, format!("theme=未知\nfont_size={limit}")).unwrap();
+        let dir = tempdir().unwrap();
+        crate::app::config::seed(dir.path(), serde_json::json!({"font_size":limit}));
         let mut h = panel(dir.path());
         let slider = h.get(Role::Slider, "正文字号");
         let rect = slider.rect();
@@ -758,9 +769,10 @@ fn pinch_zoom_accumulates_small_steps_and_ignores_plain_scrolling_and_non_docume
 #[test]
 fn appearance_changes_persist_and_reset_along_with_image_preferences() {
     let dir = tempdir().unwrap();
-    let images = dir.path().join("images.ini");
-    let original = "location=assets\npath=absolute\n";
-    fs::write(&images, original).unwrap();
+    crate::app::config::seed(
+        dir.path(),
+        serde_json::json!({"image_location":"assets","custom_option":"keep"}),
+    );
     let mut h = panel(dir.path());
     h.click(Role::RadioButton, "深色");
     h.settle();
@@ -778,7 +790,11 @@ fn appearance_changes_persist_and_reset_along_with_image_preferences() {
     restored.settle();
     assert_eq!(restored.app.preferences.look, Look::default());
     assert_eq!(super::store::load(dir.path()).0, Look::default());
-    assert_eq!(fs::read_to_string(images).unwrap(), "path=absolute\n");
+    assert_eq!(
+        crate::app::config::saved(dir.path())["custom_option"],
+        "keep"
+    );
+    assert_eq!(Settings::load(dir.path()), Settings::defaults(dir.path()));
     assert_eq!(restored.app.tabs.images, Settings::defaults(dir.path()));
     assert!(restored.find(Role::Button, "恢复常规默认值").is_none());
 }
@@ -786,7 +802,7 @@ fn appearance_changes_persist_and_reset_along_with_image_preferences() {
 #[test]
 fn search_reveals_the_correct_control_when_the_directory_is_hidden_or_offscreen() {
     let dir = tempdir().unwrap();
-    fs::write(dir.path().join("images.ini"), "location=assets\n").unwrap();
+    crate::app::config::seed(dir.path(), serde_json::json!({"image_location":"assets"}));
     let mut h = panel(dir.path());
     h.resize(MIN.0, MIN.1);
     h.ctx.set_text_scale(TextScale::Fixed(2.));
@@ -821,15 +837,14 @@ fn search_reveals_the_correct_control_when_the_directory_is_hidden_or_offscreen(
 }
 
 #[test]
-fn settings_preserve_unrelated_fields_and_encoding_when_editing_manually_configured_files() {
+fn image_changes_preserve_unrelated_fields_in_a_hand_written_json_file() {
     let dir = tempdir().unwrap();
     let root = dir.path();
-    let config = root.join("images.ini");
-    let prefix = format!(
-        "\u{feff}# 保留我的注释\r\ndirectory={}\r\nother=1\r\n",
-        root.display()
+    let config = root.join("settings.json");
+    let original = format!(
+        "\u{feff}{}\r\n",
+        serde_json::json!({"image_directory":root,"other":{"名字":"保留"}})
     );
-    let original = format!("{prefix}path = auto\r\npath=absolute\r\n");
     fs::write(&config, &original).unwrap();
     let mut h = panel(root);
     assert_eq!(fs::read_to_string(&config).unwrap(), original);
@@ -837,13 +852,12 @@ fn settings_preserve_unrelated_fields_and_encoding_when_editing_manually_configu
     h.settle();
     h.click(Role::ListBoxOption, "随文稿存放");
     h.settle();
-    assert_eq!(
-        fs::read_to_string(&config).unwrap(),
-        format!("{original}location=assets\r\n")
-    );
+    let saved = crate::app::config::saved(root);
+    assert_eq!(saved["other"]["名字"], "保留");
+    assert_eq!(saved["image_location"], "assets");
+    assert_eq!(saved["image_directory"], serde_json::json!(root));
     assert_eq!(Settings::load(root).shared(), Some(root));
     assert_eq!(h.app.tabs.images, Settings::load(root));
-    assert!(!root.join("settings.ini").exists());
 }
 
 #[test]
@@ -904,8 +918,7 @@ fn controls_fit_the_default_window_at_each_display_scale_and_leave_the_title_bar
 #[test]
 fn page_layout_controls_survive_restart_reset_together_and_revert_if_blocked() {
     let dir = tempdir().unwrap();
-    let path = dir.path().join("settings.ini");
-    fs::write(&path, "theme=dark\nbody_width=未知\nline_spacing=未知\n").unwrap();
+    crate::app::config::seed(dir.path(), serde_json::json!({"theme":"dark"}));
     let mut h = panel(dir.path());
     assert_eq!(h.app.tabs.editing.layout, PageLayout::default());
     h.click(Role::Button, "编辑器");
@@ -932,7 +945,7 @@ fn page_layout_controls_survive_restart_reset_together_and_revert_if_blocked() {
     assert_eq!(edit.layout, PageLayout::default());
 
     let blocked = tempdir().unwrap();
-    fs::create_dir(blocked.path().join("settings.ini")).unwrap();
+    fs::create_dir(blocked.path().join("settings.json")).unwrap();
     let mut h = panel(blocked.path());
     h.click(Role::Button, "编辑器");
     h.settle();
@@ -941,14 +954,14 @@ fn page_layout_controls_survive_restart_reset_together_and_revert_if_blocked() {
     h.click(Role::ListBoxOption, "紧凑");
     h.settle();
     assert_eq!(h.app.tabs.editing.layout, PageLayout::default());
-    assert!(blocked.path().join("settings.ini").is_dir());
+    assert!(blocked.path().join("settings.json").is_dir());
 }
 
 #[test]
 fn remote_loading_round_trips_in_general_and_preserves_unknown_image_options() {
     let dir = tempdir().unwrap();
-    let config = dir.path().join("images.ini");
-    fs::write(&config, "location=assets\nnext_version=42\n").unwrap();
+    let config = dir.path().join("settings.json");
+    fs::write(&config, r#"{"image_location":"assets","next_version":42}"#).unwrap();
     let mut h = panel(dir.path());
     assert_eq!(h.app.tabs.images.remote, RemoteImages::Visible);
     h.click(Role::TextInput, "搜索设置");
@@ -967,8 +980,5 @@ fn remote_loading_round_trips_in_general_and_preserves_unknown_image_options() {
     restored.click(Role::Button, "恢复常规默认值");
     restored.settle();
     assert_eq!(Settings::load(dir.path()), Settings::defaults(dir.path()));
-    assert_eq!(
-        fs::read_to_string(&config).unwrap().trim(),
-        "next_version=42"
-    );
+    assert_eq!(crate::app::config::saved(dir.path())["next_version"], 42);
 }

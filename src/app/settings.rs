@@ -16,6 +16,7 @@ use self::general::General;
 use self::keys::{Capture, KeyClick};
 use self::store::{Look, MAX_FONT, MIN_FONT};
 use super::Edition;
+use super::config::{self, Config};
 use super::shortcuts::{self, Binding, Group};
 use super::window::initial_bounds;
 
@@ -177,7 +178,7 @@ impl Default for Preferences {
         Self {
             root: None,
             look: Look::default(),
-            keymap: shortcuts::parse(""),
+            keymap: shortcuts::parse([]),
             panel: Panel::default(),
             applied_fonts: Families::default(),
             pinch_size: None,
@@ -186,18 +187,22 @@ impl Default for Preferences {
 }
 
 impl Preferences {
-    pub(super) fn load(&mut self, dir: &Path, tabs: &mut Tabs) {
+    pub(super) fn load(&mut self, dir: &Path, tabs: &mut Tabs, data: &Config) {
         self.root = Some(dir.to_owned());
         let automatic;
-        (self.look, tabs.editing, tabs.trash, automatic) = store::load(dir);
+        (self.look, tabs.editing, tabs.trash, automatic) = store::preferences(dir, data);
         #[cfg(windows)]
         {
             self.panel.updates.automatic = automatic;
         }
         #[cfg(not(windows))]
         let _ = automatic;
-        self.keymap = store::load_keys(dir);
-        tabs.images = Settings::load(dir);
+        self.keymap = shortcuts::parse(
+            data.shortcuts
+                .iter()
+                .map(|(key, value)| (key.as_str(), value.as_str())),
+        );
+        tabs.images = Settings::from_config(dir, data);
     }
 
     pub(super) fn closed(&mut self) {
@@ -273,7 +278,7 @@ impl Preferences {
             write_warning(
                 ui,
                 "外观设置未保存，已保留原值",
-                &root.join("settings.ini"),
+                &root.join(config::NAME),
                 err,
             );
             return;
@@ -301,7 +306,7 @@ impl Preferences {
             write_warning(
                 ui,
                 "回收站设置未保存，已保留原值",
-                &root.join("settings.ini"),
+                &root.join(config::NAME),
                 err,
             );
         } else {
@@ -339,7 +344,7 @@ impl Preferences {
         self.font_dialog(ui, &mut general.look.fonts);
         match reset {
             Some(Page::General) => {
-                self.reset_general(ui, tabs, &general);
+                self.reset_general(ui, tabs);
                 return;
             }
             Some(Page::Editor) => editing = EditorSettings::default(),
@@ -357,7 +362,7 @@ impl Preferences {
                 write_warning(
                     ui,
                     "编辑器设置未保存，已保留原值",
-                    &root.join("settings.ini"),
+                    &root.join(config::NAME),
                     err,
                 );
             } else {
@@ -375,7 +380,7 @@ impl Preferences {
                 write_warning(
                     ui,
                     "图片设置未保存，已保留原值",
-                    &root.join("images.ini"),
+                    &root.join(config::NAME),
                     err,
                 );
                 return;

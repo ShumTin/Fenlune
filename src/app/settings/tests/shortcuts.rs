@@ -63,12 +63,11 @@ fn restore_appears_only_for_saved_changes_and_hides_after_manual_rebinding() {
 #[test]
 fn restore_resets_all_groups_discards_pending_input_and_preserves_unrelated_settings() {
     let dir = tempdir().unwrap();
-    let file = dir.path().join("shortcuts.ini");
-    let keep = "\u{feff}# 个人设置\r\nother=retained\r\n";
-    let changes = "new=f3\r\nstart_tab=none\r\nindent=f4\r\nbold=none\r\nleave_table=f5\r\n";
-    fs::write(&file, format!("{keep}{changes}")).unwrap();
-    let settings = dir.path().join("settings.ini");
-    fs::write(&settings, "font_size=20\nindent_width=4\n").unwrap();
+    crate::app::config::seed(
+        dir.path(),
+        serde_json::json!({"shortcuts":{"other":"retained","new":"f3","start_tab":"none","indent":"f4","bold":"none","leave_table":"f5"},
+           "font_size":20,"indent_width":4}),
+    );
     let mut h = shortcuts(dir.path());
     h.click(Role::RadioButton, "格式与插入");
     h.settle();
@@ -79,11 +78,10 @@ fn restore_resets_all_groups_discards_pending_input_and_preserves_unrelated_sett
     assert!(h.app.preferences.panel.capture.is_none());
     assert!(h.find(Role::Button, RESET).is_none());
     h.get(Role::Label, "斜体");
-    assert_eq!(fs::read_to_string(file).unwrap(), keep);
-    assert_eq!(
-        fs::read_to_string(settings).unwrap(),
-        "font_size=20\nindent_width=4\n"
-    );
+    let saved = crate::app::config::saved(dir.path());
+    assert_eq!(saved["shortcuts"], serde_json::json!({"other":"retained"}));
+    assert_eq!(saved["font_size"], 20);
+    assert_eq!(saved["indent_width"], 4);
     let reopened = shortcuts(dir.path());
     assert!(reopened.find(Role::Button, RESET).is_none());
     for &binding in Binding::all() {
@@ -100,8 +98,7 @@ fn restore_resets_all_groups_discards_pending_input_and_preserves_unrelated_sett
 #[test]
 fn compact_restore_stays_visible_and_keeps_changes_if_writing_fails() {
     let dir = tempdir().unwrap();
-    let file = dir.path().join("shortcuts.ini");
-    fs::write(&file, "copy=none\n").unwrap();
+    crate::app::config::seed(dir.path(), serde_json::json!({"shortcuts":{"copy":"none"}}));
     let mut h = shortcuts(dir.path());
     h.resize(MIN.0, MIN.1);
     h.ctx.set_text_scale(TextScale::Fixed(2.));
@@ -115,6 +112,7 @@ fn compact_restore_stays_visible_and_keeps_changes_if_writing_fails() {
         .unwrap();
     assert!(button.x > title.rect().right());
     assert!(button.right() <= MIN.0 && button.bottom() <= group.y);
+    let file = dir.path().join("settings.json");
     fs::write(&file, [0xff, 0xfe, 0x80]).unwrap();
     h.click(Role::Button, RESET);
     h.settle();
@@ -165,7 +163,7 @@ fn keycaps_start_inline_capture_and_the_new_chord_is_searchable_and_works_after_
     h.shortcut(key);
     h.settle();
     assert!(h.find(Role::Label, "请输入快捷键").is_none());
-    assert!(!dir.path().join("shortcuts.ini").exists());
+    assert!(!dir.path().join("settings.json").exists());
     click_away(&mut h);
     assert_eq!(Binding::New.resolve(&h.app.preferences.keymap), Some(key));
     h.shortcut(Shortcut::command('f'));
@@ -224,15 +222,16 @@ fn conflicts_display_below_the_binding_and_never_replace_the_saved_key() {
     assert!(!h.key(Key::Escape).request_close);
     h.settle();
     assert!(h.app.preferences.panel.capture.is_none());
-    assert!(!dir.path().join("shortcuts.ini").exists());
+    assert!(!dir.path().join("settings.json").exists());
 }
 
 #[test]
 fn switching_rows_saves_the_previous_key_and_clicking_clear_discards_the_new_input() {
     let dir = tempdir().unwrap();
-    let file = dir.path().join("shortcuts.ini");
-    let before = "\u{feff}# 个人快捷键\r\nopen=f3\r\nother=yes\r\n";
-    fs::write(&file, before).unwrap();
+    crate::app::config::seed(
+        dir.path(),
+        serde_json::json!({"shortcuts":{"open":"f3","other":"yes"}}),
+    );
     let mut h = shortcuts(dir.path());
     edit(&mut h, "新建文稿");
     h.key(Key::F2);
@@ -248,9 +247,11 @@ fn switching_rows_saves_the_previous_key_and_clicking_clear_discards_the_new_inp
     assert!(h.app.preferences.panel.capture.is_none());
     assert!(h.get(Role::Button, "清除保存快捷键").node.is_disabled());
     h.get(Role::Label, "未设置");
-    let saved = fs::read_to_string(&file).unwrap();
-    assert!(saved.starts_with(before));
-    assert!(!saved.contains("f4"));
+    let saved = crate::app::config::saved(dir.path());
+    assert_eq!(
+        saved["shortcuts"],
+        serde_json::json!({"open":"f3","other":"yes","new":"f2","save":"none"})
+    );
     let mut h = shortcuts(dir.path());
     assert_eq!(Binding::Save.resolve(&h.app.preferences.keymap), None);
     assert_eq!(
@@ -266,13 +267,16 @@ fn switching_rows_saves_the_previous_key_and_clicking_clear_discards_the_new_inp
     edit(&mut h, "保存");
     h.shortcut(Shortcut::command('s'));
     click_away(&mut h);
-    assert_eq!(fs::read_to_string(file).unwrap(), before);
+    assert_eq!(
+        crate::app::config::saved(dir.path())["shortcuts"],
+        serde_json::json!({"open":"f3","other":"yes"})
+    );
 }
 
 #[test]
 fn failed_writes_keep_the_current_shortcut_intact() {
     let dir = tempdir().unwrap();
-    let file = dir.path().join("shortcuts.ini");
+    let file = dir.path().join("settings.json");
     fs::write(&file, [0xff, 0xfe, 0x80]).unwrap();
     let mut h = shortcuts(dir.path());
     edit(&mut h, "保存");
@@ -313,8 +317,15 @@ fn inline_capture_and_the_clear_button_fit_large_text_in_the_smallest_window() {
 
 #[test]
 fn invalid_saved_keys_do_not_steal_defaults_or_break_valid_customizations() {
-    let map =
-        parse("save=ctrl-o\nnew=ctrl-s\nopen_folder=f7\ncut=q\ncopy=f8\npaste=f8\ninvalid=f4\n");
+    let map = parse([
+        ("save", "ctrl-o"),
+        ("new", "ctrl-s"),
+        ("open_folder", "f7"),
+        ("cut", "q"),
+        ("copy", "f8"),
+        ("paste", "f8"),
+        ("invalid", "f4"),
+    ]);
     assert_eq!(Binding::Save.resolve(&map), Some(Shortcut::command('s')));
     assert_eq!(Binding::New.resolve(&map), Some(Shortcut::command('n')));
     assert_eq!(Binding::Folder.resolve(&map), Some(Shortcut::new(Key::F7)));
@@ -324,7 +335,7 @@ fn invalid_saved_keys_do_not_steal_defaults_or_break_valid_customizations() {
 
 #[test]
 fn clearing_and_rebinding_each_action_leaves_every_other_context_alone() {
-    let defaults = parse("");
+    let defaults = parse([]);
     for &action in Binding::all() {
         let cleared = changed(&defaults, action, None);
         assert_eq!(action.resolve(&cleared), None, "{action:?}");
@@ -396,11 +407,10 @@ fn switching_windows_refreshes_bindings_and_cleared_commands_remain_available_by
 #[test]
 fn clearing_a_context_specific_default_does_not_disable_its_other_use() {
     let dir = tempdir().unwrap();
-    fs::write(
-        dir.path().join("shortcuts.ini"),
-        "start_tab=none\nindent=none\n",
-    )
-    .unwrap();
+    crate::app::config::seed(
+        dir.path(),
+        serde_json::json!({"shortcuts":{"start_tab":"none","indent":"none"}}),
+    );
     let mut app = Fenlune::start(None);
     app.restore_local(dir.path());
     let mut h = Harness::new(app);

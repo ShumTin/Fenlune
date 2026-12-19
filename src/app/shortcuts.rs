@@ -285,15 +285,12 @@ pub(super) fn changed(map: &Keymap, action: Binding, key: Option<Shortcut>) -> K
     keymap(&entries)
 }
 
-pub(crate) fn parse(text: &str) -> Keymap {
+pub(crate) fn parse<'a>(bindings: impl IntoIterator<Item = (&'a str, &'a str)>) -> Keymap {
     let mut entries: Vec<_> = Binding::all()
         .iter()
         .map(|&action| (action, Some(action.default_key())))
         .collect();
-    for line in text.trim_start_matches('\u{feff}').lines() {
-        let Some((name, value)) = line.split_once('=') else {
-            continue;
-        };
+    for (name, value) in bindings {
         let Some((action, key)) = entries.iter_mut().find(|(a, _)| a.name() == name.trim()) else {
             continue;
         };

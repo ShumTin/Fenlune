@@ -142,9 +142,6 @@ fn local_targets_decode_exactly_once_and_dont_fetch_urls_or_network_shares() {
 
 #[test]
 fn screenshot_location_alone_determines_the_path_even_with_legacy_overrides() {
-    let root = tempdir().unwrap();
-    let conf = root.path().join("images.ini");
-    let note = root.path().join("手记.md");
     for (location, mode) in [
         ("assets", "auto"),
         ("assets", "absolute"),
@@ -153,15 +150,13 @@ fn screenshot_location_alone_determines_the_path_even_with_legacy_overrides() {
         ("shared", "auto"),
         ("shared", "absolute"),
     ] {
+        let root = tempdir().unwrap();
+        let note = root.path().join("手记.md");
         let folder = root.path().join("图片 #20%");
-        fs::write(
-            &conf,
-            format!(
-                "location={location}\npath={mode}\ndirectory={}",
-                folder.display()
-            ),
-        )
-        .unwrap();
+        crate::app::config::seed(
+            root.path(),
+            serde_json::json!({"image_location":location,"path":mode,"image_directory":folder}),
+        );
         let settings = Settings::load(root.path());
         let address = settings.paste(Some(&note), shot()).unwrap();
         let address = address.trim_matches(['<', '>']);
@@ -181,7 +176,10 @@ fn screenshot_location_alone_determines_the_path_even_with_legacy_overrides() {
 #[test]
 fn a_bad_custom_directory_does_not_silently_write_to_the_default_folder() {
     let root = tempdir().unwrap();
-    fs::write(root.path().join("images.ini"), "directory=relative").unwrap();
+    crate::app::config::seed(
+        root.path(),
+        serde_json::json!({"image_directory":"relative"}),
+    );
     let settings = Settings::load(root.path());
     assert!(settings.paste(None, shot()).is_err());
     assert!(!root.path().join("images").exists());
@@ -190,11 +188,10 @@ fn a_bad_custom_directory_does_not_silently_write_to_the_default_folder() {
 #[test]
 fn shared_screenshots_stay_absolute_on_first_save_even_with_legacy_relative_mode() {
     let root = tempdir().unwrap();
-    fs::write(
-        root.path().join("images.ini"),
-        "\u{feff}location=shared\r\npath=relative\r\n",
-    )
-    .unwrap();
+    crate::app::config::seed(
+        root.path(),
+        serde_json::json!({"image_location":"shared","path":"relative"}),
+    );
     let settings = Settings::load(root.path());
     let address = settings.paste(None, shot()).unwrap();
     let doc = root.path().join("notes/文稿.md");
@@ -227,11 +224,10 @@ fn existing_images_are_relative_when_possible_and_absolute_across_drives() {
 #[test]
 fn changing_the_default_folder_does_not_redirect_staged_images_on_first_save() {
     let root = tempdir().unwrap();
-    fs::write(
-        root.path().join("images.ini"),
-        "location=assets\npath=absolute\n",
-    )
-    .unwrap();
+    crate::app::config::seed(
+        root.path(),
+        serde_json::json!({"image_location":"assets","path":"absolute"}),
+    );
     let mut settings = Settings::load(root.path());
     let address = settings.paste(None, shot()).unwrap();
     let body = format!("![截图]({address})");
@@ -248,7 +244,7 @@ fn changing_the_default_folder_does_not_redirect_staged_images_on_first_save() {
 #[test]
 fn draft_transfer_only_updates_real_images_and_preserves_conflicting_files() {
     let root = tempdir().unwrap();
-    fs::write(root.path().join("images.ini"), "location=assets").unwrap();
+    crate::app::config::seed(root.path(), serde_json::json!({"image_location":"assets"}));
     let settings = Settings::load(root.path());
     let address = settings.paste(None, shot()).unwrap();
     let staged = resolve(None, address.trim_matches(['<', '>'])).unwrap();

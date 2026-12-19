@@ -72,7 +72,10 @@ fn recent_actions_keep_the_original_focus_and_block_other_commands() {
 #[test]
 fn binding_a_command_to_shift_f10_keeps_it_available() {
     let dir = tempdir().unwrap();
-    fs::write(dir.path().join("shortcuts.ini"), "new=shift-f10\n").unwrap();
+    crate::app::config::seed(
+        dir.path(),
+        serde_json::json!({"shortcuts":{"new":"shift-f10"}}),
+    );
     let mut app = Fenlune::start(None);
     app.restore_local(dir.path());
     app.sidebar.opened(&dir.path().join("文件.md"));

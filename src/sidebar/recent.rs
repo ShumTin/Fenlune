@@ -1,33 +1,27 @@
-use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::file;
-
-const LIMIT: usize = 20;
+use crate::app::config::{self, RECENT_LIMIT};
 
 #[derive(Default)]
 pub(super) struct Recent {
     pub(super) paths: Vec<PathBuf>,
-    file: Option<PathBuf>,
+    root: Option<PathBuf>,
     pub(super) not_saved: Option<PathBuf>,
 }
 
 impl Recent {
-    pub fn restore(&mut self, file: PathBuf) {
-        // 双击文件启动时，命令行打开的文档已经排在最前面。
+    pub fn restore(&mut self, root: Option<&Path>, paths: Vec<PathBuf>) {
+        // 双击启动的文稿始终排在保存的历史之前。
         let opened = !self.paths.is_empty();
-        if let Ok(text) = fs::read_to_string(&file) {
-            for line in text.lines() {
-                if self.paths.len() == LIMIT {
-                    break;
-                }
-                let path = Path::new(line);
-                if path.is_absolute() && !self.paths.iter().any(|item| item == path) {
-                    self.paths.push(path.to_owned());
-                }
+        for path in paths {
+            if self.paths.len() == RECENT_LIMIT {
+                break;
+            }
+            if path.is_absolute() && config::valid_path(&path) && !self.paths.contains(&path) {
+                self.paths.push(path);
             }
         }
-        self.file = Some(file);
+        self.root = root.map(Path::to_owned);
         if opened {
             self.persist();
         }
@@ -39,7 +33,7 @@ impl Recent {
         }
         self.paths.retain(|item| item != path);
         self.paths.insert(0, path.to_owned());
-        self.paths.truncate(LIMIT);
+        self.paths.truncate(RECENT_LIMIT);
         self.persist();
     }
 
@@ -61,23 +55,10 @@ impl Recent {
     }
 
     fn persist(&mut self) {
-        let Some(file) = &self.file else { return };
-        let Some(parent) = file.parent() else { return };
+        let Some(root) = &self.root else { return };
         // 记录不可写时仍可正常打开、保存文稿，本次运行继续使用内存列表。
-        let mut text = String::new();
-        for path in &self.paths {
-            if let Some(name) = path.to_str()
-                && !name.contains(['\r', '\n'])
-            {
-                text.push_str(name);
-                text.push('\n');
-            }
-        }
-        if fs::create_dir_all(parent)
-            .and_then(|()| file::store(file, text.as_bytes()))
-            .is_err()
-        {
-            self.not_saved = Some(file.clone());
+        if config::update(root, |data| data.recent.clone_from(&self.paths)).is_err() {
+            self.not_saved = Some(root.join(config::NAME));
         }
     }
 }

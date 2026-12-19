@@ -32,7 +32,7 @@ fn registered_path_selects_the_installation_without_reading_portable_preferences
     let data = exe.parent().unwrap().join("data");
     let portable = local.join("Fenlune");
     fs::create_dir_all(&portable).unwrap();
-    fs::write(portable.join("settings.ini"), "theme=dark\n").unwrap();
+    crate::app::config::seed(&portable, serde_json::json!({"theme":"dark"}));
 
     let root = resolve(Some(&registered), &exe, &local).unwrap();
     assert_eq!(root.edition, Edition::Installed);
@@ -46,10 +46,7 @@ fn registered_path_selects_the_installation_without_reading_portable_preferences
     assert_eq!(app.tabs.trash.directory, Some(data.join("trash")));
     assert!(data.join("trash").is_dir());
     assert_eq!(fs::read_dir(&portable).unwrap().count(), 1);
-    assert_eq!(
-        fs::read(portable.join("settings.ini")).unwrap(),
-        b"theme=dark\n"
-    );
+    assert_eq!(crate::app::config::saved(&portable)["theme"], "dark");
 }
 
 #[test]
@@ -66,7 +63,7 @@ fn missing_record_and_moved_or_renamed_executables_keep_the_portable_root() {
     ] {
         let adjacent = exe.parent().unwrap().join("data");
         fs::create_dir_all(&adjacent).unwrap();
-        fs::write(adjacent.join("settings.ini"), "theme=dark\n").unwrap();
+        crate::app::config::seed(&adjacent, serde_json::json!({"theme":"dark"}));
         let root = resolve(record.map(PathBuf::as_path), exe, &local).unwrap();
         assert_eq!(root.edition, Edition::Portable);
         assert_eq!(root.path, local.join("Fenlune"));
@@ -177,9 +174,9 @@ fn a_locked_installed_config_keeps_the_saved_value_without_writing_to_portable_s
     let temp = tempdir().unwrap();
     let exe = temp.path().join("程序.exe");
     let local = temp.path().join("本机");
-    let config = temp.path().join("data/settings.ini");
+    let config = temp.path().join("data/settings.json");
     fs::create_dir(config.parent().unwrap()).unwrap();
-    let original = b"theme=dark\r\nother=yes\r\n";
+    let original = br#"{"theme":"dark","other":"yes"}"#;
     fs::write(&config, original).unwrap();
     let locked = fs::File::options()
         .read(true)
@@ -196,8 +193,9 @@ fn a_locked_installed_config_keeps_the_saved_value_without_writing_to_portable_s
     h.click(Role::RadioButton, "浅色");
     h.settle();
     assert_eq!(h.app.appearance(), Appearance::Light);
-    let updated = fs::read_to_string(config).unwrap();
-    assert!(updated.contains("other=yes\r\n") && updated.contains("theme=light\r\n"));
+    let updated = crate::app::config::saved(config.parent().unwrap());
+    assert_eq!(updated["other"], "yes");
+    assert_eq!(updated["theme"], "light");
     assert!(!local.exists());
 }
 
@@ -253,7 +251,7 @@ fn concurrent_editions_display_save_and_reset_their_own_directories() {
     choose_path(&mut a, vec![bin.clone()]);
     a.settle();
     assert!(!portable.join("images.ini").exists());
-    let original = fs::read(portable.join("settings.ini")).unwrap();
+    let original = fs::read(portable.join("settings.json")).unwrap();
     let mut again = settings(start(&exe));
     assert_eq!(again.app.appearance(), Appearance::Dark);
     assert_eq!(again.app.tabs.images.shared(), Some(custom.as_path()));
@@ -271,7 +269,7 @@ fn concurrent_editions_display_save_and_reset_their_own_directories() {
     assert_eq!(fs::read(custom.join("保留.png")).unwrap(), b"picture");
     let moved = temp.path().join("移动 后/原样.exe");
     assert_eq!(start(&moved).appearance(), Appearance::Light);
-    assert_eq!(fs::read(portable.join("settings.ini")).unwrap(), original);
+    assert_eq!(fs::read(portable.join("settings.json")).unwrap(), original);
     assert!(!moved.parent().unwrap().exists());
 }
 
@@ -334,20 +332,33 @@ fn saved_state_images_and_trash_index_survive_restart_without_crossing_roots() {
         panel.key(*key);
         panel.click_at((255., 52.));
         panel.settle();
-        assert!(root.join("shortcuts.ini").exists());
+        assert!(crate::app::config::saved(root)["shortcuts"]["new"].is_string());
+        for obsolete in [
+            "shortcuts.ini",
+            "images.ini",
+            "settings.ini",
+            "window.txt",
+            "recent.txt",
+            "folders.txt",
+            "trash-index.txt",
+        ] {
+            assert!(!root.join(obsolete).exists());
+        }
     }
     for (running, root, name, width, key) in &roots {
         let app = launch_with_data(None, resolve(Some(&exe), running, &local));
         assert_eq!(window_options(&app).size, (*width as f32, 585.));
         let folder = temp.path().join(name);
-        let recent = fs::read_to_string(root.join("recent.txt")).unwrap();
-        assert_eq!(recent.trim(), folder.join("笔记.md").to_str().unwrap());
-        let folders = fs::read_to_string(root.join("folders.txt")).unwrap();
+        let settings = crate::app::config::saved(root);
         assert_eq!(
-            folders.lines().collect::<Vec<_>>(),
-            [format!("root={}", folder.display()), "open=.".into()]
+            settings["recent"],
+            serde_json::json!([folder.join("笔记.md")])
         );
-        assert!(root.join("trash-index.txt").is_file());
+        assert_eq!(
+            settings["folders"]["roots"],
+            serde_json::json!([{"path": folder, "expanded": ["."]}])
+        );
+        assert!(root.join("trash-index.json").is_file());
         let items = app.tabs.trash.list().unwrap();
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].original.as_ref(), Some(&folder.join("同名.md")));
