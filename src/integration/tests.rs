@@ -2,10 +2,10 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 
-use tempfile::tempdir;
+use tempfile::{TempDir, tempdir};
 use windows_sys::Win32::Foundation::ERROR_SUCCESS;
 use windows_sys::Win32::System::Registry::{
-    HKEY, KEY_ALL_ACCESS, REG_EXPAND_SZ, REG_PROCESS_APPKEY, REG_SZ, RegCloseKey, RegLoadAppKeyW,
+    KEY_ALL_ACCESS, REG_EXPAND_SZ, REG_PROCESS_APPKEY, REG_SZ, RegCloseKey, RegLoadAppKeyW,
     RegSetKeyValueW,
 };
 use windows_sys::core::w;
@@ -18,11 +18,21 @@ use super::{Association, Registry, Status, read_record};
 mod markdown;
 
 // 只在测试进程的私有配置单元里写入样本，不改动当前用户的注册表。
-pub(super) struct Hive(pub(super) HKEY);
+pub(super) struct Hive {
+    pub(super) user: Registry,
+    root: TempDir,
+}
 
 impl Hive {
-    pub(super) fn new(path: &Path) -> Self {
-        let path: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+    pub(super) fn new() -> Self {
+        let root = tempdir().unwrap();
+        let path: Vec<_> = root
+            .path()
+            .join("测试.dat")
+            .as_os_str()
+            .encode_wide()
+            .chain([0])
+            .collect();
         let mut key = null_mut();
         let status = unsafe {
             RegLoadAppKeyW(
@@ -34,14 +44,21 @@ impl Hive {
             )
         };
         assert_eq!(status, ERROR_SUCCESS);
-        Self(key)
+        Self {
+            user: Registry(key),
+            root,
+        }
+    }
+
+    pub(super) fn path(&self) -> &Path {
+        self.root.path()
     }
 
     fn write(&self, kind: u32, text: &str) {
         let value: Vec<_> = text.encode_utf16().chain([0]).collect();
         let status = unsafe {
             RegSetKeyValueW(
-                self.0,
+                self.user.0,
                 w!("Software\\Fenlune\\Install"),
                 w!("Executable"),
                 kind,
@@ -55,27 +72,23 @@ impl Hive {
 
 impl Drop for Hive {
     fn drop(&mut self) {
-        unsafe { RegCloseKey(self.0) };
+        unsafe { RegCloseKey(self.user.0) };
     }
 }
 
 #[test]
 fn reads_only_an_unambiguous_string_from_the_installers_private_record() {
-    let temp = tempdir().unwrap();
-    let user = Hive::new(&temp.path().join("记录.dat"));
-    assert!(read_record(&Registry(user.0)).unwrap().is_none());
+    let hive = Hive::new();
+    assert!(read_record(&hive.user).unwrap().is_none());
     let exe = r"D:\写作 目录🌙\Fenlune.exe";
-    user.write(REG_SZ, exe);
-    assert_eq!(
-        read_record(&Registry(user.0)).unwrap(),
-        Some(PathBuf::from(exe))
-    );
-    user.write(REG_SZ, "");
-    assert!(read_record(&Registry(user.0)).is_err());
-    user.write(REG_SZ, &format!("{exe}\0另一个路径"));
-    assert!(read_record(&Registry(user.0)).is_err());
-    user.write(REG_EXPAND_SZ, r"%TEMP%\fenlune.exe");
-    assert!(read_record(&Registry(user.0)).is_err());
+    hive.write(REG_SZ, exe);
+    assert_eq!(read_record(&hive.user).unwrap(), Some(PathBuf::from(exe)));
+    hive.write(REG_SZ, "");
+    assert!(read_record(&hive.user).is_err());
+    hive.write(REG_SZ, &format!("{exe}\0另一个路径"));
+    assert!(read_record(&hive.user).is_err());
+    hive.write(REG_EXPAND_SZ, r"%TEMP%\fenlune.exe");
+    assert!(read_record(&hive.user).is_err());
 }
 
 fn add(user: Registry, app: &Association) {
@@ -100,9 +113,8 @@ fn portable(exe: &str) -> Association {
 
 #[test]
 fn shell_candidates_are_separate_preserve_the_default_and_follow_explicit_moves() {
-    let dir = tempdir().unwrap();
-    let hive = Hive::new(&dir.path().join("user.dat"));
-    let user = Registry(hive.0);
+    let hive = Hive::new();
+    let user = hive.user;
     let selected = r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.md\UserChoice";
     let extension = r"Software\Classes\.md";
     let open_with = format!(r"{extension}\OpenWithProgids");
@@ -175,9 +187,8 @@ fn shell_candidates_are_separate_preserve_the_default_and_follow_explicit_moves(
 
 #[test]
 fn a_conflicting_handler_is_never_overwritten_or_removed() {
-    let dir = tempdir().unwrap();
-    let hive = Hive::new(&dir.path().join("user.dat"));
-    let user = Registry(hive.0);
+    let hive = Hive::new();
+    let user = hive.user;
     let app = portable(r"C:\Fenlune\程序.exe");
     add(user, &app);
     let key = r"Software\Classes\Fenlune.Markdown.Portable\shell\open\command";
@@ -192,9 +203,8 @@ fn a_conflicting_handler_is_never_overwritten_or_removed() {
 
 #[test]
 fn partial_registration_rolls_back_and_respects_later_edits() {
-    let dir = tempdir().unwrap();
-    let hive = Hive::new(&dir.path().join("user.dat"));
-    let user = Registry(hive.0);
+    let hive = Hive::new();
+    let user = hive.user;
     let app = portable(r"C:\Fenlune\便携.exe");
     add(user, &app);
     let moved = portable(r"D:\重命名.exe");

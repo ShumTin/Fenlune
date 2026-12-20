@@ -190,7 +190,7 @@ mod tests {
     use cpui::{Key, Shortcut};
     use cpui_test::Role;
 
-    use crate::tests::draft;
+    use crate::tests::{SettledInput, draft};
 
     use super::{LIMIT, Location, push};
 
@@ -224,35 +224,28 @@ mod tests {
         h.app.tabs.current_mut().editor.jump(at + 3);
         h.settle();
         h.click(Role::Tab, "大纲");
-        h.click(Role::Link, "丙");
-        h.settle();
+        h.click_and_settle(Role::Link, "丙");
         h.app
             .tabs
             .current_mut()
             .editor
             .reveal(at..at + "删除这句\n\n".len());
         h.settle();
-        h.key(Key::Delete);
-        h.settle();
-        h.shortcut(Shortcut::new(Key::Left).alt());
-        h.settle();
+        h.key_and_settle(Key::Delete);
+        h.shortcut_and_settle(Shortcut::new(Key::Left).alt());
         let tab = h.app.tabs.current();
         let before = tab.document.source.clone();
         let revision = tab.revision;
         assert!(h.app.navigation.directions(&h.app.tabs).forward);
-        h.type_text("位置");
-        h.settle();
+        h.type_and_settle("位置");
         assert!(h.app.tabs.current().document.source.contains("位置# 丙"));
-        h.key(Key::Undo);
-        h.settle();
-        h.click(Role::Link, "甲");
-        h.settle();
+        h.key_and_settle(Key::Undo);
+        h.click_and_settle(Role::Link, "甲");
         let after = h.app.tabs.current();
         assert_eq!(after.document.source, before);
         assert_eq!(after.revision, revision + 2);
         assert!(!h.app.navigation.directions(&h.app.tabs).forward);
-        h.shortcut(Shortcut::new(Key::Right).alt());
-        h.settle();
+        h.shortcut_and_settle(Shortcut::new(Key::Right).alt());
         h.type_text("开头");
         assert_eq!(
             h.app.tabs.current().document.source,

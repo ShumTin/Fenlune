@@ -8,7 +8,7 @@ use tempfile::tempdir;
 use crate::app::Fenlune;
 use crate::file::trash::DeleteMethod;
 use crate::style;
-use crate::tests::choose_path;
+use crate::tests::{SettledInput, choose_path};
 use crate::workflow::{Flow, Picker};
 
 use super::{menu, sidebar, wait_for_files};
@@ -25,6 +25,18 @@ fn configured(data: &Path) -> Fenlune {
     let mut app = Fenlune::default();
     app.restore_local(data);
     app
+}
+
+#[track_caller]
+fn move_to_trash(mut app: Fenlune, path: &Path) -> Harness<Fenlune> {
+    app.tabs.trash.method = DeleteMethod::Fenlune;
+    app.open(path.to_owned());
+    let mut h = sidebar(app);
+    menu(&mut h, path.file_name().unwrap().to_str().unwrap(), "删除");
+    h.click(Role::Button, "删除");
+    wait_for_files(&mut h);
+    assert!(!path.exists());
+    h
 }
 
 #[test]
@@ -49,8 +61,7 @@ fn duplicate_documents_restore_to_their_own_locations_after_restart_without_rewr
         h.settle();
         menu(&mut h, "同名.md", "删除");
         if dir == &first {
-            h.click(Role::CheckBox, "不再询问");
-            h.settle();
+            h.click_and_settle(Role::CheckBox, "不再询问");
             assert!(h.app.tabs.trash.confirm);
             h.click(Role::Button, "删除");
         }
@@ -85,8 +96,7 @@ fn duplicate_documents_restore_to_their_own_locations_after_restart_without_rewr
         serde_json::from_slice(&fs::read(data.join("trash-index.json")).unwrap()).unwrap();
     assert_eq!(index["entries"], serde_json::json!([]));
     h.get(Role::Dialog, "Fenlune 回收站");
-    h.click(Role::Button, "关闭回收站");
-    h.settle();
+    h.click_and_settle(Role::Button, "关闭回收站");
     assert!(matches!(h.app.flow, Flow::Idle));
     assert_eq!(h.app.sidebar.recent.paths[0], first.join("同名.md"));
     assert!(h.app.tabs.current().is_start());
@@ -109,16 +119,14 @@ fn bin_permanent_delete_is_explicit_even_when_move_confirmation_is_off() {
     assert!(h.find(Role::Button, "恢复 文件夹.md").is_none());
     assert!(h.find(Role::Button, "恢复 无关.png").is_none());
     h.get(Role::Button, "恢复 保留.txt");
-    h.click(Role::Button, "永久删除 临时文稿.md");
-    h.settle();
+    h.click_and_settle(Role::Button, "永久删除 临时文稿.md");
     h.get(Role::Dialog, "永久删除文件");
     assert!(source.exists());
     assert!(h.find(Role::CheckBox, "不再询问").is_none());
     h.key(Key::Escape);
     wait_for_files(&mut h);
     assert_eq!(fs::read_to_string(&source).unwrap(), "仅测试");
-    h.click(Role::Button, "永久删除 临时文稿.md");
-    h.settle();
+    h.click_and_settle(Role::Button, "永久删除 临时文稿.md");
     h.click(Role::Button, "确认永久删除");
     wait_for_files(&mut h);
     h.get(Role::Dialog, "Fenlune 回收站");
@@ -129,8 +137,7 @@ fn bin_permanent_delete_is_explicit_even_when_move_confirmation_is_off() {
     assert_eq!(fs::read(trash.join("无关.png")).unwrap(), [123]);
     assert_eq!(h.app.tabs.trash.method, DeleteMethod::System);
     assert!(!h.app.tabs.trash.confirm);
-    h.key(Key::Escape);
-    h.settle();
+    h.key_and_settle(Key::Escape);
     assert!(matches!(h.app.flow, Flow::Idle));
 }
 
@@ -156,8 +163,7 @@ fn older_files_need_a_destination_and_never_overwrite_the_chosen_target() {
     assert!(matches!(h.app.flow, Flow::Notice(_)));
     assert_eq!(fs::read_to_string(&existing).unwrap(), "新内容");
     assert_eq!(fs::read_to_string(&source).unwrap(), "旧文稿");
-    h.click(Role::Button, "知道了");
-    h.settle();
+    h.click_and_settle(Role::Button, "知道了");
     bin(&mut h);
     h.click(Role::Button, "恢复 旧文.md");
     let restored = root.path().join("另存.md");
@@ -174,13 +180,7 @@ fn restore_conflicts_select_a_new_name_and_recheck_the_source_while_the_picker_i
     let data = root.path().join("数据");
     let path = root.path().join("文稿.md");
     fs::write(&path, "第一份").unwrap();
-    let mut app = configured(&data);
-    app.tabs.trash.method = DeleteMethod::Fenlune;
-    app.open(path.clone());
-    let mut h = sidebar(app);
-    menu(&mut h, "文稿.md", "删除");
-    h.click(Role::Button, "删除");
-    wait_for_files(&mut h);
+    let mut h = move_to_trash(configured(&data), &path);
     let stored = data.join("trash/文稿.md");
     fs::write(&path, "原位置已被占用").unwrap();
     bin(&mut h);
@@ -207,23 +207,19 @@ fn changed_or_dirty_bin_documents_cannot_be_silently_removed() {
     let mut h = sidebar(app);
     bin(&mut h);
     fs::write(&path, "另一个文稿").unwrap();
-    h.click(Role::Button, "永久删除 正在编辑.md");
-    h.settle();
+    h.click_and_settle(Role::Button, "永久删除 正在编辑.md");
     assert!(matches!(h.app.flow, Flow::Notice(_)));
     h.click(Role::Button, "知道了");
     h.app.open(path.clone());
     h.settle();
-    h.type_text("未保存");
-    h.settle();
+    h.type_and_settle("未保存");
     for action in ["永久删除 正在编辑.md", "恢复 正在编辑.md"] {
         bin(&mut h);
-        h.click(Role::Button, action);
-        h.settle();
+        h.click_and_settle(Role::Button, action);
         assert!(matches!(h.app.flow, Flow::Notice(_)));
-        h.click(Role::Button, "知道了");
-        h.settle();
+        h.click_and_settle(Role::Button, "知道了");
         assert_eq!(fs::read_to_string(&path).unwrap(), "另一个文稿");
-        assert!(h.app.tabs.current().document.source.contains("未保存"));
+        assert!(h.app.source().contains("未保存"));
     }
 }
 
@@ -235,25 +231,17 @@ fn switching_trash_folders_preserves_the_old_records_and_invalidates_a_pending_d
     fs::create_dir(&other).unwrap();
     let note = root.path().join("目录切换.md");
     fs::write(&note, "原稿").unwrap();
-    let mut app = configured(&data);
-    app.tabs.trash.method = DeleteMethod::Fenlune;
-    app.open(note.clone());
-    let mut h = sidebar(app);
-    menu(&mut h, "目录切换.md", "删除");
-    h.click(Role::Button, "删除");
-    wait_for_files(&mut h);
+    let mut h = move_to_trash(configured(&data), &note);
     let stored = data.join("trash/目录切换.md");
     assert_eq!(fs::read_to_string(&stored).unwrap(), "原稿");
     bin(&mut h);
-    h.click(Role::Button, "永久删除 目录切换.md");
-    h.settle();
+    h.click_and_settle(Role::Button, "永久删除 目录切换.md");
     h.app.tabs.trash.choose_directory(other.clone()).unwrap();
     h.click(Role::Button, "确认永久删除");
     wait_for_files(&mut h);
     assert!(matches!(&h.app.flow, Flow::Notice(message) if message.contains("目录已更改")));
     assert!(stored.is_file());
-    h.click(Role::Button, "知道了");
-    h.settle();
+    h.click_and_settle(Role::Button, "知道了");
     bin(&mut h);
     assert!(h.find(Role::Button, "恢复 目录切换.md").is_none());
     fs::write(other.join("目录切换.md"), "新目录同名文稿").unwrap();
@@ -278,13 +266,7 @@ fn missing_parent_prompts_for_a_new_location_and_the_trash_itself_is_not_a_resto
     fs::create_dir(&folder).unwrap();
     let note = folder.join("原稿.md");
     fs::write(&note, "正文").unwrap();
-    let mut app = configured(&data);
-    app.tabs.trash.method = DeleteMethod::Fenlune;
-    app.open(note);
-    let mut h = sidebar(app);
-    menu(&mut h, "原稿.md", "删除");
-    h.click(Role::Button, "删除");
-    wait_for_files(&mut h);
+    let mut h = move_to_trash(configured(&data), &note);
     fs::rename(&folder, root.path().join("已改名")).unwrap();
     bin(&mut h);
     h.click(Role::Button, "恢复 原稿.md");
@@ -295,8 +277,7 @@ fn missing_parent_prompts_for_a_new_location_and_the_trash_itself_is_not_a_resto
     assert!(!same_dir.exists());
     let stored = data.join("trash/原稿.md");
     assert_eq!(fs::read_to_string(&stored).unwrap(), "正文");
-    h.click(Role::Button, "知道了");
-    h.settle();
+    h.click_and_settle(Role::Button, "知道了");
     bin(&mut h);
     h.click(Role::Button, "恢复 原稿.md");
     let chosen = root.path().join("已改名/原稿.md");
@@ -310,19 +291,13 @@ fn missing_parent_prompts_for_a_new_location_and_the_trash_itself_is_not_a_resto
 fn unreadable_records_are_left_intact_and_the_document_can_still_be_restored() {
     let root = tempdir().unwrap();
     let data = root.path().join("数据");
-    let mut app = configured(&data);
+    let app = configured(&data);
     let index = data.join("trash-index.json");
     fs::write(&index, [255, 254]).unwrap();
     let note = root.path().join("记录损坏.md");
     fs::write(&note, "可恢复").unwrap();
-    app.tabs.trash.method = DeleteMethod::Fenlune;
-    app.open(note.clone());
-    let mut h = sidebar(app);
-    menu(&mut h, "记录损坏.md", "删除");
-    h.click(Role::Button, "删除");
-    wait_for_files(&mut h);
+    let mut h = move_to_trash(app, &note);
     assert_eq!(fs::read(&index).unwrap(), [255, 254]);
-    assert!(!note.exists());
     bin(&mut h);
     h.click(Role::Button, "恢复 记录损坏.md");
     assert!(matches!(h.app.flow, Flow::Picking(Picker::Restore(_))));
@@ -342,8 +317,7 @@ fn bin_handles_empty_large_and_scaled_lists_inside_the_window() {
     let mut h = sidebar(app);
     bin(&mut h);
     assert!(h.app.tabs.trash.list().unwrap().is_empty());
-    h.click(Role::Button, "关闭回收站");
-    h.settle();
+    h.click_and_settle(Role::Button, "关闭回收站");
     for i in 0..60 {
         fs::write(modified.join(format!("文稿{i:02}.md")), "文稿").unwrap();
     }
@@ -358,8 +332,7 @@ fn bin_handles_empty_large_and_scaled_lists_inside_the_window() {
             let mut h = Harness::with(setup, app);
             h.ctx.set_text_scale(TextScale::Fixed(scale));
             h.settle();
-            h.click(Role::Button, "切换侧栏");
-            h.settle();
+            h.click_and_settle(Role::Button, "切换侧栏");
             bin(&mut h);
             let dialog = h.get(Role::Dialog, "Fenlune 回收站").rect();
             let restore = h.get(Role::Button, "恢复 文稿00.md").rect();
@@ -378,8 +351,7 @@ fn bin_handles_empty_large_and_scaled_lists_inside_the_window() {
             h.scroll_at((restore.x + 5., restore.y + 5.), 0., 20000.);
             h.settle();
             h.get(Role::Button, "恢复 文稿59.md");
-            h.key(Key::Escape);
-            h.settle();
+            h.key_and_settle(Key::Escape);
             assert!(matches!(h.app.flow, Flow::Idle));
         }
     }

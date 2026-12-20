@@ -5,7 +5,7 @@ use cpui_test::{Harness, Role, Setup};
 
 use crate::app::Fenlune;
 use crate::style::{self, LineSpacing};
-use crate::tests::draft;
+use crate::tests::{SettledInput, draft};
 
 use super::View;
 
@@ -19,17 +19,15 @@ fn after(rect: Rect, prefix: &str) -> (f32, f32) {
 
 #[test]
 fn dragging_multiple_lines_joins_the_background_only_inside_the_selection() {
-    for view in [View::Live, View::Source, View::Split] {
-        let mut app = Fenlune::with_draft();
-        app.tabs.current_mut().editor.view = view;
+    for view in View::EDITABLE {
+        let app = Fenlune::with_draft_in(view);
         let setup = Setup::new()
             .size(960, 540)
             .theme(style::light())
             .fonts(style::fonts());
         let mut h = Harness::with(setup, app);
         let raw = "甲乙丙丁戊己庚辛\n一二三四五六七八\n青山依旧绿水长流";
-        h.type_text(raw);
-        h.settle();
+        h.type_and_settle(raw);
         let field = if view == View::Live {
             "当前段落"
         } else {
@@ -82,8 +80,7 @@ fn dragging_multiple_lines_joins_the_background_only_inside_the_selection() {
             h.key(Key::Copy).clipboard.as_deref(),
             Some("丙丁戊己庚辛\n一二三四五六七八\n青山依旧绿水")
         );
-        h.key(Key::Left);
-        h.settle();
+        h.key_and_settle(Key::Left);
         let frame = h.snapshot();
         let i = (rect.y as usize + 23) * frame.width as usize + rect.x as usize + 64;
         assert_eq!(
@@ -91,7 +88,7 @@ fn dragging_multiple_lines_joins_the_background_only_inside_the_selection() {
             0xffffff,
             "{view:?} 取消后仍有底色"
         );
-        assert_eq!(h.app.tabs.current().document.source, raw);
+        assert_eq!(h.app.source(), raw);
     }
 }
 
@@ -105,8 +102,7 @@ fn ordinary_drag_keeps_rich_text_and_blank_rows_connected_with_loose_spacing() {
         .fonts(style::fonts());
     let mut h = Harness::with(setup, app);
     let raw = "甲乙丙丁\n==一二==三四\n\n青山依旧\n\n后文";
-    h.type_text(raw);
-    h.settle();
+    h.type_and_settle(raw);
     let first = h.get(Role::Label, "甲乙丙丁\n一二三四").rect();
     let last = h.get(Role::Label, "青山依旧").rect();
     h.drag_at(after(first, ""), after(last, "青山"));
@@ -124,7 +120,7 @@ fn ordinary_drag_keeps_rich_text_and_blank_rows_connected_with_loose_spacing() {
         h.key(Key::Copy).clipboard.as_deref(),
         Some("甲乙丙丁\n==一二==三四\n\n青山")
     );
-    assert_eq!(h.app.tabs.current().document.source, raw);
+    assert_eq!(h.app.source(), raw);
 }
 
 #[test]
@@ -137,16 +133,14 @@ fn resizing_a_scrolled_paragraph_keeps_the_visible_selection_connected() {
         .fonts(style::fonts());
     let mut h = Harness::with(setup, app);
     if h.find(Role::Tab, "文件").is_some() {
-        h.click(Role::Button, "切换侧栏");
-        h.settle();
+        h.click_and_settle(Role::Button, "切换侧栏");
     }
     let raw = (0..170)
         .map(|i| format!("第{i:03}段，风吹过湖面，树影落在石桥上。"))
         .collect::<Vec<_>>()
         .join("\n");
     h.type_text(&raw);
-    h.shortcut(Shortcut::command(Key::Home));
-    h.settle();
+    h.shortcut_and_settle(Shortcut::command(Key::Home));
     h.app.tabs.current_mut().editor.reveal(0..raw.len());
     h.settle();
     h.scroll_at((196., 280.), 0., -379.);
@@ -186,17 +180,13 @@ fn double_click_selects_the_original_word_when_markup_opens() {
             };
             let point = (area.x + 1., area.y + 6.);
             h.click_at(point);
-            h.click_at(point);
-            h.settle();
+            h.click_at_and_settle(point);
             assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some(word), "{raw:?}");
             assert_eq!(h.app.tabs.current().revision, revision);
             h.type_text("新");
-            assert_eq!(
-                h.app.tabs.current().document.source,
-                raw.replacen(word, "新", 1)
-            );
+            assert_eq!(h.app.source(), raw.replacen(word, "新", 1));
             h.key(Key::Undo);
-            assert_eq!(h.app.tabs.current().document.source, raw);
+            assert_eq!(h.app.source(), raw);
             assert_eq!(h.app.tabs.current().editor.view, View::Live);
         }
     }
@@ -220,10 +210,7 @@ fn repeated_clicks_do_not_cross_blank_lines_or_reuse_a_stale_word() {
         h.click_at(blank);
     }
     h.type_text("新");
-    assert_eq!(
-        h.app.tabs.current().document.source,
-        "前文\n新\n*中* 文\n\n末段"
-    );
+    assert_eq!(h.app.source(), "前文\n新\n*中* 文\n\n末段");
 }
 
 #[test]
@@ -239,18 +226,14 @@ fn double_click_in_a_preview_uses_the_word_before_block_markers_open() {
         let area = h.get(Role::Label, "alpha beta").rect();
         let point = (area.x + 1., area.y + 6.);
         h.click_at(point);
-        h.click_at(point);
-        h.settle();
+        h.click_at_and_settle(point);
         assert_eq!(
             h.key(Key::Copy).clipboard.as_deref(),
             Some("alpha"),
             "{block}"
         );
         h.type_text("新");
-        assert_eq!(
-            h.app.tabs.current().document.source,
-            raw.replace("alpha", "新")
-        );
+        assert_eq!(h.app.source(), raw.replace("alpha", "新"));
     }
 }
 
@@ -266,16 +249,12 @@ fn triple_click_selects_just_the_paragraph_body_and_keeps_the_bullet() {
         h.click_at(point);
         h.click_at(point);
         assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("alpha"));
-        h.click_at(point);
-        h.settle();
+        h.click_at_and_settle(point);
         assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some(body));
         h.type_text("新");
-        assert_eq!(
-            h.app.tabs.current().document.source,
-            raw.replace(body, "新")
-        );
+        assert_eq!(h.app.source(), raw.replace(body, "新"));
         h.key(Key::Undo);
-        assert_eq!(h.app.tabs.current().document.source, raw);
+        assert_eq!(h.app.source(), raw);
     }
 }
 
@@ -284,18 +263,15 @@ fn find_reveals_only_the_matching_syntax_and_keeps_select_all_in_the_query() {
     let raw = "**粗体** 和 [链接](a(b))\n\n尾段";
     let mut h = draft(raw);
     let revision = h.app.tabs.current().revision;
-    h.shortcut(Shortcut::command('f'));
-    h.settle();
+    h.shortcut_and_settle(Shortcut::command('f'));
     for (query, shown) in [("a(b)", "粗体 和 [链接](a(b))"), ("**", "**粗体** 和 链接")] {
-        h.type_text(query);
-        h.settle();
+        h.type_and_settle(query);
         let field = h.get(Role::MultilineTextInput, "当前段落");
         assert_eq!(field.node.value(), Some(shown));
         h.key(Key::SelectAll);
         assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some(query));
     }
-    h.key(Key::Escape);
-    h.settle();
+    h.key_and_settle(Key::Escape);
     assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("**"));
     let tab = h.app.tabs.current();
     assert_eq!(tab.document.source, raw);
@@ -317,17 +293,13 @@ fn outline_distinguishes_identical_headings_by_source_position() {
         .unwrap()
         .rect();
     let revision = h.app.tabs.current().revision;
-    h.click_at((second.x + 12., second.y + second.h / 2.));
-    h.settle();
+    h.click_at_and_settle((second.x + 12., second.y + second.h / 2.));
     assert_eq!(h.app.tabs.current().revision, revision);
     h.key(Key::End);
     h.type_text("乙");
-    assert_eq!(
-        h.app.tabs.current().document.source,
-        "## 同名\n\n前文🌙\n\n## 同名乙\n\n后文"
-    );
+    assert_eq!(h.app.source(), "## 同名\n\n前文🌙\n\n## 同名乙\n\n后文");
     h.key(Key::Undo);
-    assert_eq!(h.app.tabs.current().document.source, raw);
+    assert_eq!(h.app.source(), raw);
     assert_eq!(h.app.tabs.current().editor.view, View::Live);
 }
 
@@ -344,40 +316,35 @@ fn select_all_includes_hidden_prefixes_but_word_selection_keeps_them() {
         "\n\n",
     ] {
         let mut h = draft(source);
-        h.key(Key::SelectAll);
-        h.settle();
+        h.key_and_settle(Key::SelectAll);
         assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some(source));
         assert_eq!(h.key(Key::Cut).clipboard.as_deref(), Some(source));
-        assert_eq!(h.app.tabs.current().document.source, "");
+        assert_eq!(h.app.source(), "");
         h.key(Key::Undo);
-        assert_eq!(h.app.tabs.current().document.source, source);
+        assert_eq!(h.app.source(), source);
         h.type_text("新");
-        assert_eq!(h.app.tabs.current().document.source, "新");
+        assert_eq!(h.app.source(), "新");
         assert_eq!(h.app.tabs.current().editor.view, View::Live);
     }
     let mut h = draft("+ 项");
     h.shortcut(Shortcut::new(Key::Left).shift());
     assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("项"));
     h.type_text("新");
-    assert_eq!(h.app.tabs.current().document.source, "+ 新");
+    assert_eq!(h.app.source(), "+ 新");
 }
 
 #[test]
 fn dragging_from_the_active_row_stops_at_the_hit_character() {
     let mut h = draft(TEXT);
-    h.shortcut(Shortcut::command(Key::Home));
-    h.settle();
+    h.shortcut_and_settle(Shortcut::command(Key::Home));
     let from = h.get(Role::MultilineTextInput, "当前段落").rect();
     let to = h.get(Role::Label, "一二三四五六七八九十").rect();
     h.drag_at(after(from, "甲"), after(to, "一二三"));
     assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some(PART));
     h.type_text("新");
-    assert_eq!(
-        h.app.tabs.current().document.source,
-        "甲新四五六七八九十\n\n后文"
-    );
+    assert_eq!(h.app.source(), "甲新四五六七八九十\n\n后文");
     h.key(Key::Undo);
-    assert_eq!(h.app.tabs.current().document.source, TEXT);
+    assert_eq!(h.app.source(), TEXT);
     assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some(PART));
     assert_eq!(h.app.tabs.current().editor.view, View::Live);
 }
@@ -428,8 +395,7 @@ fn dragging_past_the_viewport_continues_scrolling_with_the_same_anchor() {
     h.resize(440, 300);
     let source = format!("甲乙\n\n{}", "下一段内容\n\n".repeat(60));
     h.type_text(&source);
-    h.shortcut(Shortcut::command(Key::Home));
-    h.settle();
+    h.shortcut_and_settle(Shortcut::command(Key::Home));
     let first = h.get(Role::MultilineTextInput, "当前段落").rect();
     let edge = (first.x + 50., 294.);
     h.press_at(after(first, "甲"));
@@ -450,8 +416,7 @@ fn composing_after_select_all_in_a_long_document_reveals_the_insertion_point() {
     h.resize(440, 300);
     let source = format!("首段\n\n{}", "下一段内容\n\n".repeat(60));
     h.type_text(&source);
-    h.key(Key::SelectAll);
-    h.settle();
+    h.key_and_settle(Key::SelectAll);
     h.compose("xin");
     h.settle();
     let caret = h.output().ime_area.unwrap();
@@ -462,7 +427,7 @@ fn composing_after_select_all_in_a_long_document_reveals_the_insertion_point() {
     assert!(preedit.contains(caret.x + 2., caret.y + caret.h / 2.));
     h.compose("");
     assert!(h.find(Role::Label, "xin").is_none());
-    assert_eq!(h.app.tabs.current().document.source, source);
+    assert_eq!(h.app.source(), source);
     assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some(source.as_str()));
 }
 
@@ -472,16 +437,15 @@ fn bullet_click_places_the_caret_before_the_whole_prefix() {
         let raw = format!("{prefix}正文\n\n后文");
         let mut h = draft(&raw);
         let dot = h.get(Role::Label, "•").rect();
-        h.click_at((dot.x + dot.w / 4., dot.y + dot.h / 2.));
-        h.settle();
+        h.click_at_and_settle((dot.x + dot.w / 4., dot.y + dot.h / 2.));
         let caret = h.output().ime_area.unwrap();
         assert!((caret.x - dot.x).abs() < 2., "{prefix:?} {caret:?} {dot:?}");
         h.shortcut(Shortcut::new(Key::Right).shift());
         assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some(prefix));
         assert_eq!(h.key(Key::Cut).clipboard.as_deref(), Some(prefix));
-        assert_eq!(h.app.tabs.current().document.source, "正文\n\n后文");
+        assert_eq!(h.app.source(), "正文\n\n后文");
         h.key(Key::Undo);
-        assert_eq!(h.app.tabs.current().document.source, raw);
+        assert_eq!(h.app.source(), raw);
         assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some(prefix));
     }
 }
@@ -497,7 +461,7 @@ fn ordered_list_selection_preserves_raw_numbers_and_separators() {
     h.key(Key::Right);
     h.key(Key::Home);
     h.key(Key::Backspace);
-    assert_eq!(h.app.tabs.current().document.source, "9)  前项\n后项");
+    assert_eq!(h.app.source(), "9)  前项\n后项");
     h.key(Key::Undo);
     h.key(Key::SelectAll);
     assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some(raw));
@@ -513,7 +477,7 @@ fn bullet_shift_left_from_body_selects_the_original_separator() {
     h.shortcut(Shortcut::new(Key::Right).shift());
     assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("正"));
     h.type_text("新");
-    assert_eq!(h.app.tabs.current().document.source, "前文\n\n*   新文");
+    assert_eq!(h.app.source(), "前文\n\n*   新文");
 }
 
 #[test]
@@ -525,12 +489,9 @@ fn bullet_drag_from_a_nested_marker_excludes_parent_indentation() {
     h.drag_at((dot.x + 1., dot.y + dot.h / 2.), after(body, "子项"));
     assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("+ 子项"));
     h.type_text("新");
-    assert_eq!(
-        h.app.tabs.current().document.source,
-        "1. 父项\n   新目\n\n后文"
-    );
+    assert_eq!(h.app.source(), "1. 父项\n   新目\n\n后文");
     h.key(Key::Undo);
-    assert_eq!(h.app.tabs.current().document.source, raw);
+    assert_eq!(h.app.source(), raw);
     assert_eq!(h.app.tabs.current().editor.view, View::Live);
 }
 
@@ -544,23 +505,22 @@ fn bullet_can_be_selected_backwards_from_the_active_text() {
     h.shortcut(Shortcut::new(Key::Right).shift());
     assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("第一"));
     h.type_text("新");
-    assert_eq!(h.app.tabs.current().document.source, "+   新项");
+    assert_eq!(h.app.source(), "+   新项");
 }
 
 #[test]
 fn bullet_delete_and_composition_use_the_same_boundary() {
     let mut h = draft("-   事项");
     h.key(Key::Home);
-    h.key(Key::Left);
-    h.settle();
+    h.key_and_settle(Key::Left);
     let dot = h.get(Role::Label, "•").rect();
     h.compose("yi");
     h.settle();
     assert!((h.output().ime_area.unwrap().x - dot.x).abs() < 2.);
-    assert_eq!(h.app.tabs.current().document.source, "-   事项");
+    assert_eq!(h.app.source(), "-   事项");
     h.compose("");
     h.key(Key::Delete);
-    assert_eq!(h.app.tabs.current().document.source, "事项");
+    assert_eq!(h.app.source(), "事项");
     h.key(Key::Undo);
-    assert_eq!(h.app.tabs.current().document.source, "-   事项");
+    assert_eq!(h.app.source(), "-   事项");
 }

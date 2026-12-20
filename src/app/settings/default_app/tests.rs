@@ -4,15 +4,17 @@ use std::path::Path;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use cpui::{Key, Shortcut, TextScale, Window};
+use cpui::{Key, TextScale, Window};
 use cpui_test::{Harness, Role, Setup};
 use fenlune::Edition;
 use fenlune::integration::Status;
 use tempfile::tempdir;
 
 use crate::app::Fenlune;
-use crate::app::settings::window_id;
+use crate::app::settings::tests::{minimum_window, search_settings};
+use crate::app::settings::{MIN, SIZE, window_id};
 use crate::style;
+use crate::tests::SettledInput;
 
 use super::{Check, DISPLAY, MESSAGE, Prompt, config};
 
@@ -60,8 +62,7 @@ fn mute_persists_independently_of_deletion_and_resets_without_changing_the_assoc
         h.settle();
         h.get(Role::Label, MESSAGE);
         h.get(Role::Button, "设为默认");
-        h.click(Role::Button, "不再询问");
-        h.settle();
+        h.click_and_settle(Role::Button, "不再询问");
         assert!(h.find(Role::Button, "设为默认").is_none());
         let saved = config::saved(dir.path());
         assert_eq!(saved["hide_default_prompt"], true);
@@ -71,17 +72,15 @@ fn mute_persists_independently_of_deletion_and_resets_without_changing_the_assoc
         h.settle();
         assert!(h.find(Role::Button, "不再询问").is_none());
         h.ctx.set_windows(window_id(), &[Window::MAIN, window_id()]);
-        h.resize(960., 680.);
+        h.resize(SIZE.0, SIZE.1);
         h.settle();
-        h.click(Role::Button, "文件管理");
-        h.settle();
+        h.click_and_settle(Role::Button, "文件管理");
         let panel = &mut h.app.preferences.panel;
         panel.association = Some(Ok(Status::Registered));
         panel.default_app.check = Check::Other;
         h.frame();
         h.get(Role::Button, "设为默认");
-        h.click(Role::Button, "恢复文件管理默认值");
-        h.settle();
+        h.click_and_settle(Role::Button, "恢复文件管理默认值");
         assert_eq!(config::saved(dir.path())["hide_default_prompt"], false);
         assert_eq!(config::saved(dir.path())["font_size"], 18);
         assert_eq!(
@@ -122,9 +121,8 @@ fn reminder_does_not_interrupt_writing_or_return_after_its_timeout() {
     let mut h = Harness::new(app);
     h.settle();
     h.get(Role::Label, MESSAGE);
-    h.type_text("添加");
-    h.settle();
-    assert!(h.app.tabs.current().document.source.contains("添加"));
+    h.type_and_settle("添加");
+    assert!(h.app.source().contains("添加"));
     h.advance(DISPLAY + Duration::from_secs(1));
     h.settle();
     assert!(h.find(Role::Button, "不再询问").is_none());
@@ -144,12 +142,8 @@ fn a_delayed_default_check_cannot_move_the_trash_path_during_a_click() {
         app.restore_local(dir.path());
         let mut h = Harness::new(app);
         h.ctx.set_windows(window_id(), &[Window::MAIN, window_id()]);
-        h.resize(660., 400.);
-        h.ctx.set_text_scale(TextScale::Fixed(2.));
-        h.settle();
-        h.shortcut(Shortcut::command('f'));
-        h.type_text("回收站目录");
-        h.settle();
+        minimum_window(&mut h, 2.);
+        search_settings(&mut h, "回收站目录");
         h.key(Key::Enter);
         let (send, wait) = mpsc::channel();
         let state = &mut h.app.preferences.panel.default_app;
@@ -176,21 +170,16 @@ fn search_shows_the_effective_default_separately_from_registered_candidates() {
     let dir = tempdir().unwrap();
     let mut h = Harness::new(startup(dir.path(), Ok(true)));
     h.ctx.set_windows(window_id(), &[Window::MAIN, window_id()]);
-    h.resize(660., 400.);
-    h.ctx.set_text_scale(TextScale::Fixed(2.));
-    h.settle();
-    h.shortcut(Shortcut::command('f'));
-    h.type_text("默认应用");
-    h.settle();
+    minimum_window(&mut h, 2.);
+    search_settings(&mut h, "默认应用");
     h.get(Role::Button, "默认应用");
-    h.key(Key::Enter);
-    h.settle();
+    h.key_and_settle(Key::Enter);
     h.app.preferences.panel.association = Some(Ok(Status::Registered));
     h.app.preferences.panel.default_app.check = Check::Other;
     h.settle();
     let button = h.get(Role::Button, "设为默认").rect();
     assert!(
-        button.x > 0. && button.right() < 660. && button.y > 0. && button.bottom() < 400.,
+        button.x > 0. && button.right() < MIN.0 && button.y > 0. && button.bottom() < MIN.1,
         "{button:?}"
     );
     h.app.preferences.panel.default_app.check = Check::Current;

@@ -502,6 +502,15 @@ impl Preferences {
 }
 
 impl Panel {
+    fn track_opening(&mut self, ui: &mut Ui<'_>, task: Result<workflow::Reveal, String>) {
+        match task {
+            Ok(task) => self.opening = Some(task),
+            Err(message) => {
+                ui.toast(message).warning();
+            }
+        }
+    }
+
     fn pick_directory(
         &mut self,
         ui: &mut Ui<'_>,

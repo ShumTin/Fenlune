@@ -11,7 +11,7 @@ use crate::document::Document;
 use crate::document::images::{Location, RemoteImages, Settings, resolve};
 use crate::editor::{EditorSettings, View};
 use crate::style::{self, BodyWidth, LineSpacing, PageLayout};
-use crate::tests::choose_path;
+use crate::tests::{SettledInput, choose_path, prompt_on_quit};
 use crate::workflow::Flow;
 
 use super::store::{Look, MAX_FONT, MIN_FONT};
@@ -28,6 +28,38 @@ mod shortcuts;
 mod trash;
 #[cfg(windows)]
 mod updates;
+
+pub(super) fn minimum_window(h: &mut Harness<Fenlune>, scale: f32) {
+    h.resize(MIN.0, MIN.1);
+    h.ctx.set_text_scale(TextScale::Fixed(scale));
+    h.settle();
+}
+
+#[track_caller]
+fn assert_centered(dialog: &cpui_test::Element) {
+    let rect = dialog.rect();
+    let (x, y) = dialog.center();
+    assert!(
+        (x - MIN.0 / 2.).abs() < 2. && (y - MIN.1 / 2.).abs() < 2.,
+        "{rect:?}"
+    );
+    assert!(
+        rect.x >= 0. && rect.right() <= MIN.0 && rect.y >= 0. && rect.bottom() <= MIN.1,
+        "{rect:?}"
+    );
+}
+
+#[track_caller]
+pub(super) fn search_settings(h: &mut Harness<Fenlune>, query: &str) {
+    h.shortcut(Shortcut::command('f'));
+    h.type_and_settle(query);
+}
+
+#[track_caller]
+fn select_option(h: &mut Harness<Fenlune>, field: &str, option: &str) {
+    h.click_and_settle(Role::ComboBox, field);
+    h.click_and_settle(Role::ListBoxOption, option);
+}
 
 fn panel(root: &Path) -> Harness<Fenlune> {
     panel_at_scale(root, 1.)
@@ -71,8 +103,7 @@ fn all_categories_are_reachable_in_a_short_window_without_changing_preferences()
                 entry.y >= previous.bottom() && entry.bottom() <= MIN.1,
                 "{page} {scale} {entry:?}"
             );
-            h.click(Role::Button, page);
-            h.settle();
+            h.click_and_settle(Role::Button, page);
             assert_eq!(
                 h.get(Role::Button, page).node.description(),
                 Some("当前分类")
@@ -100,8 +131,7 @@ fn editor_controls_fit_a_short_window_without_changing_document_font_size() {
     crate::app::config::seed(dir.path(), serde_json::json!({"font_size":20}));
     let mut h = panel(dir.path());
     h.resize(SIZE.0, MIN.1);
-    h.click(Role::Button, "编辑器");
-    h.settle();
+    h.click_and_settle(Role::Button, "编辑器");
     let mut previous = h.get(Role::Label, "设置").rect();
     for (role, name) in [
         (Role::ComboBox, "默认打开视图"),
@@ -156,28 +186,21 @@ fn editor_controls_persist_independently_and_reset_only_the_editor() {
     let dir = tempdir().unwrap();
     crate::app::config::seed(
         dir.path(),
-        serde_json::json!({"font_size":19,"other":"yes"}),
+        serde_json::json!({"font_size":19,"other":"yes","indent_width":1,"use_tabs":false}),
     );
     let mut h = panel(dir.path());
-    h.click(Role::Button, "编辑器");
-    h.settle();
+    h.click_and_settle(Role::Button, "编辑器");
     assert!(h.find(Role::Button, "恢复编辑器默认值").is_none());
+    assert_eq!(h.app.tabs.editing, EditorSettings::default());
     assert_eq!(h.all(Role::Switch).len(), 2);
     assert!(h.find(Role::Switch, "使用制表符").is_none());
     assert!(h.find(Role::Slider, "制表符宽度").is_none());
-    h.shortcut(Shortcut::command('f'));
-    h.type_text("富文本");
-    h.settle();
+    search_settings(&mut h, "富文本");
     h.get(Role::Label, "没有找到匹配的设置或快捷键");
-    h.key(Key::Escape);
-    h.settle();
-    h.click(Role::ComboBox, "默认打开视图");
-    h.settle();
-    h.click(Role::ListBoxOption, "阅读视图");
-    h.settle();
+    h.key_and_settle(Key::Escape);
+    select_option(&mut h, "默认打开视图", "阅读视图");
     for name in ["自动配对 Markdown 符号", "回车延续列表和引用"] {
-        h.click(Role::Switch, name);
-        h.settle();
+        h.click_and_settle(Role::Switch, name);
     }
     let mut restored = panel(dir.path());
     assert_eq!(
@@ -189,10 +212,8 @@ fn editor_controls_persist_independently_and_reset_only_the_editor() {
             ..EditorSettings::default()
         }
     );
-    restored.click(Role::Button, "编辑器");
-    restored.settle();
-    restored.click(Role::Button, "恢复编辑器默认值");
-    restored.settle();
+    restored.click_and_settle(Role::Button, "编辑器");
+    restored.click_and_settle(Role::Button, "恢复编辑器默认值");
     assert_eq!(restored.app.tabs.editing, EditorSettings::default());
     assert_eq!(
         panel(dir.path()).app.tabs.editing,
@@ -201,6 +222,8 @@ fn editor_controls_persist_independently_and_reset_only_the_editor() {
     let saved = crate::app::config::saved(dir.path());
     assert_eq!(saved["font_size"], 19);
     assert_eq!(saved["other"], "yes");
+    assert_eq!(saved["indent_width"], 1);
+    assert_eq!(saved["use_tabs"], false);
 }
 
 #[test]
@@ -237,9 +260,9 @@ fn default_view_applies_to_startup_and_first_open_only() {
         h.settle();
         assert_eq!(h.app.tabs.current().editor.view, View::Live);
         h.type_text("文");
-        assert_eq!(h.app.tabs.current().document.source, "甲中文乙");
+        assert_eq!(h.app.source(), "甲中文乙");
         h.key(Key::Undo);
-        assert_eq!(h.app.tabs.current().document.source, "甲中乙");
+        assert_eq!(h.app.source(), "甲中乙");
         h.shortcut(Shortcut::command('n'));
         assert_eq!(h.app.tabs.current().editor.view, View::Live);
     }
@@ -257,23 +280,18 @@ fn changing_preferences_keeps_the_current_selection_and_applies_to_the_next_edit
     let mut settings = panel(dir.path());
     std::mem::swap(&mut settings.app, &mut h.app);
     settings.settle();
-    settings.click(Role::Button, "编辑器");
-    settings.settle();
-    settings.click(Role::ComboBox, "默认打开视图");
-    settings.settle();
-    settings.click(Role::ListBoxOption, "阅读视图");
-    settings.settle();
-    settings.click(Role::Switch, "自动配对 Markdown 符号");
-    settings.settle();
+    settings.click_and_settle(Role::Button, "编辑器");
+    select_option(&mut settings, "默认打开视图", "阅读视图");
+    settings.click_and_settle(Role::Switch, "自动配对 Markdown 符号");
     assert!(settings.app.close_requested(window_id()));
     std::mem::swap(&mut settings.app, &mut h.app);
     h.settle();
     assert_eq!(h.app.tabs.current().revision, revision);
     assert_eq!(h.app.tabs.current().editor.view, View::Live);
     h.type_text("*");
-    assert_eq!(h.app.tabs.current().document.source, "月*");
+    assert_eq!(h.app.source(), "月*");
     h.key(Key::Undo);
-    assert_eq!(h.app.tabs.current().document.source, "月光");
+    assert_eq!(h.app.source(), "月光");
     let path = dir.path().join("旧文.md");
     fs::write(&path, "旧文").unwrap();
     h.app.open(path);
@@ -314,10 +332,9 @@ fn settings_window_is_independent_of_a_narrow_document_and_its_close_flow() {
     h.resize(440, 300);
     h.settle();
     assert!(matches!(h.app.flow, Flow::Idle));
-    assert_eq!(h.app.tabs.current().document.source, "尚未保存");
+    assert_eq!(h.app.source(), "尚未保存");
     assert!(!h.output().close_window);
-    assert!(!h.app.close_requested(Window::MAIN));
-    h.settle();
+    prompt_on_quit(&mut h);
     assert!(!matches!(h.app.flow, Flow::Idle));
 }
 
@@ -341,8 +358,7 @@ fn settings_caption_hands_drag_and_window_commands_to_the_native_host() {
 #[test]
 fn start_page_menu_uses_the_same_window_and_does_not_open_a_tab() {
     let mut h = Harness::new(Fenlune::default());
-    h.click(Role::Button, "文件");
-    h.settle();
+    h.click_and_settle(Role::Button, "文件");
     let opened = h.click(Role::MenuItem, "设置").open_windows;
     assert_eq!(opened.len(), 1);
     assert_eq!(opened[0].0, window_id());
@@ -383,14 +399,11 @@ fn table_navigation_search_reveals_the_requested_action_instead_of_indentation()
             Shortcut::command(Key::Enter),
         ),
     ] {
-        h.shortcut(Shortcut::command('f'));
-        h.type_text(query);
-        h.settle();
+        search_settings(&mut h, query);
         if query == "Shift+Tab" {
             h.get(Role::Button, "减少缩进");
         }
-        h.click(Role::Button, action);
-        h.settle();
+        h.click_and_settle(Role::Button, action);
         let panel = &h.app.preferences.panel;
         let binding = panel
             .group
@@ -408,33 +421,24 @@ fn table_navigation_search_reveals_the_requested_action_instead_of_indentation()
 fn search_navigates_by_name_and_shortcut_and_escape_first_clears_the_query() {
     let dir = tempdir().unwrap();
     let mut h = panel(dir.path());
-    h.shortcut(Shortcut::command('f'));
-    h.type_text("字号");
-    h.settle();
-    h.click(Role::Button, "正文字号");
-    h.settle();
+    search_settings(&mut h, "字号");
+    h.click_and_settle(Role::Button, "正文字号");
     assert!(h.app.preferences.panel.highlighted(Target::Size));
     h.advance(Duration::from_secs(2));
     assert!(h.app.preferences.panel.highlight.is_none());
     h.click(Role::TextInput, "搜索设置");
-    h.type_text("Ctrl + t");
-    h.settle();
+    h.type_and_settle("Ctrl + t");
     h.get(Role::Button, "新建标签页（起始页）");
     assert!(h.find(Role::Button, "下一个标签页").is_none());
-    h.click(Role::Button, "插入表格（正文）");
-    h.settle();
+    h.click_and_settle(Role::Button, "插入表格（正文）");
     assert!(h.app.preferences.panel.page == Page::Keys);
     assert!(h.app.preferences.panel.group == Group::Format);
     h.get(Role::Label, "插入表格（正文）");
-    h.shortcut(Shortcut::command('f'));
-    h.type_text("不存在的功能");
-    h.settle();
+    search_settings(&mut h, "不存在的功能");
     h.get(Role::Label, "没有找到匹配的设置或快捷键");
-    h.click(Role::Button, "清空搜索");
-    h.settle();
+    h.click_and_settle(Role::Button, "清空搜索");
     assert!(h.app.preferences.panel.query.is_empty());
-    h.type_text("相对路径");
-    h.settle();
+    h.type_and_settle("相对路径");
     h.get(Role::Button, "截图保存位置");
     assert!(h.find(Role::Button, "图片引用方式").is_none());
     // 指针仍在清空按钮上，先按一次 Esc 收起提示，不能同时清空搜索或关闭窗口。
@@ -471,19 +475,16 @@ fn screenshot_location_controls_the_path_and_leaves_existing_files_alone() {
     let mut h = panel(root);
     assert!(h.find(Role::ComboBox, "图片引用方式").is_none());
     assert!(h.find(Role::Button, "路径示例").is_none());
-    h.click(Role::Button, "图片与截图");
-    h.settle();
+    h.click_and_settle(Role::Button, "图片与截图");
     h.click(Role::Button, "选择文件夹…");
     choose_path(&mut h, Vec::new());
     h.settle();
     assert!(!config.exists());
     h.click(Role::Button, "选择文件夹…");
-    choose_path(&mut h, vec![root.join("已失效")]);
-    h.settle();
+    h.pick_and_settle(vec![root.join("已失效")]);
     assert!(!config.exists());
     h.click(Role::Button, "选择文件夹…");
-    choose_path(&mut h, vec![folder.clone()]);
-    h.settle();
+    h.pick_and_settle(vec![folder.clone()]);
     assert_eq!(Settings::load(root).shared(), Some(folder.as_path()));
     assert_eq!(h.app.tabs.images, Settings::load(root));
     let note = root.join("正文.md");
@@ -493,16 +494,12 @@ fn screenshot_location_controls_the_path_and_leaves_existing_files_alone() {
     let first = resolve(None, reference.trim_matches(['<', '>'])).unwrap();
     assert_eq!(first.parent(), Some(folder.as_path()));
     assert!(h.find(Role::Button, "恢复默认目录").is_none());
-    h.click(Role::Button, "恢复图片与截图默认值");
-    h.settle();
+    h.click_and_settle(Role::Button, "恢复图片与截图默认值");
     assert_eq!(
         Settings::load(root).shared(),
         Some(root.join("images").as_path())
     );
-    h.click(Role::ComboBox, "截图保存位置");
-    h.settle();
-    h.click(Role::ListBoxOption, "随文稿存放");
-    h.settle();
+    select_option(&mut h, "截图保存位置", "随文稿存放");
     assert_eq!(h.app.tabs.images.location, Location::Assets);
     assert!(h.find(Role::Button, "选择文件夹…").is_none());
     assert!(!root.join("assets").exists());
@@ -513,8 +510,7 @@ fn screenshot_location_controls_the_path_and_leaves_existing_files_alone() {
         .paste(Some(&note), image.clone())
         .unwrap();
     assert!(second.starts_with("assets/shot-"));
-    h.click(Role::Button, "恢复图片与截图默认值");
-    h.settle();
+    h.click_and_settle(Role::Button, "恢复图片与截图默认值");
     assert_eq!(Settings::load(root), Settings::defaults(root));
     assert_eq!(fs::read(first).unwrap(), image.png());
     assert_eq!(fs::read(root.join(second)).unwrap(), image.png());
@@ -527,81 +523,43 @@ fn failed_writes_leave_themes_sizes_and_image_settings_in_sync_with_disk() {
     let root = dir.path();
     fs::write(root.join("settings.json"), [255, 254, 253]).unwrap();
     let mut h = panel(root);
-    h.click(Role::RadioButton, "深色");
-    h.settle();
+    h.click_and_settle(Role::RadioButton, "深色");
     assert!(!h.ctx.theme().is_dark());
     assert_eq!(h.app.appearance(), Appearance::System);
-    h.click(Role::Slider, "正文字号");
-    h.settle();
+    h.click_and_settle(Role::Slider, "正文字号");
     assert_eq!(h.app.preferences.look, Look::default());
-    h.click(Role::Button, "图片与截图");
-    h.settle();
-    h.click(Role::ComboBox, "截图保存位置");
-    h.settle();
-    h.click(Role::ListBoxOption, "随文稿存放");
-    h.settle();
+    h.click_and_settle(Role::Button, "图片与截图");
+    select_option(&mut h, "截图保存位置", "随文稿存放");
     let mut expected = Settings::defaults(root);
     expected.remote = RemoteImages::Click;
     assert_eq!(h.app.tabs.images, expected);
-    h.click(Role::ComboBox, "网络图片");
-    h.settle();
-    h.click(Role::ListBoxOption, "可见时自动加载");
-    h.settle();
+    select_option(&mut h, "网络图片", "可见时自动加载");
     assert_eq!(h.app.tabs.images.remote, RemoteImages::Click);
     assert_eq!(
         fs::read(root.join("settings.json")).unwrap(),
         [255, 254, 253]
     );
-    h.click(Role::Button, "编辑器");
-    h.settle();
-    h.click(Role::Switch, "回车延续列表和引用");
-    h.settle();
+    h.click_and_settle(Role::Button, "编辑器");
+    h.click_and_settle(Role::Switch, "回车延续列表和引用");
     assert!(h.app.tabs.editing.continue_lists);
     assert!(h.find(Role::Button, "恢复编辑器默认值").is_none());
 }
 
 #[test]
-fn obsolete_tab_settings_are_ignored_without_discarding_other_fields() {
-    let dir = tempdir().unwrap();
-    crate::app::config::seed(
-        dir.path(),
-        serde_json::json!({"indent_width":1,"use_tabs":false,"auto_pair":false,"continue_lists":false}),
-    );
-    assert_eq!(
-        panel(dir.path()).app.tabs.editing,
-        EditorSettings {
-            auto_pair: false,
-            continue_lists: false,
-            ..EditorSettings::default()
-        }
-    );
-}
-
-#[test]
-fn enter_in_settings_search_scrolls_to_the_entire_stacked_row() {
+fn editor_search_reveals_the_whole_row_by_keyboard_and_pointer_at_minimum_size() {
     let dir = tempdir().unwrap();
     let mut h = panel(dir.path());
     h.resize(MIN.0, MIN.1);
-    h.click(Role::Button, "编辑器");
-    h.settle();
-    h.shortcut(Shortcut::command('f'));
-    h.type_text("正文行距");
-    h.settle();
-    h.key(Key::Enter);
-    h.settle();
+    h.click_and_settle(Role::Button, "编辑器");
+    search_settings(&mut h, "正文行距");
+    h.key_and_settle(Key::Enter);
     let label = h.get(Role::Label, "正文行距").rect();
     let control = h.get(Role::ComboBox, "正文行距").rect();
     assert!(
         label.y > 40. && control.bottom() <= MIN.1,
         "{label:?} {control:?}"
     );
-}
 
-#[test]
-fn search_reveals_editor_controls_at_minimum_size_with_large_text() {
-    let dir = tempdir().unwrap();
-    let mut h = panel(dir.path());
-    h.resize(MIN.0, MIN.1);
     h.ctx.set_text_scale(TextScale::Fixed(2.));
     h.settle();
     for (term, name, role, target) in [
@@ -626,11 +584,8 @@ fn search_reveals_editor_controls_at_minimum_size_with_large_text() {
         ("正文宽度", "正文宽度", Role::ComboBox, Target::BodyWidth),
         ("正文行距", "正文行距", Role::ComboBox, Target::LineSpacing),
     ] {
-        h.shortcut(Shortcut::command('f'));
-        h.type_text(term);
-        h.settle();
-        h.click(Role::Button, name);
-        h.settle();
+        search_settings(&mut h, term);
+        h.click_and_settle(Role::Button, name);
         assert!(h.app.preferences.panel.page == Page::Editor);
         assert!(h.app.preferences.panel.highlighted(target));
         let rect = h.get(role, name).rect();
@@ -667,8 +622,7 @@ fn body_size_keeps_its_limits_and_invalid_settings_fall_back_per_field() {
             rect.right() - 2.
         };
         h.click_at((x, slider.center().1));
-        h.key(key);
-        h.settle();
+        h.key_and_settle(key);
         assert_eq!(h.app.appearance(), Appearance::System);
         assert_eq!(h.app.preferences.look.font_size, limit);
     }
@@ -685,18 +639,15 @@ fn slider_and_mouse_wheel_share_one_persistent_size_for_every_document_view() {
     settings.drag_at(slider.center(), (rect.right() - 1., slider.center().1));
     settings.settle();
     assert_eq!(settings.app.preferences.look.font_size, MAX_FONT);
-    settings.key(Key::Home);
-    settings.settle();
+    settings.key_and_settle(Key::Home);
     assert_eq!(settings.app.preferences.look.font_size, MIN_FONT);
     settings.key(Key::Right);
-    settings.click(Role::Switch, "快速调节字号");
-    settings.settle();
+    settings.click_and_settle(Role::Switch, "快速调节字号");
     let mut h = Harness::new(Fenlune::with_draft());
     h.app.restore_local(dir.path());
     h.resize(1024, 720);
     h.type_text("正文🌙");
-    h.shortcut(Shortcut::new(Key::Left).shift());
-    h.settle();
+    h.shortcut_and_settle(Shortcut::new(Key::Left).shift());
     let revision = h.app.tabs.current().revision;
     h.move_to((530., 302.));
     h.hold_command(true);
@@ -708,9 +659,9 @@ fn slider_and_mouse_wheel_share_one_persistent_size_for_every_document_view() {
     assert_eq!(h.app.tabs.current().revision, revision);
     h.hold_command(false);
     h.type_text("。");
-    assert_eq!(h.app.tabs.current().document.source, "正文。");
+    assert_eq!(h.app.source(), "正文。");
     h.key(Key::Undo);
-    assert_eq!(h.app.tabs.current().document.source, "正文🌙");
+    assert_eq!(h.app.source(), "正文🌙");
     for view in [View::Read, View::Split, View::Source, View::Live] {
         h.app.tabs.current_mut().editor.view = view;
         h.settle();
@@ -798,77 +749,35 @@ fn pinch_zoom_accumulates_small_steps_and_ignores_plain_scrolling_and_non_docume
 }
 
 #[test]
-fn resetting_appearance_preserves_image_preferences_after_restart() {
-    let dir = tempdir().unwrap();
-    crate::app::config::seed(
-        dir.path(),
-        serde_json::json!({"image_location":"assets","custom_option":"keep"}),
-    );
-    let mut h = panel(dir.path());
-    h.click(Role::RadioButton, "深色");
-    h.settle();
-    h.click(Role::Slider, "正文字号");
-    h.key(Key::Left);
-    h.click(Role::Switch, "快速调节字号");
-    h.settle();
-    assert!(h.ctx.theme().is_dark());
-    assert_eq!(h.app.preferences.look.font_size, 17);
-    assert!(h.app.preferences.look.wheel_zoom);
-    let mut restored = panel(dir.path());
-    assert_eq!(restored.app.preferences.look, h.app.preferences.look);
-    assert!(restored.ctx.theme().is_dark());
-    restored.click(Role::Button, "恢复外观默认值");
-    restored.settle();
-    assert_eq!(restored.app.preferences.look, Look::default());
-    assert_eq!(super::store::load(dir.path()).0, Look::default());
-    assert_eq!(
-        crate::app::config::saved(dir.path())["custom_option"],
-        "keep"
-    );
-    assert_eq!(Settings::load(dir.path()).location, Location::Assets);
-    assert_eq!(restored.app.tabs.images.location, Location::Assets);
-    assert!(restored.find(Role::Button, "恢复外观默认值").is_none());
-}
-
-#[test]
 fn search_reveals_the_correct_control_when_the_directory_is_hidden_or_offscreen() {
     let dir = tempdir().unwrap();
     crate::app::config::seed(dir.path(), serde_json::json!({"image_location":"assets"}));
     let mut h = panel(dir.path());
-    h.resize(MIN.0, MIN.1);
-    h.ctx.set_text_scale(TextScale::Fixed(2.));
-    h.settle();
+    minimum_window(&mut h, 2.);
     h.click(Role::TextInput, "搜索设置");
-    h.type_text("统一目录");
-    h.settle();
+    h.type_and_settle("统一目录");
     assert!(h.find(Role::Button, "统一目录").is_none());
-    h.key(Key::Enter);
-    h.settle();
+    h.key_and_settle(Key::Enter);
     assert!(h.app.preferences.panel.highlighted(Target::Location));
     let rect = h.get(Role::ComboBox, "截图保存位置").rect();
     assert!(
         rect.y > 40. && rect.bottom() <= MIN.1 && rect.right() < MIN.0,
         "{rect:?}"
     );
-    h.click(Role::ComboBox, "截图保存位置");
-    h.settle();
+    h.click_and_settle(Role::ComboBox, "截图保存位置");
     h.get(Role::ListBoxOption, "统一目录");
     assert!(!h.key(Key::Escape).request_close);
     h.settle();
     assert_eq!(h.app.tabs.images.location, Location::Assets);
-    h.click(Role::Button, "快捷键");
-    h.settle();
+    h.click_and_settle(Role::Button, "快捷键");
     let tabs = h.get(Role::ComboBox, "快捷键分组").rect();
     assert!(tabs.right() < MIN.0 && tabs.bottom() <= MIN.1);
-    h.click(Role::ComboBox, "快捷键分组");
-    h.settle();
-    h.click(Role::ListBoxOption, "编辑与查找");
-    h.settle();
+    select_option(&mut h, "快捷键分组", "编辑与查找");
     h.get(Role::Label, "撤销");
 }
 
 #[test]
-fn image_changes_preserve_unrelated_fields_in_a_hand_written_json_file() {
+fn image_settings_round_trip_and_reset_without_losing_unknown_fields() {
     let dir = tempdir().unwrap();
     let root = dir.path();
     let config = root.join("settings.json");
@@ -879,18 +788,28 @@ fn image_changes_preserve_unrelated_fields_in_a_hand_written_json_file() {
     fs::write(&config, &original).unwrap();
     let mut h = panel(root);
     assert_eq!(fs::read_to_string(&config).unwrap(), original);
-    h.click(Role::Button, "图片与截图");
-    h.settle();
-    h.click(Role::ComboBox, "截图保存位置");
-    h.settle();
-    h.click(Role::ListBoxOption, "随文稿存放");
-    h.settle();
+    h.click_and_settle(Role::Button, "图片与截图");
+    select_option(&mut h, "截图保存位置", "随文稿存放");
     let saved = crate::app::config::saved(root);
     assert_eq!(saved["other"]["名字"], "保留");
     assert_eq!(saved["image_location"], "assets");
     assert_eq!(saved["image_directory"], serde_json::json!(root));
     assert_eq!(Settings::load(root).shared(), Some(root));
     assert_eq!(h.app.tabs.images, Settings::load(root));
+
+    assert_eq!(h.app.tabs.images.remote, RemoteImages::Visible);
+    h.click(Role::TextInput, "搜索设置");
+    h.type_and_settle("联网");
+    h.click_and_settle(Role::Button, "网络图片");
+    select_option(&mut h, "网络图片", "点击后加载");
+    assert_eq!(h.app.tabs.images.remote, RemoteImages::Click);
+    let mut restored = panel(root);
+    assert_eq!(restored.app.tabs.images.remote, RemoteImages::Click);
+    assert_eq!(restored.app.tabs.images.location, Location::Assets);
+    restored.click_and_settle(Role::Button, "图片与截图");
+    restored.click_and_settle(Role::Button, "恢复图片与截图默认值");
+    assert_eq!(Settings::load(root), Settings::defaults(root));
+    assert_eq!(crate::app::config::saved(root)["other"]["名字"], "保留");
 }
 
 #[test]
@@ -900,20 +819,17 @@ fn settings_from_the_hidden_sidebar_persist_theme_and_resume_system_tracking() {
     h.ctx.set_themes(style::light(), style::dark());
     h.app.restore_local(dir.path());
     h.settle();
-    h.click(Role::Button, "切换侧栏");
-    h.settle();
+    h.click_and_settle(Role::Button, "切换侧栏");
     let opened = h.click(Role::Button, "设置").open_windows;
     assert_eq!(opened[0].0, window_id());
     h.ctx.set_windows(window_id(), &[Window::MAIN, window_id()]);
     h.resize(SIZE.0, SIZE.1);
     h.settle();
-    h.click(Role::RadioButton, "深色");
-    h.settle();
+    h.click_and_settle(Role::RadioButton, "深色");
     assert_eq!(super::store::load(dir.path()).0.theme, Appearance::Dark);
     let mut preferences = panel(dir.path());
     assert!(preferences.ctx.theme().is_dark());
-    preferences.click(Role::RadioButton, "跟随系统");
-    preferences.settle();
+    preferences.click_and_settle(Role::RadioButton, "跟随系统");
     assert_eq!(super::store::load(dir.path()).0.theme, Appearance::System);
     for dark in [true, false] {
         preferences.ctx.set_system_dark(dark);
@@ -935,20 +851,16 @@ fn controls_fit_the_default_window_at_each_display_scale_and_leave_the_title_bar
         assert!(search.right() < appearance.x);
         let zoom = h.get(Role::Switch, "快速调节字号").rect();
         assert!(zoom.bottom() < SIZE.1 && zoom.right() < SIZE.0);
-        h.click(Role::Button, "图片与截图");
-        h.settle();
+        h.click_and_settle(Role::Button, "图片与截图");
         let last = h.get(Role::Button, "选择文件夹…").rect();
         assert!(last.y > title.bottom());
         assert!(last.bottom() < SIZE.1 && last.right() < SIZE.0);
         assert!(h.find(Role::Button, "恢复图片与截图默认值").is_none());
-        h.click(Role::Button, "关于");
-        h.settle();
+        h.click_and_settle(Role::Button, "关于");
         h.get(Role::Label, env!("CARGO_PKG_VERSION"));
-        h.click(Role::Button, "快捷键");
-        h.settle();
+        h.click_and_settle(Role::Button, "快捷键");
         h.get(Role::Label, "新建文稿");
-        h.click(Role::RadioButton, "格式与插入");
-        h.settle();
+        h.click_and_settle(Role::RadioButton, "格式与插入");
         h.get(Role::Label, "插入链接");
     }
 }
@@ -959,13 +871,9 @@ fn page_layout_controls_survive_restart_reset_together_and_revert_if_blocked() {
     crate::app::config::seed(dir.path(), serde_json::json!({"theme":"dark"}));
     let mut h = panel(dir.path());
     assert_eq!(h.app.tabs.editing.layout, PageLayout::default());
-    h.click(Role::Button, "编辑器");
-    h.settle();
+    h.click_and_settle(Role::Button, "编辑器");
     for (label, choice) in [("正文宽度", "较窄"), ("正文行距", "宽松")] {
-        h.click(Role::ComboBox, label);
-        h.settle();
-        h.click(Role::ListBoxOption, choice);
-        h.settle();
+        select_option(&mut h, label, choice);
     }
     let expected = PageLayout {
         width: BodyWidth::Narrow,
@@ -974,10 +882,8 @@ fn page_layout_controls_survive_restart_reset_together_and_revert_if_blocked() {
     assert_eq!(h.app.tabs.editing.layout, expected);
     let mut next = panel(dir.path());
     assert_eq!(next.app.tabs.editing.layout, expected);
-    next.click(Role::Button, "编辑器");
-    next.settle();
-    next.click(Role::Button, "恢复编辑器默认值");
-    next.settle();
+    next.click_and_settle(Role::Button, "编辑器");
+    next.click_and_settle(Role::Button, "恢复编辑器默认值");
     let (look, edit, _, _) = super::store::load(dir.path());
     assert_eq!(look.theme, Appearance::Dark);
     assert_eq!(edit.layout, PageLayout::default());
@@ -985,40 +891,8 @@ fn page_layout_controls_survive_restart_reset_together_and_revert_if_blocked() {
     let blocked = tempdir().unwrap();
     fs::create_dir(blocked.path().join("settings.json")).unwrap();
     let mut h = panel(blocked.path());
-    h.click(Role::Button, "编辑器");
-    h.settle();
-    h.click(Role::ComboBox, "正文行距");
-    h.settle();
-    h.click(Role::ListBoxOption, "紧凑");
-    h.settle();
+    h.click_and_settle(Role::Button, "编辑器");
+    select_option(&mut h, "正文行距", "紧凑");
     assert_eq!(h.app.tabs.editing.layout, PageLayout::default());
     assert!(blocked.path().join("settings.json").is_dir());
-}
-
-#[test]
-fn remote_loading_round_trips_on_images_page_and_preserves_unknown_options() {
-    let dir = tempdir().unwrap();
-    let config = dir.path().join("settings.json");
-    fs::write(&config, r#"{"image_location":"assets","next_version":42}"#).unwrap();
-    let mut h = panel(dir.path());
-    assert_eq!(h.app.tabs.images.remote, RemoteImages::Visible);
-    h.click(Role::TextInput, "搜索设置");
-    h.type_text("联网");
-    h.settle();
-    h.click(Role::Button, "网络图片");
-    h.settle();
-    h.click(Role::ComboBox, "网络图片");
-    h.settle();
-    h.click(Role::ListBoxOption, "点击后加载");
-    h.settle();
-    assert_eq!(h.app.tabs.images.remote, RemoteImages::Click);
-    let mut restored = panel(dir.path());
-    assert_eq!(restored.app.tabs.images.remote, RemoteImages::Click);
-    assert_eq!(restored.app.tabs.images.location, Location::Assets);
-    restored.click(Role::Button, "图片与截图");
-    restored.settle();
-    restored.click(Role::Button, "恢复图片与截图默认值");
-    restored.settle();
-    assert_eq!(Settings::load(dir.path()), Settings::defaults(dir.path()));
-    assert_eq!(crate::app::config::saved(dir.path())["next_version"], 42);
 }

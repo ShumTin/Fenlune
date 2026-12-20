@@ -7,12 +7,17 @@ use cpui_test::{Harness, Role, Setup};
 
 use crate::app::Fenlune;
 use crate::style;
+use crate::tests::SettledInput;
+
+fn start_sidebar_slide(h: &mut Harness<Fenlune>) {
+    h.click(Role::Button, "切换侧栏");
+    h.advance(Duration::from_millis(40));
+}
 
 fn workspace(width: u32, theme: Theme) -> Harness<Fenlune> {
     let setup = Setup::new().size(width, 540).theme(theme).motion(true);
     let mut h = Harness::with(setup, Fenlune::with_draft());
-    h.type_text("冬夜🌙");
-    h.settle();
+    h.type_and_settle("冬夜🌙");
     h
 }
 
@@ -84,8 +89,7 @@ fn docked_sidebar_moves_as_one_piece_and_reverses_without_losing_the_selection()
         let files = h.get(Role::Tab, "文件").rect();
         let footer = h.get(Role::Button, "Fenlune 回收站").rect();
         h.shortcut(Shortcut::new(Key::Left).shift());
-        h.click(Role::Button, "切换侧栏");
-        h.advance(Duration::from_millis(40));
+        start_sidebar_slide(&mut h);
         let moving = h.get(Role::Tab, "未命名").rect();
         let offset = tab.x - moving.x;
         assert!(offset > 20. && offset < 150., "{moving:?}");
@@ -111,10 +115,8 @@ fn docked_sidebar_moves_as_one_piece_and_reverses_without_losing_the_selection()
 #[test]
 fn split_source_wraps_once_while_the_preview_and_sidebar_slide() {
     let mut h = workspace(1040, style::light());
-    h.click(Role::Button, "阅读视图");
-    h.settle();
-    h.click(Role::Button, "分栏模式");
-    h.settle();
+    h.click_and_settle(Role::Button, "阅读视图");
+    h.click_and_settle(Role::Button, "分栏模式");
     let source = |h: &Harness<Fenlune>| h.get(Role::MultilineTextInput, "Markdown 源码").rect();
     let preview = |h: &Harness<Fenlune>| h.get(Role::Label, "冬夜🌙").rect();
     let left = source(&h);
@@ -127,17 +129,14 @@ fn split_source_wraps_once_while_the_preview_and_sidebar_slide() {
         assert!(preview(&h).x < right.x && preview(&h).w > right.w);
     }
     h.key(Key::End);
-    h.type_text("星");
-    h.settle();
+    h.type_and_settle("星");
     assert!(source(&h).w > left.w);
     h.get(Role::Label, "冬夜🌙星");
-    h.click(Role::Button, "切换侧栏");
-    h.advance(Duration::from_millis(40));
+    start_sidebar_slide(&mut h);
     assert_eq!(source(&h).w, left.w);
     h.settle();
     assert_eq!(source(&h), left);
-    h.key(Key::Undo);
-    h.settle();
+    h.key_and_settle(Key::Undo);
     assert_eq!(preview(&h), right);
 }
 
@@ -147,8 +146,7 @@ fn floating_sidebar_shades_the_page_without_moving_it_and_releases_the_backdrop(
     let page = h.get(Role::Button, "撤销").rect();
     let paper = |h: &Harness<Fenlune>| h.snapshot().pixels[401 + 322 * 440] & 255;
     let full = paper(&h);
-    h.click(Role::Button, "切换侧栏");
-    h.advance(Duration::from_millis(40));
+    start_sidebar_slide(&mut h);
     let during = paper(&h);
     let moving = h.get(Role::Button, "Fenlune 回收站").rect();
     assert_eq!(h.get(Role::Button, "撤销").rect(), page);
@@ -161,34 +159,29 @@ fn floating_sidebar_shades_the_page_without_moving_it_and_releases_the_backdrop(
     h.settle();
     assert_eq!(paper(&h), full);
     assert!(h.find(Role::Tab, "文件").is_none());
-    h.click(Role::Button, "撤销");
-    h.settle();
-    assert!(h.app.tabs.current().document.source.is_empty());
+    h.click_and_settle(Role::Button, "撤销");
+    assert!(h.app.source().is_empty());
 }
 
 #[test]
 fn resizing_during_a_slide_switches_layouts_without_a_lingering_overlay() {
     let mut h = workspace(960, style::light());
     let tab = h.get(Role::Tab, "未命名").rect();
-    h.click(Role::Button, "切换侧栏");
-    h.advance(Duration::from_millis(40));
+    start_sidebar_slide(&mut h);
     h.resize(699, 540);
     assert!(h.find(Role::Tab, "文件").is_none());
-    h.click(Role::Button, "切换侧栏");
-    h.advance(Duration::from_millis(40));
+    start_sidebar_slide(&mut h);
     h.get(Role::Tab, "文件");
     h.resize(960, 540);
     assert!(h.find(Role::Tab, "文件").is_none());
-    h.click(Role::Button, "切换侧栏");
-    h.advance(Duration::from_millis(40));
+    start_sidebar_slide(&mut h);
     h.resize(440, 540);
     assert!(h.find(Role::Tab, "文件").is_none());
     h.resize(960, 540);
     assert_eq!(h.get(Role::Tab, "未命名").rect(), tab);
     h.get(Role::Splitter, "侧栏宽度");
-    h.click(Role::Button, "撤销");
-    h.settle();
-    assert!(h.app.tabs.current().document.source.is_empty());
+    h.click_and_settle(Role::Button, "撤销");
+    assert!(h.app.source().is_empty());
 }
 
 #[test]
@@ -218,8 +211,7 @@ fn group_toggle_reports_its_state_and_accepts_accessibility_and_keyboard_input()
     }));
     h.frame();
     assert_eq!(h.focused().unwrap().id, closed.id);
-    h.key(Key::Space);
-    h.settle();
+    h.key_and_settle(Key::Space);
     assert_eq!(
         h.get(Role::Button, "最近打开").node.toggled(),
         Some(Toggled::True)
@@ -242,8 +234,7 @@ fn both_file_groups_can_reverse_while_sharing_the_same_space() {
     let part = folder(&h);
     assert!(part < start && part > h.get(Role::Button, "最近打开").rect().bottom());
     assert!(h.get(Role::Link, "随笔.md").node.is_disabled());
-    h.click(Role::Button, "最近打开");
-    h.settle();
+    h.click_and_settle(Role::Button, "最近打开");
     assert_eq!(folder(&h), start);
     h.click(Role::Button, "文件夹");
     h.advance(Duration::from_millis(50));
@@ -251,8 +242,7 @@ fn both_file_groups_can_reverse_while_sharing_the_same_space() {
     assert!(part > start);
     h.settle();
     assert!(folder(&h) > part);
-    h.click(Role::Button, "文件夹");
-    h.settle();
+    h.click_and_settle(Role::Button, "文件夹");
     assert_eq!(folder(&h), start);
     assert!(!h.get(Role::Link, "随笔.md").node.is_disabled());
 }
@@ -270,7 +260,7 @@ fn find_and_replace_animate_independently_and_route_input_from_the_first_frame()
         h.advance(Duration::from_millis(55));
         let part = top(&h);
         h.get(Role::Label, "1/1");
-        assert_eq!(h.app.tabs.current().document.source, "冬夜🌙");
+        assert_eq!(h.app.source(), "冬夜🌙");
         h.settle();
         let find = top(&h);
         assert!(start < part && part < find, "{start} {part} {find}");
@@ -287,13 +277,13 @@ fn find_and_replace_animate_independently_and_route_input_from_the_first_frame()
         h.get(Role::Label, "1/1");
         h.type_text("夏");
         h.advance(Duration::from_millis(50));
-        assert_eq!(h.app.tabs.current().document.source, "夏夜🌙");
+        assert_eq!(h.app.source(), "夏夜🌙");
         assert!(h.get(Role::Button, "全部替换").node.is_disabled());
         h.settle();
         assert!(h.find(Role::TextInput, "查找内容").is_none());
         assert_eq!(top(&h), start);
         h.key(Key::Undo);
-        assert_eq!(h.app.tabs.current().document.source, "冬夜🌙");
+        assert_eq!(h.app.source(), "冬夜🌙");
     }
 }
 
@@ -307,9 +297,8 @@ fn search_keeps_chinese_composition_through_the_opening_animation() {
     h.advance(Duration::from_millis(200));
     h.type_text("冬夜");
     h.get(Role::Label, "1/1");
-    assert_eq!(h.app.tabs.current().document.source, "冬夜🌙");
-    h.key(Key::Escape);
-    h.settle();
+    assert_eq!(h.app.source(), "冬夜🌙");
+    h.key_and_settle(Key::Escape);
     assert!(h.find(Role::TextInput, "查找内容").is_none());
 }
 
@@ -341,7 +330,7 @@ fn tab_outline_glides_while_text_and_click_targets_switch_immediately() {
     h.advance(Duration::from_millis(35));
     let moving = tab_outline(&h);
     assert!(first.0 + 10. < moving && moving < last.0 - 10.);
-    assert_eq!(h.app.tabs.current().document.source, "冬夜🌙");
+    assert_eq!(h.app.source(), "冬夜🌙");
     assert_eq!(h.get(Role::Tab, "未命名 3").center(), last);
     h.click_at(last);
     assert_eq!(tab_outline(&h), moving);
@@ -349,7 +338,7 @@ fn tab_outline_glides_while_text_and_click_targets_switch_immediately() {
     h.type_text("。");
     h.advance(Duration::from_millis(170));
     assert!((tab_outline(&h) - last.0).abs() < 2.);
-    assert_eq!(h.app.tabs.current().document.source, "秋天。");
+    assert_eq!(h.app.source(), "秋天。");
     assert_eq!(h.app.tabs.pages[0].document.source, "冬夜🌙");
     assert!(!h.settle().repaint);
 }

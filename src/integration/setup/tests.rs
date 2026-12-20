@@ -2,16 +2,13 @@ use std::fs;
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
-use tempfile::tempdir;
-
 use crate::Edition;
 use crate::integration::Status;
 use crate::integration::crypto::digest;
 use crate::integration::tests::Hive;
 
 use super::{
-    APP, Association, Changes, Entry, INSTALL, Locations, Markdown, REMOVER, Registry, UNINSTALL,
-    read_record,
+    APP, Association, Changes, Entry, INSTALL, Locations, Markdown, REMOVER, UNINSTALL, read_record,
 };
 
 const DOCUMENTS: [&str; 2] = ["LICENSE", "NOTICE"];
@@ -48,16 +45,15 @@ fn assert_documents(folder: &Path, package: &Path) {
 
 #[test]
 fn upgrade_and_removal_preserve_notes_custom_files_and_the_other_edition() {
-    let root = tempdir().unwrap();
-    let hive = Hive::new(&root.path().join("test.dat"));
-    let user = Registry(hive.0);
-    let locations = paths(root.path());
-    let first = media(root.path(), "old");
-    let second = media(root.path(), "new");
+    let hive = Hive::new();
+    let user = hive.user;
+    let locations = paths(hive.path());
+    let first = media(hive.path(), "old");
+    let second = media(hive.path(), "new");
     fs::write(first.join("desktop.lnk"), b"desktop").unwrap();
     let portable = Association {
         edition: Edition::Portable,
-        exe: root.path().join("独立便携.exe"),
+        exe: hive.path().join("独立便携.exe"),
     };
     let mut changes = Changes::new(user);
     portable.add(user, &mut changes).unwrap();
@@ -147,12 +143,11 @@ fn upgrade_and_removal_preserve_notes_custom_files_and_the_other_edition() {
 #[test]
 fn upgrade_retires_only_an_unmodified_guide_and_rolls_back_its_receipt_on_failure() {
     for contents in ["旧版说明", "自己修改的说明"] {
-        let root = tempdir().unwrap();
-        let hive = Hive::new(&root.path().join("test.dat"));
-        let user = Registry(hive.0);
-        let locations = paths(root.path());
-        let old = media(root.path(), "old");
-        let new = media(root.path(), "new");
+        let hive = Hive::new();
+        let user = hive.user;
+        let locations = paths(hive.path());
+        let old = media(hive.path(), "old");
+        let new = media(hive.path(), "new");
         locations.deploy(user, &old, Markdown::Omit, "old").unwrap();
         let guide = locations.folder.join("使用说明.md");
         fs::write(&guide, contents).unwrap();
@@ -184,11 +179,10 @@ fn upgrade_retires_only_an_unmodified_guide_and_rolls_back_its_receipt_on_failur
 
 #[test]
 fn upgrade_adds_documents_to_an_older_installation_without_document_records() {
-    let root = tempdir().unwrap();
-    let hive = Hive::new(&root.path().join("test.dat"));
-    let user = Registry(hive.0);
-    let locations = paths(root.path());
-    let new = media(root.path(), "new");
+    let hive = Hive::new();
+    let user = hive.user;
+    let locations = paths(hive.path());
+    let new = media(hive.path(), "new");
     fs::create_dir_all(locations.folder.join("data")).unwrap();
     let mut previous = Changes::new(user);
     for entry in locations.records("old", &locations.folder.join(APP)) {
@@ -211,12 +205,11 @@ fn upgrade_adds_documents_to_an_older_installation_without_document_records() {
 
 #[test]
 fn foreign_and_edited_documents_are_preserved_and_failed_deployments_roll_back() {
-    let root = tempdir().unwrap();
-    let hive = Hive::new(&root.path().join("test.dat"));
-    let user = Registry(hive.0);
-    let mut locations = paths(root.path());
-    let old = media(root.path(), "old");
-    let new = media(root.path(), "new");
+    let hive = Hive::new();
+    let user = hive.user;
+    let mut locations = paths(hive.path());
+    let old = media(hive.path(), "old");
+    let new = media(hive.path(), "new");
     fs::create_dir_all(&locations.folder).unwrap();
     let existing = locations.folder.join("LICENSE");
     fs::write(&existing, "已有项目的许可").unwrap();
@@ -227,7 +220,7 @@ fn foreign_and_edited_documents_are_preserved_and_failed_deployments_roll_back()
     assert!(read_record(&user).unwrap().is_none());
     assert!(user.read(INSTALL, "GuideHash").unwrap().is_none());
 
-    locations.folder = root.path().join("新目录");
+    locations.folder = hive.path().join("新目录");
     locations.deploy(user, &old, Markdown::Omit, "old").unwrap();
     let edited = locations.folder.join("NOTICE");
     fs::write(&edited, "用户修改过的声明").unwrap();
@@ -251,12 +244,11 @@ fn foreign_and_edited_documents_are_preserved_and_failed_deployments_roll_back()
 
 #[test]
 fn upgrading_lowercase_executable_keeps_the_same_installation() {
-    let root = tempdir().unwrap();
-    let hive = Hive::new(&root.path().join("test.dat"));
-    let user = Registry(hive.0);
-    let locations = paths(root.path());
-    let old = media(root.path(), "old");
-    let new = media(root.path(), "new");
+    let hive = Hive::new();
+    let user = hive.user;
+    let locations = paths(hive.path());
+    let old = media(hive.path(), "old");
+    let new = media(hive.path(), "new");
     locations.deploy(user, &old, Markdown::Omit, "old").unwrap();
     let app = locations.folder.join("Fenlune.exe");
     let legacy = locations.folder.join("fenlune.exe");
@@ -290,12 +282,11 @@ fn upgrading_lowercase_executable_keeps_the_same_installation() {
 
 #[test]
 fn failed_install_and_upgrade_restore_program_shortcuts_and_registry() {
-    let root = tempdir().unwrap();
-    let hive = Hive::new(&root.path().join("test.dat"));
-    let user = Registry(hive.0);
-    let locations = paths(root.path());
-    let old = media(root.path(), "old");
-    let new = media(root.path(), "new");
+    let hive = Hive::new();
+    let user = hive.user;
+    let locations = paths(hive.path());
+    let old = media(hive.path(), "old");
+    let new = media(hive.path(), "new");
     let app = locations.folder.join(APP);
     let start = locations.programs.join("Fenlune.lnk");
     let desktop = locations.desktop.join("Fenlune.lnk");
@@ -341,11 +332,10 @@ fn failed_install_and_upgrade_restore_program_shortcuts_and_registry() {
 
 #[test]
 fn blocked_data_or_a_different_installation_stops_before_any_replacement() {
-    let root = tempdir().unwrap();
-    let hive = Hive::new(&root.path().join("test.dat"));
-    let user = Registry(hive.0);
-    let mut locations = paths(root.path());
-    let old = media(root.path(), "old");
+    let hive = Hive::new();
+    let user = hive.user;
+    let mut locations = paths(hive.path());
+    let old = media(hive.path(), "old");
     let data = locations.folder.join("data");
     fs::create_dir_all(&locations.folder).unwrap();
     fs::write(&data, b"occupied").unwrap();
@@ -357,10 +347,10 @@ fn blocked_data_or_a_different_installation_stops_before_any_replacement() {
     assert_eq!(fs::read(data).unwrap(), b"occupied");
     assert!(!locations.folder.join(APP).exists());
     assert!(read_record(&user).unwrap().is_none());
-    locations.folder = root.path().join("合法位置");
+    locations.folder = hive.path().join("合法位置");
     locations.deploy(user, &old, Markdown::Omit, "old").unwrap();
     let app = locations.folder.join(APP);
-    locations.folder = root.path().join("其他位置");
+    locations.folder = hive.path().join("其他位置");
     assert!(
         locations
             .deploy(user, &old, Markdown::Register, "new")
@@ -374,13 +364,12 @@ fn blocked_data_or_a_different_installation_stops_before_any_replacement() {
 
 #[test]
 fn uninstall_keeps_registration_that_was_reassigned_to_a_different_program() {
-    let root = tempdir().unwrap();
-    let hive = Hive::new(&root.path().join("test.dat"));
-    let user = Registry(hive.0);
-    let locations = paths(root.path());
-    let old = media(root.path(), "old");
+    let hive = Hive::new();
+    let user = hive.user;
+    let locations = paths(hive.path());
+    let old = media(hive.path(), "old");
     locations.deploy(user, &old, Markdown::Omit, "old").unwrap();
-    let other = Association::installed(root.path().join("另一安装位置").join(APP));
+    let other = Association::installed(hive.path().join("另一安装位置").join(APP));
     let mut changes = Changes::new(user);
     other.add(user, &mut changes).unwrap();
     changes.commit();

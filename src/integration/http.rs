@@ -1,3 +1,5 @@
+#[cfg(test)]
+use std::cell::Cell;
 use std::ffi::c_void;
 use std::io;
 use std::ptr::{null, null_mut};
@@ -19,6 +21,12 @@ use windows_sys::Win32::Networking::WinHttp::{
 use windows_sys::core::w;
 
 const PATH_ENCODE: &AsciiSet = &CONTROLS.add(b' ');
+
+#[cfg(test)]
+thread_local! {
+    // 同步请求按测试线程计数，其他并行用例不会影响结果。
+    pub(super) static REQUEST_ATTEMPTS: Cell<usize> = const { Cell::new(0) };
+}
 
 struct Handle(*mut c_void);
 
@@ -120,6 +128,8 @@ pub struct Request {
 
 impl Request {
     pub fn get(url: &str) -> Option<Self> {
+        #[cfg(test)]
+        REQUEST_ATTEMPTS.set(REQUEST_ATTEMPTS.get() + 1);
         let address = Address::parse(url)?;
         // 仅在工作线程使用同步会话。沿用系统证书验证，不提供来源页、登录信息或 Cookie。
         unsafe {

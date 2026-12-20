@@ -4,7 +4,7 @@ use cpui::{Key, Shortcut};
 use cpui_test::{Harness, Role};
 
 use crate::app::Fenlune;
-use crate::tests::select_view;
+use crate::tests::{SettledInput, select_view};
 
 fn editors() -> impl Iterator<Item = Harness<Fenlune>> {
     [None, Some("源码视图"), Some("分栏模式")]
@@ -30,16 +30,15 @@ fn undo_to(h: &mut Harness<Fenlune>, expected: &str) {
 fn consecutive_typing_undoes_and_redoes_together_in_every_editor() {
     for mut h in editors() {
         for ch in ["a", "b", "c"] {
-            h.type_text(ch);
-            h.settle();
+            h.type_and_settle(ch);
         }
-        assert_eq!(h.app.tabs.current().document.source, "abc");
+        assert_eq!(h.app.source(), "abc");
         h.advance(Duration::from_secs(2));
         h.type_text("d");
         undo_to(&mut h, "abc");
         undo_to(&mut h, "");
         h.key(Key::Redo);
-        assert_eq!(h.app.tabs.current().document.source, "abc");
+        assert_eq!(h.app.source(), "abc");
     }
 }
 
@@ -49,7 +48,7 @@ fn composition_commit_is_one_step_separate_from_typing_on_both_sides() {
         h.type_text("a");
         h.compose("yue");
         h.compose("yueguang");
-        assert_eq!(h.app.tabs.current().document.source, "a");
+        assert_eq!(h.app.source(), "a");
         h.type_text("月光");
         h.compose("hao");
         h.type_text("好");
@@ -70,7 +69,7 @@ fn cancelled_composition_keeps_the_redo_step() {
         h.compose("");
         assert!(!h.app.tabs.current().document.dirty());
         h.key(Key::Redo);
-        assert_eq!(h.app.tabs.current().document.source, "初稿");
+        assert_eq!(h.app.source(), "初稿");
     }
 }
 
@@ -81,7 +80,7 @@ fn returning_to_the_same_position_starts_a_new_typing_group() {
         h.key(Key::Left);
         h.key(Key::Right);
         h.type_text("b");
-        assert_eq!(h.app.tabs.current().document.source, "ab");
+        assert_eq!(h.app.source(), "ab");
         undo_to(&mut h, "a");
     }
 }
@@ -95,7 +94,7 @@ fn paste_survives_a_following_undo_and_is_removed_in_one_step() {
         h.ctx.input.text.push_str("甲\n\n乙");
         h.shortcut(Shortcut::command('v'));
         h.type_text("b");
-        assert_eq!(h.app.tabs.current().document.source, "a字甲\n\n乙b");
+        assert_eq!(h.app.source(), "a字甲\n\n乙b");
         undo_to(&mut h, "a字甲\n\n乙");
         undo_to(&mut h, "a字");
         undo_to(&mut h, "a");
@@ -110,7 +109,7 @@ fn plain_paste_shortcut_keeps_literal_text_and_its_own_undo_step() {
         h.key(Key::SelectAll);
         h.ctx.input.text.push_str(literal);
         h.shortcut(Shortcut::command('v').shift());
-        assert_eq!(h.app.tabs.current().document.source, literal);
+        assert_eq!(h.app.source(), literal);
         h.type_text("续");
         undo_to(&mut h, literal);
         undo_to(&mut h, "旧文");
@@ -128,7 +127,7 @@ fn formatting_and_switching_tabs_end_the_typing_group() {
         assert_eq!(h.app.tabs.current().editor.view, view);
         h.type_text("b");
         h.click(Role::Button, "引用");
-        assert_eq!(h.app.tabs.current().document.source, "> ab");
+        assert_eq!(h.app.source(), "> ab");
         h.type_text("c");
         undo_to(&mut h, "> ab");
         undo_to(&mut h, "ab");

@@ -1,9 +1,7 @@
 use std::path::Path;
 
-use tempfile::tempdir;
-
 use crate::integration::registry::{Changes, Entry};
-use crate::integration::{Association, Registry, Status};
+use crate::integration::{Association, Status};
 
 use super::{Hive, add, portable, remove};
 
@@ -15,9 +13,8 @@ const REGISTERED: &str = r"Software\RegisteredApplications";
 
 #[test]
 fn icon_refresh_rechecks_ownership_and_preserves_the_default_and_open_command() {
-    let root = tempdir().unwrap();
-    let hive = Hive::new(&root.path().join("图标.dat"));
-    let user = Registry(hive.0);
+    let hive = Hive::new();
+    let user = hive.user;
     let choice = r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.md\UserChoice";
     let mut original = Changes::new(user);
     original
@@ -51,9 +48,8 @@ fn icon_refresh_rechecks_ownership_and_preserves_the_default_and_open_command() 
 
 #[test]
 fn explorer_and_open_with_support_only_markdown_without_changing_windows_defaults() {
-    let root = tempdir().unwrap();
-    let hive = Hive::new(&root.path().join("private.dat"));
-    let user = Registry(hive.0);
+    let hive = Hive::new();
+    let user = hive.user;
     let app = Association::installed(EXE.into());
     let candidate = portable(r"D:\另一位置\Fenlune.exe");
     let extensions = [".md", ".markdown", ".mdown"];
@@ -169,9 +165,8 @@ fn explorer_and_open_with_support_only_markdown_without_changing_windows_default
 
 #[test]
 fn legacy_display_names_migrate_and_roll_back_without_replacing_an_unrelated_handler() {
-    let root = tempdir().unwrap();
-    let hive = Hive::new(&root.path().join("private.dat"));
-    let user = Registry(hive.0);
+    let hive = Hive::new();
+    let user = hive.user;
     let app = Association::installed(EXE.into());
     let class = format!(r"Software\Classes\{ID}");
     let legacy = "Fenlune 安装版";

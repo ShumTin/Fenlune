@@ -271,9 +271,45 @@ impl Cache {
 
 #[cfg(test)]
 mod tests {
-    use cpui::Bitmap;
+    use std::sync::mpsc;
 
-    use super::{BUDGET, Cache, Entry, MAX_ENTRIES, Preview, Source};
+    use cpui::{App, Bitmap, Ui};
+    use cpui_test::Harness;
+
+    use super::{BUDGET, Cache, Entry, MAX_ENTRIES, Preview, Source, Worker};
+
+    struct TwoPictures(Cache);
+
+    impl App for TwoPictures {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            for name in ["甲.png", "乙.png"] {
+                self.0.get(ui, Source::Local(name.into()));
+            }
+        }
+    }
+
+    #[test]
+    fn a_full_image_queue_schedules_a_retry_without_repeating_pending_jobs() {
+        // 由测试控制何时取走第一项，避免依赖解码线程与界面线程的先后顺序。
+        let (jobs, queue) = mpsc::sync_channel(1);
+        let (_done, results) = mpsc::channel();
+        let mut h = Harness::new(TwoPictures(Cache {
+            local: Some(Worker {
+                jobs,
+                results,
+                cancelled: Default::default(),
+            }),
+            ..Cache::default()
+        }));
+        h.settle();
+        assert!(h.output().wake.is_some());
+        for name in ["甲.png", "乙.png"] {
+            assert!(queue.try_recv().unwrap().source == Source::Local(name.into()));
+            h.frame();
+        }
+        assert!(h.output().wake.is_none());
+        assert!(queue.try_recv().is_err());
+    }
 
     #[test]
     fn eviction_protects_visible_and_pending_images_without_waiting_for_a_timer() {

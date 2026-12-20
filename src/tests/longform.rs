@@ -8,7 +8,7 @@ use crate::app::Fenlune;
 use crate::editor::View;
 use crate::style::{BodyWidth, LineSpacing, PageLayout};
 
-use super::select_view;
+use super::{SettledInput, select_view};
 
 #[test]
 fn opening_a_long_document_accepts_the_first_composition_at_the_start() {
@@ -21,10 +21,10 @@ fn opening_a_long_document_accepts_the_first_composition_at_the_start() {
     assert!(h.compose("jiang").ime);
     assert!(!h.app.tabs.current().document.dirty());
     h.type_text("江畔");
-    assert_eq!(h.app.tabs.current().document.source, format!("江畔{text}"));
+    assert_eq!(h.app.source(), format!("江畔{text}"));
     h.key(Key::Undo);
     assert!(!h.app.tabs.current().document.dirty());
-    assert_eq!(h.app.tabs.current().document.source, text);
+    assert_eq!(h.app.source(), text);
     assert_eq!(fs::read_to_string(path).unwrap(), text);
 }
 
@@ -37,7 +37,7 @@ fn opening_and_revisiting_an_evicted_tab_keeps_a_backwards_selection() {
     fs::write(&path, &text).unwrap();
     let start = prefix.len() + "桥边的".len();
     let end = start + "🌙与灯火".len();
-    for view in [View::Live, View::Source, View::Split] {
+    for view in View::EDITABLE {
         let mut app = Fenlune::start(Some(path.clone()));
         let file = app.tabs.current().id;
         app.tabs.current_mut().editor.view = view;
@@ -55,12 +55,9 @@ fn opening_and_revisiting_an_evicted_tab_keeps_a_backwards_selection() {
         assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("🌙与灯火"));
         h.compose("wei");
         h.type_text("微光");
-        assert_eq!(
-            h.app.tabs.current().document.source,
-            format!("{prefix}桥边的微光。")
-        );
+        assert_eq!(h.app.source(), format!("{prefix}桥边的微光。"));
         h.key(Key::Undo);
-        assert_eq!(h.app.tabs.current().document.source, text);
+        assert_eq!(h.app.source(), text);
         assert!(!h.app.tabs.current().document.dirty());
     }
     assert_eq!(fs::read_to_string(path).unwrap(), text);
@@ -103,8 +100,7 @@ fn revising_one_chapter_keeps_the_rest_of_two_long_documents_intact() {
         spacing: LineSpacing::Loose,
     };
     h.settle();
-    h.click(Role::Tab, "大纲");
-    h.settle();
+    h.click_and_settle(Role::Tab, "大纲");
     let second = h
         .all(Role::Link)
         .iter()
@@ -112,21 +108,11 @@ fn revising_one_chapter_keeps_the_rest_of_two_long_documents_intact() {
         .nth(1)
         .unwrap()
         .center();
-    h.click_at(second);
-    h.settle();
-    h.type_text("修");
-    h.settle();
-    assert!(
-        h.app
-            .tabs
-            .current()
-            .document
-            .source
-            .contains(&format!("修## 路线\n\n{section}"))
-    );
-    h.key(Key::Undo);
-    h.settle();
-    assert!(h.app.tabs.current().document.source == source);
+    h.click_at_and_settle(second);
+    h.type_and_settle("修");
+    assert!(h.app.source().contains(&format!("修## 路线\n\n{section}")));
+    h.key_and_settle(Key::Undo);
+    assert!(h.app.source() == source);
     select_view(&mut h, "分栏模式");
     let begin = source.find(section).unwrap();
     h.app
@@ -135,38 +121,29 @@ fn revising_one_chapter_keeps_the_rest_of_two_long_documents_intact() {
         .editor
         .reveal(begin + section.len()..begin);
     h.settle();
-    h.shortcut(Shortcut::command('h'));
-    h.settle();
+    h.shortcut_and_settle(Shortcut::command('h'));
     h.click(Role::Button, "仅在选区");
-    h.type_text("moon");
-    h.settle();
+    h.type_and_settle("moon");
     h.get(Role::Label, "1/1");
-    h.click(Role::Button, "区分大小写");
-    h.settle();
+    h.click_and_settle(Role::Button, "区分大小写");
     h.get(Role::Label, "1/3");
     h.click(Role::TextInput, "替换为");
     h.compose("wan");
     h.type_text("晚月");
-    h.click(Role::Button, "全部替换");
-    h.settle();
+    h.click_and_settle(Role::Button, "全部替换");
     let changed = section
         .replace("moon", "晚月")
         .replace("Moon", "晚月")
         .replace("MOON", "晚月");
     let expected = source.replace(section, &changed);
-    assert!(h.app.tabs.current().document.source == expected);
-    h.key(Key::Escape);
-    h.settle();
-    h.key(Key::Undo);
-    h.settle();
-    assert!(h.app.tabs.current().document.source == source);
-    h.key(Key::Redo);
-    h.settle();
-    h.shortcut(Shortcut::new(Key::Left).alt());
-    h.settle();
+    assert!(h.app.source() == expected);
+    h.key_and_settle(Key::Escape);
+    h.key_and_settle(Key::Undo);
+    assert!(h.app.source() == source);
+    h.key_and_settle(Key::Redo);
+    h.shortcut_and_settle(Shortcut::new(Key::Left).alt());
     assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("原处🌙"));
-    h.shortcut(Shortcut::command('s'));
-    h.settle();
+    h.shortcut_and_settle(Shortcut::command('s'));
     assert!(!h.app.tabs.current().document.dirty());
     assert!(
         fs::read_to_string(&primary).unwrap()
@@ -174,15 +151,14 @@ fn revising_one_chapter_keeps_the_rest_of_two_long_documents_intact() {
     );
     assert!(fs::read_to_string(&reference).unwrap() == long);
     assert_eq!(fs::read(&image).unwrap(), png.png());
-    h.shortcut(Shortcut::command('w'));
-    h.settle();
+    h.shortcut_and_settle(Shortcut::command('w'));
     assert_eq!(
         h.app.tabs.current().document.path.as_ref(),
         Some(&reference)
     );
     h.app.tabs.open(&primary, View::Read).unwrap();
     h.settle();
-    assert!(h.app.tabs.current().document.source == expected);
+    assert!(h.app.source() == expected);
     assert!(!h.app.tabs.current().document.dirty());
     assert_eq!(h.app.tabs.pages.len(), 2);
 }

@@ -42,7 +42,6 @@ enum Action {
 }
 
 struct Item {
-    label: &'static str,
     icon: Icon,
     binding: Binding,
     command: EditCommand,
@@ -51,31 +50,26 @@ struct Item {
 fn insertions() -> [Item; 5] {
     [
         Item {
-            label: "插入表格",
             icon: Icon::TABLE,
             binding: Binding::Table,
             command: EditCommand::Insert(Insert::Table),
         },
         Item {
-            label: "插入代码块",
             icon: Icon::BRACES,
             binding: Binding::Code,
             command: EditCommand::Insert(Insert::Code),
         },
         Item {
-            label: "插入行内公式",
             icon: Icon::SIGMA,
             binding: Binding::InlineFormula,
             command: EditCommand::Format(Mark::Inline("$")),
         },
         Item {
-            label: "插入公式块",
             icon: Icon::SIGMA,
             binding: Binding::Formula,
             command: EditCommand::Insert(Insert::Formula),
         },
         Item {
-            label: "分隔线",
             icon: Icon::TEXT_ALIGN_CENTER,
             binding: Binding::Rule,
             command: EditCommand::Insert(Insert::Rule),
@@ -86,31 +80,26 @@ fn insertions() -> [Item; 5] {
 fn formats() -> [Item; 5] {
     [
         Item {
-            label: "粗体",
             icon: Icon::BOLD,
             binding: Binding::Bold,
             command: EditCommand::Format(Mark::Inline("**")),
         },
         Item {
-            label: "斜体",
             icon: Icon::ITALIC,
             binding: Binding::Italic,
             command: EditCommand::Format(Mark::Inline("*")),
         },
         Item {
-            label: "删除线",
             icon: Icon::STRIKETHROUGH,
             binding: Binding::Strike,
             command: EditCommand::Format(Mark::Inline("~~")),
         },
         Item {
-            label: "行内代码",
             icon: Icon::CODE_XML,
             binding: Binding::InlineCode,
             command: EditCommand::Format(Mark::Inline("`")),
         },
         Item {
-            label: "高亮",
             icon: Icon::HIGHLIGHTER,
             binding: Binding::Highlight,
             command: EditCommand::Format(Mark::Inline("==")),
@@ -189,11 +178,7 @@ fn paragraphs(ui: &mut Ui<'_>, context: &Context<'_>) -> Option<EditCommand> {
         }
         let selected = current == Some(mark);
         if menu_row(ui, selected.then_some(Icon::CHECK), |ui| {
-            let shortcut = binding.key(ui);
-            let button = icon
-                .menu(ui, label)
-                .when_some(shortcut, |item, key| item.shortcut(key))
-                .disabled(disabled);
+            let button = binding.labeled_menu(ui, icon, label).disabled(disabled);
             if selected {
                 button.aria_description("当前段落类型").clicked()
             } else {
@@ -212,7 +197,11 @@ fn commands(ui: &mut Ui<'_>, items: &[Item]) -> Option<EditCommand> {
     let stacked = ui.window_size().0 < 400. * ui.theme().text_scale;
     for item in items {
         let shortcut = item.binding.key(ui);
-        let button = item.icon.menu(ui, item.label);
+        let label = match item.binding {
+            Binding::Table => "插入表格",
+            binding => binding.label(),
+        };
+        let button = item.icon.menu(ui, label);
         let button = match shortcut {
             Some(key) if stacked => button.description(key),
             Some(key) => button.shortcut(key),
@@ -543,7 +532,7 @@ impl Editor {
             return Some(EditCommand::Lines(action));
         }
         if super::paste::displaced_text(ui) {
-            return self.shortcut(ui);
+            return Self::shortcut(ui);
         }
         if ui.input().shortcuts.contains(&Binding::Code.key(ui)?)
             && ui.key_pressed_on(&self.editing_field()?, Key::Copy)
@@ -561,7 +550,7 @@ impl Editor {
             && self.editing_field().is_some_and(|field| field.focused())
     }
 
-    pub(crate) fn shortcut(&self, ui: &Ui<'_>) -> Option<EditCommand> {
+    pub(crate) fn shortcut(ui: &Ui<'_>) -> Option<EditCommand> {
         if Binding::Link.pressed(ui) {
             return Some(EditCommand::Link);
         }

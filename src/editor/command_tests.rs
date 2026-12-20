@@ -1,7 +1,7 @@
 use cpui::{Key, Shortcut};
 use cpui_test::Role;
 
-use crate::tests::{draft, select_view};
+use crate::tests::{SettledInput, draft, select_view};
 
 use super::View;
 
@@ -12,7 +12,7 @@ fn disabling_continuation_keeps_empty_exits_and_code_indentation() {
         h.app.tabs.editing.continue_lists = false;
         h.key(Key::Enter);
         h.type_text("续");
-        assert_eq!(h.app.tabs.current().document.source, format!("{raw}\n续"));
+        assert_eq!(h.app.source(), format!("{raw}\n续"));
     }
     for (raw, expected) in [
         ("- ", ""),
@@ -22,9 +22,9 @@ fn disabling_continuation_keeps_empty_exits_and_code_indentation() {
         let mut h = draft(raw);
         h.app.tabs.editing.continue_lists = false;
         h.key(Key::Enter);
-        assert_eq!(h.app.tabs.current().document.source, expected);
+        assert_eq!(h.app.source(), expected);
         h.key(Key::Undo);
-        assert_eq!(h.app.tabs.current().document.source, raw);
+        assert_eq!(h.app.source(), raw);
     }
     let mut h = draft("```md\n  - 代码\n```");
     h.app.tabs.editing.continue_lists = false;
@@ -36,32 +36,39 @@ fn disabling_continuation_keeps_empty_exits_and_code_indentation() {
     h.settle();
     h.key(Key::Enter);
     h.type_text("续");
-    assert_eq!(
-        h.app.tabs.current().document.source,
-        "```md\n  - 代码\n  续\n```"
-    );
+    assert_eq!(h.app.source(), "```md\n  - 代码\n  续\n```");
 }
 
 #[test]
-fn tab_indentation_keeps_the_source_until_a_command_and_undoes_as_one_edit() {
-    for view in [View::Live, View::Split, View::Source] {
-        let raw = "第一行\n  第二行\n末行";
-        let mut h = draft(raw);
-        let editor = &mut h.app.tabs.current_mut().editor;
-        editor.view = view;
-        editor.reveal(0..raw.find("末行").unwrap());
-        h.settle();
-        h.key(Key::Tab);
-        let indented = "\t第一行\n\t  第二行\n末行";
-        assert_eq!(h.app.tabs.current().document.source, indented, "{view:?}");
-        h.settle();
-        assert_eq!(h.app.tabs.current().document.source, indented);
-        h.shortcut(Shortcut::new(Key::Tab).shift());
-        assert_eq!(h.app.tabs.current().document.source, raw);
-        h.key(Key::Undo);
-        assert_eq!(h.app.tabs.current().document.source, indented);
-        h.key(Key::Undo);
-        assert_eq!(h.app.tabs.current().document.source, raw);
+fn tab_indents_whole_lines_in_both_directions_as_one_edit() {
+    let raw = "第一行\n  第二行\n末行";
+    let indented = "\t第一行\n\t  第二行\n末行";
+    let end = raw.find("末行").unwrap();
+    for view in View::EDITABLE {
+        for selection in [0..end, end..0] {
+            let mut h = draft(raw);
+            let editor = &mut h.app.tabs.current_mut().editor;
+            editor.view = view;
+            editor.reveal(selection.clone());
+            h.settle();
+            h.key(Key::Tab);
+            assert_eq!(h.app.source(), indented, "{view:?} {selection:?}");
+            h.settle();
+            assert_eq!(h.app.source(), indented);
+            h.key(Key::Undo);
+            assert_eq!(h.app.source(), raw);
+            h.key(Key::Redo);
+            h.shortcut(Shortcut::new(Key::Tab).shift());
+            assert_eq!(h.app.source(), raw);
+            h.shortcut(Shortcut::new(Key::Tab).shift());
+            assert_eq!(h.app.source(), "第一行\n第二行\n末行");
+            h.key(Key::Undo);
+            assert_eq!(h.app.source(), raw);
+            h.key(Key::Undo);
+            assert_eq!(h.app.source(), indented);
+            h.key(Key::Undo);
+            assert_eq!(h.app.source(), raw);
+        }
     }
 }
 
@@ -78,49 +85,19 @@ fn fenced_code_preserves_real_tabs_across_enter_and_outdent() {
     h.key(Key::Tab);
     h.key(Key::Enter);
     h.type_text("n");
-    assert_eq!(
-        h.app.tabs.current().document.source,
-        "~~~rust\n\t  let n = 1;\n\t  n\n~~~"
-    );
+    assert_eq!(h.app.source(), "~~~rust\n\t  let n = 1;\n\t  n\n~~~");
     h.shortcut(Shortcut::new(Key::Tab).shift());
-    assert_eq!(
-        h.app.tabs.current().document.source,
-        "~~~rust\n\t  let n = 1;\n  n\n~~~"
-    );
+    assert_eq!(h.app.source(), "~~~rust\n\t  let n = 1;\n  n\n~~~");
 }
 
 #[test]
-fn tab_indentation_round_trips_backwards_selections_without_changing_list_or_table_navigation() {
-    for view in [View::Live, View::Split, View::Source] {
-        let raw = "第一行\n  第二行\n末行";
-        let mut h = draft(raw);
-        let editor = &mut h.app.tabs.current_mut().editor;
-        editor.view = view;
-        editor.reveal(raw.find("末行").unwrap()..0);
-        h.settle();
-        h.key(Key::Tab);
-        let indented = "\t第一行\n\t  第二行\n末行";
-        assert_eq!(h.app.tabs.current().document.source, indented, "{view:?}");
-        h.key(Key::Undo);
-        assert_eq!(h.app.tabs.current().document.source, raw);
-        h.key(Key::Redo);
-        h.shortcut(Shortcut::new(Key::Tab).shift());
-        assert_eq!(h.app.tabs.current().document.source, raw);
-        h.shortcut(Shortcut::new(Key::Tab).shift());
-        assert_eq!(h.app.tabs.current().document.source, "第一行\n第二行\n末行");
-    }
-    let mut h = draft("- 甲\n- 乙");
-    h.key(Key::Tab);
-    assert_eq!(h.app.tabs.current().document.source, "- 甲\n  - 乙");
+fn tab_moves_between_header_cells_instead_of_indenting_the_row() {
     let mut h = draft("| 甲 | 乙 |\n| --- | --- |");
     h.app.tabs.current_mut().editor.jump(2);
     h.settle();
     h.key(Key::Tab);
     h.type_text("新");
-    assert_eq!(
-        h.app.tabs.current().document.source,
-        "| 甲 | 乙新 |\n| --- | --- |"
-    );
+    assert_eq!(h.app.source(), "| 甲 | 乙新 |\n| --- | --- |");
 }
 
 #[test]
@@ -134,12 +111,12 @@ fn list_button_removes_one_recognized_marker_and_undo_restores_it() {
     ] {
         let mut h = draft(raw);
         h.click(Role::Button, "无序列表");
-        assert_eq!(h.app.tabs.current().document.source, plain, "{raw:?}");
+        assert_eq!(h.app.source(), plain, "{raw:?}");
         h.key(Key::Undo);
-        assert_eq!(h.app.tabs.current().document.source, raw);
+        assert_eq!(h.app.source(), raw);
         h.key(Key::Redo);
         h.type_text("末");
-        assert_eq!(h.app.tabs.current().document.source, format!("{plain}末"));
+        assert_eq!(h.app.source(), format!("{plain}末"));
     }
 }
 
@@ -150,10 +127,10 @@ fn mixed_list_selection_preserves_existing_markers_blank_lines_and_code() {
     select_view(&mut h, "源码视图");
     h.key(Key::SelectAll);
     h.click(Role::Button, "无序列表");
-    assert_eq!(h.app.tabs.current().document.source, format!("- {raw}"));
+    assert_eq!(h.app.source(), format!("- {raw}"));
     assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some(raw));
     h.key(Key::Undo);
-    assert_eq!(h.app.tabs.current().document.source, raw);
+    assert_eq!(h.app.source(), raw);
 }
 
 #[test]
@@ -170,13 +147,13 @@ fn live_enter_continues_the_current_item_and_exits_an_empty_one() {
     ] {
         let mut h = draft(raw);
         h.key(Key::Enter);
-        assert_eq!(h.app.tabs.current().document.source, after_enter, "{raw:?}");
+        assert_eq!(h.app.source(), after_enter, "{raw:?}");
         h.key(Key::Enter);
-        assert_eq!(h.app.tabs.current().document.source, after_exit);
+        assert_eq!(h.app.source(), after_exit);
         h.key(Key::Undo);
-        assert_eq!(h.app.tabs.current().document.source, after_enter);
+        assert_eq!(h.app.source(), after_enter);
         h.key(Key::Undo);
-        assert_eq!(h.app.tabs.current().document.source, raw);
+        assert_eq!(h.app.source(), raw);
         assert_eq!(h.app.tabs.current().editor.view, View::Live);
     }
 }
@@ -187,55 +164,80 @@ fn splitting_a_nested_item_keeps_the_suffix_and_caret_on_the_new_item() {
     h.key(Key::Left);
     h.key(Key::Enter);
     h.type_text("新");
-    assert_eq!(
-        h.app.tabs.current().document.source,
-        "- 甲\n  * 乙\n  * 新丙"
-    );
+    assert_eq!(h.app.source(), "- 甲\n  * 乙\n  * 新丙");
 }
 
 #[test]
 fn tab_indents_the_current_line_in_every_editor_without_moving_focus() {
-    for view in [View::Live, View::Split, View::Source] {
+    for view in View::EDITABLE {
         let mut h = draft("");
         h.app.tabs.current_mut().editor.view = view;
         h.app.tabs.current_mut().editor.activate();
         h.settle();
         h.key(Key::Tab);
         h.type_text("第一行");
-        assert_eq!(h.app.tabs.current().document.source, "\t第一行", "{view:?}");
+        assert_eq!(h.app.source(), "\t第一行", "{view:?}");
         h.shortcut(Shortcut::new(Key::Tab).shift());
         h.type_text("。\n甲乙");
         h.key(Key::Left);
         h.key(Key::Tab);
         h.type_text("🌙");
-        assert_eq!(
-            h.app.tabs.current().document.source,
-            "第一行。\n\t甲🌙乙",
-            "{view:?}"
-        );
+        assert_eq!(h.app.source(), "第一行。\n\t甲🌙乙", "{view:?}");
     }
 }
 
 #[test]
-fn tab_shifts_selected_lines_once_and_keeps_the_trailing_line_outside() {
-    let raw = "前言\n\n```rs\n甲🌙\n  乙\n丙\n```";
-    let start = raw.find('🌙').unwrap();
-    let end = raw.find('丙').unwrap();
-    for selection in [start..end, end..start] {
-        let mut h = draft(raw);
-        h.app.tabs.current_mut().editor.reveal(selection);
-        h.settle();
-        h.key(Key::Tab);
-        let shifted = "前言\n\n```rs\n\t甲🌙\n\t  乙\n丙\n```";
-        assert_eq!(h.app.tabs.current().document.source, shifted);
-        assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("🌙\n\t  乙\n"));
-        h.key(Key::Undo);
-        assert_eq!(h.app.tabs.current().document.source, raw);
-        h.key(Key::Redo);
-        assert_eq!(h.app.tabs.current().document.source, shifted);
-        h.shortcut(Shortcut::new(Key::Tab).shift());
-        assert_eq!(h.app.tabs.current().document.source, raw);
-        assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("🌙\n  乙\n"));
+fn tab_shifts_only_selected_code_or_list_lines_and_preserves_selection_direction() {
+    for (raw, selected, indented, copied, [forward, backward]) in [
+        (
+            "前言\n\n```rs\n甲🌙\n  乙\n丙\n```",
+            "🌙\n  乙\n",
+            "前言\n\n```rs\n\t甲🌙\n\t  乙\n丙\n```",
+            "🌙\n\t  乙\n",
+            ["🌙\n  乙\n丙", "\n  乙\n"],
+        ),
+        (
+            "- 甲\n- 乙\n- 丙\n- 丁",
+            "乙\n- 丙",
+            "- 甲\n  - 乙\n  - 丙\n- 丁",
+            "乙\n  - 丙",
+            ["乙\n- 丙\n", "\n- 丙"],
+        ),
+        (
+            "1) 甲\n2) 乙\n3) 丙\n4) 丁",
+            "2) 乙\n3) 丙\n",
+            "1) 甲\n   2) 乙\n   3) 丙\n4) 丁",
+            "   2) 乙\n   3) 丙\n",
+            ["2) 乙\n3) 丙\n4) ", "乙\n3) 丙\n"],
+        ),
+    ] {
+        let start = raw.find(selected).unwrap();
+        let end = start + selected.len();
+        for (selection, extended) in [(start..end, forward), (end..start, backward)] {
+            let mut h = draft(raw);
+            h.app.tabs.current_mut().editor.reveal(selection.clone());
+            h.settle();
+            h.key(Key::Tab);
+            assert_eq!(h.app.source(), indented, "{selection:?}");
+            assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some(copied));
+            h.key(Key::Undo);
+            assert_eq!(h.app.source(), raw);
+            assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some(selected));
+            h.key(Key::Redo);
+            assert_eq!(h.app.source(), indented);
+            h.shortcut(Shortcut::new(Key::Tab).shift());
+            assert_eq!(h.app.source(), raw);
+            assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some(selected));
+
+            // 正选向后扩展，反选从开头收缩。有序列表标记和分隔空格合为一步。
+            h.shortcut(Shortcut::new(Key::Right).shift());
+            assert_eq!(
+                h.key(Key::Copy).clipboard.as_deref(),
+                Some(extended),
+                "{raw:?} {selection:?}"
+            );
+            assert_eq!(h.app.tabs.current().editor.view, View::Live);
+        }
     }
 }
 
@@ -245,9 +247,9 @@ fn shift_tab_handles_hard_tabs_short_indents_and_unindented_text() {
     select_view(&mut h, "源码视图");
     h.key(Key::SelectAll);
     h.shortcut(Shortcut::new(Key::Tab).shift());
-    assert_eq!(h.app.tabs.current().document.source, "甲\n乙\n丙\n丁");
+    assert_eq!(h.app.source(), "甲\n乙\n丙\n丁");
     h.key(Key::Undo);
-    assert_eq!(h.app.tabs.current().document.source, "\t甲\n 乙\n丙\n   丁");
+    assert_eq!(h.app.source(), "\t甲\n 乙\n丙\n   丁");
 }
 
 #[test]
@@ -256,68 +258,18 @@ fn tab_nests_and_shift_tab_restores_a_list_item_without_losing_focus() {
         ("- 甲\n- 乙", "- 甲\n  - 乙"),
         ("1. 甲\n2. 乙", "1. 甲\n   2. 乙"),
         ("> + 甲\n> + 乙", "> + 甲\n>   + 乙"),
+        ("9) 甲\n10) 乙", "9) 甲\n   10) 乙"),
+        ("1. 甲\n+ 乙", "1. 甲\n   + 乙"),
+        ("- 甲\n1. 乙", "- 甲\n  1. 乙"),
     ] {
         let mut h = draft(raw);
         h.key(Key::Tab);
-        assert_eq!(h.app.tabs.current().document.source, nested);
+        assert_eq!(h.app.source(), nested, "{raw:?}");
         h.shortcut(Shortcut::new(Key::Tab).shift());
+        assert_eq!(h.app.source(), raw);
         h.type_text("丙");
-        assert_eq!(h.app.tabs.current().document.source, format!("{raw}丙"));
+        assert_eq!(h.app.source(), format!("{raw}丙"));
     }
-}
-
-#[test]
-fn tab_moves_selected_items_once_and_preserves_both_selection_directions() {
-    let raw = "- 甲\n- 乙\n- 丙\n- 丁";
-    let nested = "- 甲\n  - 乙\n  - 丙\n- 丁";
-    let start = raw.find('乙').unwrap();
-    let end = raw.find('丙').unwrap() + '丙'.len_utf8();
-    for selection in [start..end, end..start] {
-        let mut h = draft(raw);
-        h.app.tabs.current_mut().editor.reveal(selection.clone());
-        h.settle();
-        h.key(Key::Tab);
-        assert_eq!(h.app.tabs.current().document.source, nested);
-        assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("乙\n  - 丙"));
-        h.key(Key::Undo);
-        assert_eq!(h.app.tabs.current().document.source, raw);
-        assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("乙\n- 丙"));
-        h.key(Key::Redo);
-        assert_eq!(h.app.tabs.current().document.source, nested);
-        h.shortcut(Shortcut::new(Key::Tab).shift());
-        assert_eq!(h.app.tabs.current().document.source, raw);
-        h.shortcut(Shortcut::new(Key::Right).shift());
-        let expected = if selection.start < selection.end {
-            "乙\n- 丙\n"
-        } else {
-            "\n- 丙"
-        };
-        assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some(expected));
-        assert_eq!(h.app.tabs.current().editor.view, View::Live);
-    }
-}
-
-#[test]
-fn list_indentation_excludes_the_line_at_the_selection_end() {
-    let raw = "1) 甲\n2) 乙\n3) 丙\n4) 丁";
-    let mut h = draft(raw);
-    h.app
-        .tabs
-        .current_mut()
-        .editor
-        .reveal(raw.find("2)").unwrap()..raw.find("4)").unwrap());
-    h.settle();
-    h.key(Key::Tab);
-    assert_eq!(
-        h.app.tabs.current().document.source,
-        "1) 甲\n   2) 乙\n   3) 丙\n4) 丁"
-    );
-    assert_eq!(
-        h.key(Key::Copy).clipboard.as_deref(),
-        Some("   2) 乙\n   3) 丙\n")
-    );
-    h.shortcut(Shortcut::new(Key::Tab).shift());
-    assert_eq!(h.app.tabs.current().document.source, raw);
 }
 
 #[test]
@@ -327,10 +279,10 @@ fn tab_in_mixed_selection_preserves_non_list_text_and_quote_prefixes() {
     let mut h = draft(raw);
     h.key(Key::SelectAll);
     h.key(Key::Tab);
-    assert_eq!(h.app.tabs.current().document.source, nested);
+    assert_eq!(h.app.source(), nested);
     assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some(nested));
     h.shortcut(Shortcut::new(Key::Tab).shift());
-    assert_eq!(h.app.tabs.current().document.source, raw);
+    assert_eq!(h.app.source(), raw);
     assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some(raw));
 }
 
@@ -342,9 +294,9 @@ fn shift_tab_dedents_to_the_parent_even_when_markers_have_different_widths() {
     ] {
         let mut h = draft(raw);
         h.shortcut(Shortcut::new(Key::Tab).shift());
-        assert_eq!(h.app.tabs.current().document.source, plain);
+        assert_eq!(h.app.source(), plain);
         h.type_text("末");
-        assert_eq!(h.app.tabs.current().document.source, format!("{plain}末"));
+        assert_eq!(h.app.source(), format!("{plain}末"));
     }
 }
 
@@ -359,32 +311,14 @@ fn tab_keeps_the_selected_subtree_together_without_turning_lists_into_code() {
         .reveal(raw.find('乙').unwrap()..raw.len());
     h.settle();
     h.key(Key::Tab);
-    assert_eq!(
-        h.app.tabs.current().document.source,
-        "- 甲\n  - 乙\n    1. 子\n  - 丙"
-    );
+    assert_eq!(h.app.source(), "- 甲\n  - 乙\n    1. 子\n  - 丙");
     h.shortcut(Shortcut::new(Key::Tab).shift());
-    assert_eq!(h.app.tabs.current().document.source, raw);
+    assert_eq!(h.app.source(), raw);
 
     let mut h = draft("10. 甲");
     h.key(Key::Tab);
     h.key(Key::Enter);
-    assert!(h.app.tabs.current().document.source.ends_with("11. "));
-}
-
-#[test]
-fn tab_follows_the_width_of_the_previous_sibling() {
-    for (raw, nested) in [
-        ("9) 甲\n10) 乙", "9) 甲\n   10) 乙"),
-        ("1. 甲\n+ 乙", "1. 甲\n   + 乙"),
-        ("- 甲\n1. 乙", "- 甲\n  1. 乙"),
-    ] {
-        let mut h = draft(raw);
-        h.key(Key::Tab);
-        assert_eq!(h.app.tabs.current().document.source, nested);
-        h.shortcut(Shortcut::new(Key::Tab).shift());
-        assert_eq!(h.app.tabs.current().document.source, raw);
-    }
+    assert!(h.app.source().ends_with("11. "));
 }
 
 #[test]
@@ -398,7 +332,7 @@ fn shift_tab_never_treats_a_parent_marker_as_indentation() {
         let mut h = draft(raw);
         h.key(Key::SelectAll);
         h.shortcut(Shortcut::new(Key::Tab).shift());
-        assert_eq!(h.app.tabs.current().document.source, raw);
+        assert_eq!(h.app.source(), raw);
     }
 }
 
@@ -406,9 +340,9 @@ fn shift_tab_never_treats_a_parent_marker_as_indentation() {
 fn empty_nested_item_leaves_one_level_without_erasing_the_parent() {
     let mut h = draft("- 甲\n  - 乙\n  - ");
     h.key(Key::Enter);
-    assert_eq!(h.app.tabs.current().document.source, "- 甲\n  - 乙\n- ");
+    assert_eq!(h.app.source(), "- 甲\n  - 乙\n- ");
     h.key(Key::Enter);
-    assert_eq!(h.app.tabs.current().document.source, "- 甲\n  - 乙\n");
+    assert_eq!(h.app.source(), "- 甲\n  - 乙\n");
 }
 
 #[test]
@@ -416,20 +350,18 @@ fn typing_three_backticks_opens_two_lines_and_enter_stays_inside() {
     let mut h = draft("");
     h.type_text("`");
     h.type_text("`");
-    assert_eq!(h.app.tabs.current().document.source, "``");
-    h.type_text("`");
-    h.settle();
+    assert_eq!(h.app.source(), "``");
+    h.type_and_settle("`");
     let paired = "```\n```";
-    assert_eq!(h.app.tabs.current().document.source, paired);
+    assert_eq!(h.app.source(), paired);
     let field = h.get(Role::MultilineTextInput, "当前段落");
     assert_eq!(field.node.value(), Some(paired));
     let area = field.rect();
     let first = h.output().ime_area.unwrap();
     assert!(first.x > area.x && first.y < area.y + area.h / 2.);
     h.type_text("powershell");
-    assert_eq!(h.app.tabs.current().document.source, "```powershell\n```");
-    h.key(Key::Enter);
-    h.settle();
+    assert_eq!(h.app.source(), "```powershell\n```");
+    h.key_and_settle(Key::Enter);
     assert_eq!(
         h.get(Role::MultilineTextInput, "当前段落").node.value(),
         Some("```powershell\n\n```")
@@ -438,11 +370,11 @@ fn typing_three_backticks_opens_two_lines_and_enter_stays_inside() {
     assert!(body.y > first.y && (body.x - area.x).abs() < 1.);
     h.type_text("cargo run");
     let raw = "```powershell\ncargo run\n```";
-    assert_eq!(h.app.tabs.current().document.source, raw);
+    assert_eq!(h.app.source(), raw);
     select_view(&mut h, "阅读视图");
     h.get(Role::Label, "cargo run");
     h.get(Role::Label, "powershell");
-    assert_eq!(h.app.tabs.current().document.source, raw);
+    assert_eq!(h.app.source(), raw);
 }
 
 #[test]
@@ -454,19 +386,16 @@ fn paired_fences_preserve_the_following_paragraph_and_undo_as_one_edit() {
     h.settle();
     h.type_text("```");
     let paired = "前文\n\n```\n```\n后文";
-    assert_eq!(h.app.tabs.current().document.source, paired);
+    assert_eq!(h.app.source(), paired);
     h.key(Key::Undo);
-    assert_eq!(h.app.tabs.current().document.source, raw);
+    assert_eq!(h.app.source(), raw);
     h.key(Key::Redo);
-    assert_eq!(h.app.tabs.current().document.source, paired);
+    assert_eq!(h.app.source(), paired);
     h.key(Key::Enter);
     h.type_text("第一行");
     h.key(Key::Enter);
     h.type_text("第二行");
-    assert_eq!(
-        h.app.tabs.current().document.source,
-        "前文\n\n```\n第一行\n第二行\n```\n后文"
-    );
+    assert_eq!(h.app.source(), "前文\n\n```\n第一行\n第二行\n```\n后文");
     h.get(Role::Label, "后文");
 }
 
@@ -476,18 +405,14 @@ fn unclosed_fences_keep_the_first_newline_in_the_active_code_block() {
         let mut h = draft("");
         h.ctx.input.text.push_str(opening);
         h.shortcut(Shortcut::command('v'));
-        h.key(Key::Enter);
-        h.settle();
+        h.key_and_settle(Key::Enter);
         let text = format!("{opening}\n");
         assert_eq!(
             h.get(Role::MultilineTextInput, "当前段落").node.value(),
             Some(text.as_str())
         );
         h.type_text("第一行");
-        assert_eq!(
-            h.app.tabs.current().document.source,
-            format!("{text}第一行")
-        );
+        assert_eq!(h.app.source(), format!("{text}第一行"));
     }
 }
 
@@ -497,18 +422,14 @@ fn longer_fences_stay_matched_without_absorbing_the_text_below() {
     for _ in 0..4 {
         h.type_text("`");
     }
-    assert_eq!(h.app.tabs.current().document.source, "  ````\n  ````");
+    assert_eq!(h.app.source(), "  ````\n  ````");
     h.type_text("md");
     h.key(Key::Enter);
     h.type_text("```");
-    assert_eq!(
-        h.app.tabs.current().document.source,
-        "  ````md\n  ```\n  ````"
-    );
+    assert_eq!(h.app.source(), "  ````md\n  ```\n  ````");
     h.shortcut(Shortcut::command(Key::End));
     h.key(Key::Enter);
-    h.type_text("后文");
-    h.settle();
+    h.type_and_settle("后文");
     assert_eq!(
         h.get(Role::MultilineTextInput, "当前段落").node.value(),
         Some("  后文")
@@ -520,22 +441,22 @@ fn literal_backticks_in_paste_prose_and_existing_code_are_left_alone() {
     let mut h = draft("");
     h.ctx.input.text.push_str("```");
     h.shortcut(Shortcut::command('v'));
-    assert_eq!(h.app.tabs.current().document.source, "```");
+    assert_eq!(h.app.source(), "```");
     for prefix in ["文字 ", "    ", "~~~md\n示例\n", "```md\n示例\n"] {
         let mut h = draft(prefix);
         for _ in 0..3 {
             h.type_text("`");
         }
-        assert_eq!(h.app.tabs.current().document.source, format!("{prefix}```"));
+        assert_eq!(h.app.source(), format!("{prefix}```"));
     }
     let mut h = draft("```rust\n示例\n");
     h.type_text("```");
-    assert_eq!(h.app.tabs.current().document.source, "```rust\n示例\n```");
+    assert_eq!(h.app.source(), "```rust\n示例\n```");
     for view in ["源码视图", "分栏模式"] {
         let mut h = draft("");
         select_view(&mut h, view);
         h.type_text("```");
-        assert_eq!(h.app.tabs.current().document.source, "```");
+        assert_eq!(h.app.source(), "```");
     }
 }
 
@@ -551,14 +472,11 @@ fn fenced_code_rejects_formatting_and_continues_only_indentation() {
     h.settle();
     for action in ["加粗", "引用", "无序列表"] {
         h.click(Role::Button, action);
-        assert_eq!(h.app.tabs.current().document.source, raw, "{action}");
+        assert_eq!(h.app.source(), raw, "{action}");
     }
     h.key(Key::Enter);
     h.type_text("下一行");
-    assert_eq!(
-        h.app.tabs.current().document.source,
-        "```md\n  - 示例\n  下一行\n```"
-    );
+    assert_eq!(h.app.source(), "```md\n  - 示例\n  下一行\n```");
 }
 
 #[test]
@@ -567,10 +485,10 @@ fn inline_code_wraps_embedded_backticks_and_toggles_without_losing_text() {
         let mut h = draft(raw);
         h.key(Key::SelectAll);
         h.click(Role::Button, "行内代码");
-        assert_eq!(h.app.tabs.current().document.source, wrapped);
+        assert_eq!(h.app.source(), wrapped);
         assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some(raw));
         h.click(Role::Button, "行内代码");
-        assert_eq!(h.app.tabs.current().document.source, raw);
+        assert_eq!(h.app.source(), raw);
     }
 }
 
@@ -580,16 +498,16 @@ fn emphasis_inside_inline_code_leaves_the_literal_unchanged() {
     let mut h = draft(raw);
     h.key(Key::Left);
     h.click(Role::Button, "加粗");
-    assert_eq!(h.app.tabs.current().document.source, raw);
+    assert_eq!(h.app.source(), raw);
 }
 
 #[test]
 fn plain_break_does_not_continue_markup_in_source_or_on_shift_enter() {
     let mut h = draft("- 甲");
     h.shortcut(Shortcut::new(Key::Enter).shift());
-    assert_eq!(h.app.tabs.current().document.source, "- 甲\n");
+    assert_eq!(h.app.source(), "- 甲\n");
     h.key(Key::Undo);
     select_view(&mut h, "源码视图");
     h.key(Key::Enter);
-    assert_eq!(h.app.tabs.current().document.source, "- 甲\n");
+    assert_eq!(h.app.source(), "- 甲\n");
 }

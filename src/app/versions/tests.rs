@@ -248,50 +248,53 @@ fn a_damaged_snapshot_does_not_block_reading_the_rest() {
     assert_eq!(archive.read(entries[1]).unwrap(), "完整");
 }
 
+#[track_caller]
+fn checked_comparison(old: &str, current: &str, changes: (usize, usize)) -> Comparison {
+    let diff = Comparison::new(old.into(), current.into());
+    assert_eq!((diff.added, diff.removed), changes);
+    let mut before = old.split_inclusive('\n').enumerate();
+    let mut after = current.split_inclusive('\n').enumerate();
+    for index in 0..diff.rows {
+        let row = diff.row(index);
+        assert!(row.before.is_some() || row.after.is_some());
+        assert_eq!(
+            row.changed,
+            row.before.as_ref().map(|line| line.text) != row.after.as_ref().map(|line| line.text)
+        );
+        if let Some(line) = row.before {
+            assert_eq!(before.next(), Some((line.number - 1, line.text)));
+        }
+        if let Some(line) = row.after {
+            assert_eq!(after.next(), Some((line.number - 1, line.text)));
+        }
+    }
+    assert!(before.next().is_none() && after.next().is_none());
+    diff
+}
+
 #[test]
 fn line_diff_is_lossless_for_blank_lines_unicode_and_missing_final_newline() {
-    for (old, current) in [
-        ("月光\n旧段落\n\n末行", "开头\n月光\n新段落\n\n末行\n"),
-        ("", "只有新增\n"),
-        ("只删除", ""),
-        ("", ""),
-        ("原文\n", "原文\n"),
+    for (old, current, changes) in [
+        (
+            "月光\n旧段落\n\n末行",
+            "开头\n月光\n新段落\n\n末行\n",
+            (3, 2),
+        ),
+        ("", "只有新增\n", (1, 0)),
+        ("只删除", "", (0, 1)),
+        ("", "", (0, 0)),
+        ("原文\n", "原文\n", (0, 0)),
     ] {
-        let diff = Comparison::new(old.into(), current.into());
-        let mut before = String::new();
-        let mut after = String::new();
-        let mut added = 0;
-        let mut removed = 0;
-        for index in 0..diff.rows {
-            let row = diff.row(index);
-            assert!(row.before.is_some() || row.after.is_some());
-            if !row.changed {
-                assert_eq!(
-                    row.before.as_ref().unwrap().text,
-                    row.after.as_ref().unwrap().text
-                );
-            }
-            if let Some(line) = row.before {
-                before.push_str(line.text);
-                removed += usize::from(row.changed);
-            }
-            if let Some(line) = row.after {
-                after.push_str(line.text);
-                added += usize::from(row.changed);
-            }
-        }
-        assert_eq!(before, old);
-        assert_eq!(after, current);
-        assert_eq!((diff.added, diff.removed), (added, removed));
-        assert_eq!(diff.added == 0 && diff.removed == 0, old == current);
+        checked_comparison(old, current, changes);
     }
 }
 
 #[test]
 fn comparison_aligns_replacements_and_resumes_independent_line_numbers() {
-    let diff = Comparison::new(
-        "旧行\n不再保留\n正文\n\n末尾".into(),
-        "新行\n正文\n\n插入一\n插入二\n末尾".into(),
+    let diff = checked_comparison(
+        "旧行\n不再保留\n正文\n\n末尾",
+        "新行\n正文\n\n插入一\n插入二\n末尾",
+        (3, 2),
     );
     let rows = (0..diff.rows)
         .map(|i| {
@@ -315,25 +318,4 @@ fn comparison_aligns_replacements_and_resumes_independent_line_numbers() {
             (Some(5), Some(6), false),
         ]
     );
-    assert_eq!((diff.added, diff.removed), (3, 2));
-}
-
-#[test]
-fn the_201st_saved_version_prunes_only_this_documents_oldest_file() {
-    let dir = tempdir().unwrap();
-    let root = dir.path().join("history");
-    let path = dir.path().join("卷一.md");
-    let other = dir.path().join("卷二.md");
-    let settings = Settings::default();
-    let start = at(6, 0, 0);
-    store::save(&root, &other, "另一篇", settings, start).unwrap();
-    for number in 1..=201 {
-        let body = format!("第 {number} 份");
-        store::save(&root, &path, &body, settings, start + number * 5 * MINUTE).unwrap();
-    }
-    let kept = versions(&root, &path);
-    assert_eq!(kept.len(), 200);
-    assert_eq!(kept.first().unwrap().1, "第 201 份");
-    assert_eq!(kept.last().unwrap().1, "第 2 份");
-    assert_eq!(versions(&root, &other), [(start, "另一篇".to_owned())]);
 }

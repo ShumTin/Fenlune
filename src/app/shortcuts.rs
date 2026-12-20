@@ -1,4 +1,6 @@
-use cpui::{Action, Key, KeyCode, Keymap, Shortcut, Ui};
+use cpui::{Action, Element, Key, KeyCode, Keymap, MenuItem, Shortcut, Ui};
+
+use crate::style::Icon;
 
 use self::Group::{All, Cells, File, Format, Text};
 
@@ -287,6 +289,20 @@ impl Binding {
         map.keys(self)
             .next()
             .or_else(|| map.keys(self.shared()?).next())
+    }
+
+    pub fn menu<'u, 'a>(self, ui: &'u mut Ui<'a>, icon: Icon) -> Element<'u, 'a, MenuItem> {
+        self.labeled_menu(ui, icon, self.label())
+    }
+
+    pub fn labeled_menu<'u, 'a>(
+        self,
+        ui: &'u mut Ui<'a>,
+        icon: Icon,
+        label: &str,
+    ) -> Element<'u, 'a, MenuItem> {
+        let shortcut = self.key(ui);
+        icon.menu(ui, label).when_some(shortcut, Element::shortcut)
     }
 
     pub fn hint(self, ui: &Ui<'_>, label: &str) -> String {

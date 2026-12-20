@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 
 use crate::Edition;
 use crate::integration::crypto::digest;
+use crate::integration::http;
 
 use super::check;
 use super::release::{PACKAGE_LIMIT, REPOSITORY, Release, newer};
@@ -147,5 +148,7 @@ fn mismatched_asset_origins_sizes_or_digests_are_rejected_before_download() {
 
 #[test]
 fn cancelled_check_never_requests_a_release() {
+    let before = http::REQUEST_ATTEMPTS.get();
     assert!(check(&AtomicBool::new(true)).is_err());
+    assert_eq!(http::REQUEST_ATTEMPTS.get(), before);
 }

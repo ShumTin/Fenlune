@@ -15,7 +15,7 @@ use crate::app::{Edition, Fenlune};
 use crate::data::DataRoot;
 use crate::document::Document;
 use crate::style;
-use crate::tests::choose_path;
+use crate::tests::{SettledInput, choose_path, prompt_on_quit};
 use crate::workflow::Flow;
 #[cfg(windows)]
 use crate::workflow::Picker;
@@ -48,6 +48,22 @@ fn checkpoint(h: &mut Harness<Fenlune>) {
     let recovery = h.app.recovery.as_mut().unwrap();
     assert!(recovery.scheduled);
     recovery.checkpoint(&h.app.tabs);
+}
+
+fn restore(root: &Path) -> Harness<Fenlune> {
+    let mut h = start(root);
+    h.click_and_settle(Role::Button, "恢复");
+    h
+}
+
+fn two_drafts(root: &Path) -> Harness<Fenlune> {
+    let mut h = start(root);
+    for text in ["第一篇", "第二篇"] {
+        h.shortcut(Shortcut::command('n'));
+        h.type_text(text);
+    }
+    checkpoint(&mut h);
+    h
 }
 
 fn leave_draft(root: &Path, text: &str) {
@@ -88,11 +104,9 @@ fn each_edition_offers_only_its_own_drafts_even_when_both_are_open() {
         (&mut portable, "便携版的未保存内容"),
         (&mut installed, "安装版的未保存内容"),
     ] {
-        h.click(Role::Button, "恢复");
-        h.settle();
-        h.shortcut(Shortcut::command(Key::Tab));
-        h.settle();
-        assert_eq!(h.app.tabs.current().document.source, expected);
+        h.click_and_settle(Role::Button, "恢复");
+        h.shortcut_and_settle(Shortcut::command(Key::Tab));
+        assert_eq!(h.app.source(), expected);
         assert!(h.app.tabs.current().document.dirty());
     }
     let saved = root.join("手动保存.md");
@@ -125,9 +139,7 @@ fn saving_a_recovered_file_suggests_a_separate_copy_next_to_its_source() {
         checkpoint(&mut h);
         drop(h);
 
-        let mut h = start(root);
-        h.click(Role::Button, "恢复");
-        h.settle();
+        let mut h = restore(root);
         h.shortcut(Shortcut::command('s'));
         let dialog = &h.output().file_dialog.as_ref().unwrap().1;
         assert_eq!(dialog.directory.as_deref(), Some(folder.as_path()));
@@ -141,8 +153,7 @@ fn saving_a_recovered_file_suggests_a_separate_copy_next_to_its_source() {
                 .starts_with("夜读.二稿")
         );
         assert!(!copy.exists());
-        choose_path(&mut h, vec![]);
-        h.settle();
+        h.pick_and_settle(vec![]);
         assert!(h.app.tabs.current().document.path.is_none());
         assert!(h.app.tabs.current().document.dirty());
         assert!(!copy.exists());
@@ -151,8 +162,7 @@ fn saving_a_recovered_file_suggests_a_separate_copy_next_to_its_source() {
         let dialog = &h.output().file_dialog.as_ref().unwrap().1;
         let other = folder.join(dialog.file_name.as_deref().unwrap());
         assert!(!other.exists());
-        choose_path(&mut h, vec![other.clone()]);
-        h.settle();
+        h.pick_and_settle(vec![other.clone()]);
         assert_eq!(
             fs::read_to_string(other).unwrap(),
             format!("{original}，月亮🌙")
@@ -175,9 +185,7 @@ fn a_renamed_recovery_keeps_its_new_title_and_image_directory_across_another_exi
     checkpoint(&mut h);
     drop(h);
 
-    let mut h = start(root);
-    h.click(Role::Button, "恢复");
-    h.settle();
+    let mut h = restore(root);
     h.click(Role::TextInput, "文件名");
     h.key(Key::SelectAll);
     h.type_text("改名.二稿");
@@ -186,9 +194,7 @@ fn a_renamed_recovery_keeps_its_new_title_and_image_directory_across_another_exi
     assert_eq!(h.app.tabs.current().name(), "改名.二稿");
     drop(h);
 
-    let mut h = start(root);
-    h.click(Role::Button, "恢复");
-    h.settle();
+    let mut h = restore(root);
     let tab = h.app.tabs.current();
     assert_eq!(tab.name(), "改名.二稿");
     assert!(tab.document.path.is_none());
@@ -223,10 +229,9 @@ fn recovering_outside_an_available_folder_does_not_recreate_it_or_offer_other_fi
         assert!(dialog.directory.is_none());
         let name = Path::new(dialog.file_name.as_deref().unwrap());
         assert_eq!(name.extension().unwrap(), expected);
-        choose_path(&mut h, vec![]);
-        h.settle();
+        h.pick_and_settle(vec![]);
         assert!(!missing.exists());
-        assert_eq!(h.app.tabs.current().document.source, "原始正文");
+        assert_eq!(h.app.source(), "原始正文");
     }
 }
 
@@ -247,9 +252,7 @@ fn recovering_relative_images_keeps_the_original_base_without_reopening_it_for_w
     h.type_text("开头\n\n");
     checkpoint(&mut h);
     drop(h);
-    let mut h = start(root);
-    h.click(Role::Button, "恢复");
-    h.settle();
+    let mut h = restore(root);
     assert!(h.app.tabs.current().document.path.is_none());
     assert_eq!(
         h.app.tabs.current().document.image_base(),
@@ -268,8 +271,7 @@ fn recovering_relative_images_keeps_the_original_base_without_reopening_it_for_w
     fs::create_dir(&dst).unwrap();
     let copy = dst.join("副本.md");
     h.shortcut(Shortcut::command('s'));
-    choose_path(&mut h, vec![copy.clone()]);
-    h.settle();
+    h.pick_and_settle(vec![copy.clone()]);
     assert_eq!(
         fs::read_to_string(copy).unwrap(),
         "开头\n\n![示例|40](../assets/预览.png \"标题\")"
@@ -317,8 +319,7 @@ fn three_drafts_reopen_independently_without_replacing_an_externally_changed_fil
     let mut h = start(root);
     h.shortcut(Shortcut::command('n'));
     assert_eq!(h.app.tabs.pages.len(), 1);
-    h.click(Role::Button, "全部恢复");
-    h.settle();
+    h.click_and_settle(Role::Button, "全部恢复");
     assert_eq!(h.app.tabs.pages.len(), 3);
     for tab in &h.app.tabs.pages {
         assert!(tab.document.dirty());
@@ -326,16 +327,13 @@ fn three_drafts_reopen_independently_without_replacing_an_externally_changed_fil
         assert!(!tab.is_start());
     }
     assert_eq!(fs::read(&recent).unwrap(), paths);
-    h.click(Role::Tab, "未命名 2");
-    h.settle();
-    assert_eq!(h.app.tabs.current().document.source, "第二篇\n\n结尾\n");
-    h.click(Role::Tab, "未命名");
-    h.settle();
+    h.click_and_settle(Role::Tab, "未命名 2");
+    assert_eq!(h.app.source(), "第二篇\n\n结尾\n");
+    h.click_and_settle(Role::Tab, "未命名");
     h.type_text("新");
-    assert_eq!(h.app.tabs.current().document.source, "甲🌙新乙");
-    h.click(Role::Tab, "原始 文稿");
-    h.settle();
-    assert_eq!(h.app.tabs.current().document.source, "补充正文\n");
+    assert_eq!(h.app.source(), "甲🌙新乙");
+    h.click_and_settle(Role::Tab, "原始 文稿");
+    assert_eq!(h.app.source(), "补充正文\n");
     h.shortcut(Shortcut::command('s'));
     let copy = root.join("保存副本.md");
     choose_path(&mut h, vec![copy.clone()]);
@@ -377,8 +375,7 @@ fn opening_a_system_dialog_checkpoints_edits_even_if_the_owner_disappears() {
     let root = dir.path();
     let mut h = start(root);
     h.shortcut(Shortcut::command('n'));
-    h.type_text("刚输入的正文");
-    h.settle();
+    h.type_and_settle("刚输入的正文");
     assert!(h.app.recovery.as_ref().unwrap().scheduled);
     assert!(!directory(root).exists());
     // 离屏窗口没有原生句柄，模拟已排队的选择器在显示前失去所属窗口。
@@ -398,8 +395,7 @@ fn later_escape_and_a_second_interruption_keep_a_single_copy_until_save() {
     let root = dir.path();
     leave_draft(root, "稍后处理");
     let mut h = start(root);
-    h.click(Role::Button, "稍后");
-    h.settle();
+    h.click_and_settle(Role::Button, "稍后");
     assert!(matches!(h.app.flow, Flow::Idle));
     assert!(h.app.tabs.current().is_start());
     assert!(!h.app.close_requested(Window::MAIN));
@@ -407,19 +403,14 @@ fn later_escape_and_a_second_interruption_keep_a_single_copy_until_save() {
     assert!(h.output().close_window);
     drop(h);
     let mut h = start(root);
-    h.key(Key::Escape);
-    h.settle();
+    h.key_and_settle(Key::Escape);
     h.get(Role::Button, "新建文件");
     drop(h);
-    let mut h = start(root);
-    h.click(Role::Button, "恢复");
-    h.settle();
+    let mut h = restore(root);
     h.shortcut(Shortcut::command('s'));
     choose_path(&mut h, vec![]);
     drop(h);
-    let mut h = start(root);
-    h.click(Role::Button, "恢复");
-    h.settle();
+    let mut h = restore(root);
     let copy = root.join("恢复.md");
     h.shortcut(Shortcut::command('s'));
     choose_path(&mut h, vec![copy.clone()]);
@@ -449,14 +440,12 @@ fn two_live_instances_and_a_pending_offer_hold_separate_claims() {
     let mut c = start(root);
     c.get(Role::Button, "恢复");
     assert!(matches!(start(root).app.flow, Flow::Idle));
-    c.click(Role::Button, "恢复");
-    c.settle();
-    assert_eq!(c.app.tabs.current().document.source, "第一个窗口");
+    c.click_and_settle(Role::Button, "恢复");
+    assert_eq!(c.app.source(), "第一个窗口");
     drop(c);
     drop(b);
     let mut h = start(root);
-    h.click(Role::Button, "全部恢复");
-    h.settle();
+    h.click_and_settle(Role::Button, "全部恢复");
     assert_eq!(h.app.tabs.pages.len(), 2);
     assert_ne!(h.app.tabs.pages[0].name(), h.app.tabs.pages[1].name());
     assert_ne!(
@@ -473,17 +462,13 @@ fn discarding_requires_confirmation_and_leaves_other_files_alone() {
     let other = directory(root).join("other.draft");
     fs::write(&other, "无关文件").unwrap();
     let mut h = start(root);
-    h.click(Role::Button, "丢弃…");
-    h.settle();
-    h.click(Role::Button, "取消");
-    h.settle();
+    h.click_and_settle(Role::Button, "丢弃…");
+    h.click_and_settle(Role::Button, "取消");
     h.get(Role::Button, "恢复");
     drop(h);
     let mut h = start(root);
-    h.click(Role::Button, "丢弃…");
-    h.settle();
-    h.click(Role::Button, "确认丢弃");
-    h.settle();
+    h.click_and_settle(Role::Button, "丢弃…");
+    h.click_and_settle(Role::Button, "确认丢弃");
     h.get(Role::Button, "新建文件");
     assert!(matches!(start(root).app.flow, Flow::Idle));
     assert_eq!(fs::read_to_string(other).unwrap(), "无关文件");
@@ -498,8 +483,7 @@ fn normal_exit_with_discard_waits_for_queued_writes() {
     h.shortcut(Shortcut::command('n'));
     h.type_text("不保存");
     checkpoint(&mut h);
-    assert!(!h.app.close_requested(Window::MAIN));
-    h.settle();
+    prompt_on_quit(&mut h);
     h.click(Role::Button, "不保存");
     assert!(h.output().close_window);
     assert_eq!(directory(root).read_dir().unwrap().count(), 0);
@@ -516,15 +500,13 @@ fn worker_wakes_the_app_without_frames_and_does_not_reschedule_unchanged_text() 
     }));
     h.shortcut(Shortcut::command('n'));
     h.type_text("初稿");
-    h.type_text("，定稿");
-    h.settle();
+    h.type_and_settle("，定稿");
     // 模拟最小化后不再绘制，只处理计时和写入完成两次唤醒。
     for _ in 0..2 {
         wakes.recv_timeout(Duration::from_secs(8)).unwrap();
         h.app.recovery.as_mut().unwrap().poll(&h.app.tabs);
     }
-    h.key(Key::Left);
-    h.settle();
+    h.key_and_settle(Key::Left);
     assert!(!h.app.recovery.as_ref().unwrap().scheduled);
     drop(h);
     let pending = store::scan(&directory(dir.path()));
@@ -536,26 +518,29 @@ fn worker_wakes_the_app_without_frames_and_does_not_reschedule_unchanged_text() 
 fn cancelled_bulk_save_only_retires_the_copy_that_was_saved() {
     let dir = tempdir().unwrap();
     let root = dir.path();
-    let mut h = start(root);
-    h.shortcut(Shortcut::command('n'));
-    h.type_text("第一份已保存");
-    h.shortcut(Shortcut::command('n'));
-    h.type_text("第二份仍需保护");
-    checkpoint(&mut h);
+    let mut h = two_drafts(root);
     let file = root.join("第一份.md");
-    assert!(!h.app.close_requested(Window::MAIN));
-    h.settle();
+    prompt_on_quit(&mut h);
     h.click(Role::Button, "全部保存");
     choose_path(&mut h, vec![file.clone()]);
     choose_path(&mut h, vec![]);
     assert!(!h.output().close_window);
+    assert!(matches!(h.app.flow, Flow::Idle));
     assert_eq!(h.app.tabs.pages.len(), 2);
+    assert!(!h.app.tabs.pages[0].document.dirty());
+    assert!(h.app.tabs.current().document.dirty());
+    assert_eq!(h.app.source(), "第二篇");
+    assert_eq!(fs::read_to_string(&file).unwrap(), "第一篇");
+
+    prompt_on_quit(&mut h);
+    h.click(Role::Button, "取消");
+    h.type_text("继续");
+    assert_eq!(h.app.source(), "第二篇继续");
+    checkpoint(&mut h);
     drop(h);
-    assert_eq!(fs::read_to_string(file).unwrap(), "第一份已保存");
-    let mut h = start(root);
-    h.click(Role::Button, "恢复");
-    h.settle();
-    assert_eq!(h.app.tabs.current().document.source, "第二份仍需保护");
+    let mut h = restore(root);
+    assert_eq!(h.app.tabs.pages.len(), 1);
+    assert_eq!(h.app.source(), "第二篇继续");
     h.shortcut(Shortcut::command('w'));
     h.click(Role::Button, "不保存");
     drop(h);
@@ -575,15 +560,13 @@ fn empty_edit_remains_unsaved_and_does_not_replace_a_file_opened_at_startup() {
     drop(h);
     let mut h = Harness::new(launch(Some(path.clone()), Some(root.to_owned())));
     h.settle();
-    h.click(Role::Button, "恢复");
-    h.settle();
+    h.click_and_settle(Role::Button, "恢复");
     assert_eq!(h.app.tabs.pages.len(), 2);
-    assert_eq!(h.app.tabs.current().document.source, "原稿");
+    assert_eq!(h.app.source(), "原稿");
     h.shortcut(Shortcut::command(Key::Tab));
     let doc = &h.app.tabs.current().document;
     assert!(doc.source.is_empty() && doc.path.is_none() && doc.dirty());
-    h.shortcut(Shortcut::command('w'));
-    h.settle();
+    h.shortcut_and_settle(Shortcut::command('w'));
     h.click(Role::Button, "取消");
     assert_eq!(fs::read_to_string(path).unwrap(), "原稿");
 }
@@ -605,17 +588,14 @@ fn title_changes_update_the_copy_and_undo_to_clean_retires_it() {
     wait_for_writer(&mut h);
     let data = fs::read_to_string(first_copy(root)).unwrap();
     assert_eq!(data.lines().nth(1), Some("月光.草稿"));
-    h.key(Key::Undo);
-    h.settle();
+    h.key_and_settle(Key::Undo);
     assert!(!h.app.tabs.current().document.dirty());
     h.key(Key::Redo);
     checkpoint(&mut h);
     drop(h);
-    let mut h = start(root);
-    h.click(Role::Button, "恢复");
-    h.settle();
+    let h = restore(root);
     assert_eq!(h.app.tabs.current().name(), "月光.草稿");
-    assert_eq!(h.app.tabs.current().document.source, "写完再改名");
+    assert_eq!(h.app.source(), "写完再改名");
 }
 
 #[test]
@@ -623,8 +603,7 @@ fn a_missing_or_relative_data_directory_never_falls_back_to_the_working_director
     for data in [None, Some(PathBuf::from("relative"))] {
         let mut h = Harness::new(launch(None, data));
         h.shortcut(Shortcut::command('n'));
-        h.type_text("需要手动保存");
-        h.settle();
+        h.type_and_settle("需要手动保存");
         h.get(Role::Label, "草稿备份失败，请手动保存");
         assert!(h.app.recovery.as_ref().unwrap().writer.is_none());
         assert!(matches!(h.app.flow, Flow::Idle));
@@ -678,20 +657,15 @@ fn a_blocked_discard_warns_and_leaves_the_copy_recoverable() {
         .share_mode(1)
         .open(first_copy(root))
         .unwrap();
-    h.click(Role::Button, "丢弃…");
-    h.settle();
-    h.click(Role::Button, "确认丢弃");
-    h.settle();
+    h.click_and_settle(Role::Button, "丢弃…");
+    h.click_and_settle(Role::Button, "确认丢弃");
     assert!(matches!(&h.app.flow, Flow::Notice(message) if message.contains("无法清理")));
-    h.click(Role::Button, "知道了");
-    h.settle();
+    h.click_and_settle(Role::Button, "知道了");
     h.get(Role::Button, "新建文件");
     drop(guard);
     drop(h);
-    let mut h = start(root);
-    h.click(Role::Button, "恢复");
-    h.settle();
-    assert_eq!(h.app.tabs.current().document.source, "临时被占用");
+    let h = restore(root);
+    assert_eq!(h.app.source(), "临时被占用");
 }
 
 #[test]
@@ -702,21 +676,16 @@ fn startup_errors_and_failed_save_as_keep_the_recovered_draft() {
     let missing = root.join("未创建").join("路径.md");
     let mut h = Harness::new(launch(Some(missing.clone()), Some(root.to_owned())));
     h.settle();
-    h.click(Role::Button, "知道了");
-    h.settle();
-    h.click(Role::Button, "恢复");
-    h.settle();
+    h.click_and_settle(Role::Button, "知道了");
+    h.click_and_settle(Role::Button, "恢复");
     h.shortcut(Shortcut::command('s'));
-    choose_path(&mut h, vec![missing.clone()]);
-    h.settle();
+    h.pick_and_settle(vec![missing.clone()]);
     h.get(Role::Button, "知道了");
     assert!(h.app.tabs.current().document.dirty());
     assert!(!missing.exists());
     drop(h);
-    let mut h = start(root);
-    h.click(Role::Button, "恢复");
-    h.settle();
-    assert_eq!(h.app.tabs.current().document.source, "需要保留的内容");
+    let h = restore(root);
+    assert_eq!(h.app.source(), "需要保留的内容");
 }
 
 #[test]
@@ -727,19 +696,12 @@ fn undo_to_saved_state_and_discarding_all_tabs_leave_no_restart_prompt() {
     h.shortcut(Shortcut::command('n'));
     h.type_text("不要留在恢复列表");
     checkpoint(&mut h);
-    h.key(Key::Undo);
-    h.settle();
+    h.key_and_settle(Key::Undo);
     drop(h);
     assert_eq!(directory(root).read_dir().unwrap().count(), 0);
-    let mut h = start(root);
-    for text in ["第一篇", "第二篇"] {
-        h.shortcut(Shortcut::command('n'));
-        h.type_text(text);
-    }
-    checkpoint(&mut h);
+    let mut h = two_drafts(root);
     h.click(Role::Button, "所有文稿");
-    h.click(Role::MenuItem, "全部关闭");
-    h.settle();
+    h.click_and_settle(Role::MenuItem, "全部关闭");
     h.click(Role::Button, "不保存");
     drop(h);
     assert_eq!(directory(root).read_dir().unwrap().count(), 0);
@@ -771,13 +733,7 @@ fn unavailable_storage_warns_in_the_status_bar_without_blocking_manual_save() {
 fn a_truncated_record_is_preserved_without_blocking_other_drafts() {
     let dir = tempdir().unwrap();
     let root = dir.path();
-    let mut h = start(root);
-    for text in ["第一篇", "第二篇"] {
-        h.shortcut(Shortcut::command('n'));
-        h.type_text(text);
-    }
-    checkpoint(&mut h);
-    drop(h);
+    drop(two_drafts(root));
     let path = first_copy(root);
     let mut broken = fs::read_to_string(&path).unwrap();
     let expected = if broken.ends_with("第一篇") {
@@ -788,11 +744,9 @@ fn a_truncated_record_is_preserved_without_blocking_other_drafts() {
     };
     broken.pop();
     fs::write(&path, &broken).unwrap();
-    let mut h = start(root);
-    h.click(Role::Button, "恢复");
-    h.settle();
+    let h = restore(root);
     assert_eq!(h.app.tabs.pages.len(), 1);
-    assert_eq!(h.app.tabs.current().document.source, expected);
+    assert_eq!(h.app.source(), expected);
     assert_eq!(fs::read_to_string(path).unwrap(), broken);
 }
 
@@ -838,15 +792,13 @@ fn recovery_prompt_fits_the_minimum_window_in_both_themes() {
         h.scroll_at((210., 150.), 0., 1200.);
         h.settle();
         assert_eq!(button, h.get(Role::Button, "丢弃…").rect());
-        h.click(Role::Button, "丢弃…");
-        h.settle();
+        h.click_and_settle(Role::Button, "丢弃…");
         assert!(
             h.all(Role::Label)
                 .iter()
                 .any(|item| item.name().is_some_and(|s| s.contains("12 份")))
         );
-        h.click(Role::Button, "取消");
-        h.settle();
+        h.click_and_settle(Role::Button, "取消");
         h.get(Role::Button, "全部恢复");
     }
 }

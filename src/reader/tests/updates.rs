@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use crate::reader::{Body, Reader, code, outline};
 
 impl Reader {
@@ -152,6 +154,21 @@ fn changes_near_delimiters_match_full_markdown_including_following_blocks() {
     }
 }
 
+#[track_caller]
+fn replay_edit(reader: &mut Reader, source: &mut String, range: Range<usize>, text: &str) -> bool {
+    let previous = source.clone();
+    source.replace_range(range.clone(), text);
+    let full = Reader::parse(source);
+    let changed = reader.try_edit(source, range.start..range.start + text.len(), range.len());
+    if changed {
+        assert_eq!(*reader, full, "{previous:?} {range:?} {text:?}");
+    } else {
+        assert_eq!(*reader, Reader::parse(&previous));
+        *reader = full;
+    }
+    changed
+}
+
 #[test]
 fn mixed_edits_keep_ranges_consistent_and_fallback_without_mutation() {
     let mut source = concat!(
@@ -175,17 +192,7 @@ fn mixed_edits_keep_ranges_consistent_and_fallback_without_mutation() {
     for _ in 0..240 {
         let at = source.floor_char_boundary(pick(source.len() + 1));
         let text = samples[pick(samples.len())];
-        let mut next = source.clone();
-        next.insert_str(at, text);
-        let expected = Reader::parse(&next);
-        if reader.try_edit(&next, at..at + text.len(), 0) {
-            accepted += 1;
-            assert_eq!(reader, expected, "{source:?} {at} {text:?}");
-        } else {
-            assert_eq!(reader, Reader::parse(&source));
-            reader = expected;
-        }
-        source = next;
+        accepted += usize::from(replay_edit(&mut reader, &mut source, at..at, text));
     }
     assert!(accepted > 0 && accepted < 240);
 }
@@ -283,17 +290,12 @@ fn seeded_inline_replacements_match_full_blocks_after_each_edit() {
                 removed += ch.len_utf8();
             }
             let text = fragments[pick(fragments.len())];
-            let mut edited = source.clone();
-            edited.replace_range(at..at + removed, text);
-            let expected = Reader::parse(&edited);
-            if reader.try_edit(&edited, at..at + text.len(), removed) {
-                accepted += 1;
-                assert_eq!(reader, expected, "{source:?} {at} {removed} {text:?}");
-            } else {
-                assert_eq!(reader, Reader::parse(&source));
-                reader = expected;
-            }
-            source = edited;
+            accepted += usize::from(replay_edit(
+                &mut reader,
+                &mut source,
+                at..at + removed,
+                text,
+            ));
         }
     }
     assert!(accepted > 30 && accepted < 600);

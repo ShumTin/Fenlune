@@ -8,6 +8,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::app::Fenlune;
 use crate::style::{self, BodyWidth, LineSpacing, PageLayout};
 use crate::tabs::Tab;
+use crate::tests::SettledInput;
 
 use super::{View, live};
 
@@ -87,16 +88,13 @@ fn appending_after_spaces_or_a_soft_break_preserves_the_source_and_live_rows() {
             h.app.app.tabs.current_mut().editor.jump(end);
             h.settle();
             check(&h, raw, end..end);
-            h.type_text("月🌙");
-            h.settle();
+            h.type_and_settle("月🌙");
             let expected = format!("{before}月🌙{after}");
             let after = end + "月🌙".len();
             check(&h, &expected, after..after);
-            h.key(Key::Undo);
-            h.settle();
+            h.key_and_settle(Key::Undo);
             check(&h, raw, end..end);
-            h.key(Key::Redo);
-            h.settle();
+            h.key_and_settle(Key::Redo);
             check(&h, &expected, after..after);
         }
     }
@@ -107,46 +105,38 @@ fn undoing_single_line_edits_keeps_exact_indexes_and_reverse_selection() {
     let raw = "标题\n\n前文 甲乙🌙，正文 **格式** [站点](test.md)\n\n尾段\n";
     let start = raw.find("甲乙").unwrap();
     let end = raw.find('，').unwrap();
-    for view in [View::Source, View::Live, View::Split] {
+    for view in View::EDITABLE {
         let mut h = editor(raw, view);
         h.app.app.tabs.current_mut().editor.reveal(end..start);
         h.settle();
         check(&h, raw, end..start);
         h.compose("yueguang");
-        assert_eq!(h.app.app.tabs.current().document.source, raw);
-        h.type_text("月光");
-        h.settle();
+        assert_eq!(h.app.app.source(), raw);
+        h.type_and_settle("月光");
         let mut expected = raw.to_owned();
         expected.replace_range(start..end, "月光");
         let after = start + "月光".len();
         check(&h, &expected, after..after);
-        h.key(Key::Undo);
-        h.settle();
+        h.key_and_settle(Key::Undo);
         check(&h, raw, end..start);
-        h.key(Key::Redo);
-        h.settle();
+        h.key_and_settle(Key::Redo);
         check(&h, &expected, after..after);
         for offset in [start + 3, start] {
-            h.key(Key::Backspace);
-            h.settle();
+            h.key_and_settle(Key::Backspace);
             expected.remove(offset);
             check(&h, &expected, offset..offset);
         }
-        h.key(Key::Enter);
-        h.settle();
+        h.key_and_settle(Key::Enter);
         expected.insert(start, '\n');
         check(&h, &expected, start + 1..start + 1);
-        h.key(Key::Undo);
-        h.settle();
+        h.key_and_settle(Key::Undo);
         expected.remove(start);
         check(&h, &expected, start..start);
         h.type_text("，");
-        h.type_text("晴");
-        h.settle();
+        h.type_and_settle("晴");
         expected.insert_str(start, "，晴");
         check(&h, &expected, after..after);
-        h.key(Key::Undo);
-        h.settle();
+        h.key_and_settle(Key::Undo);
         expected.replace_range(start..after, "");
         check(&h, &expected, start..start);
     }
@@ -189,17 +179,14 @@ fn editing_changes_indices_exactly_across_line_starts_and_multiple_lines() {
         h.settle();
         let inserted = inserts[pick(inserts.len())];
         let previous = content.clone();
-        h.type_text(inserted);
-        h.settle();
+        h.type_and_settle(inserted);
         content.replace_range(start..end, inserted);
         let caret = start + inserted.len();
         check(&h, &content, caret..caret);
         if previous != content {
-            h.key(Key::Undo);
-            h.settle();
+            h.key_and_settle(Key::Undo);
             check(&h, &previous, select);
-            h.key(Key::Redo);
-            h.settle();
+            h.key_and_settle(Key::Redo);
             check(&h, &content, caret..caret);
         }
         for (at, _) in content.match_indices('\n') {
@@ -225,22 +212,18 @@ fn long_paragraph_and_references_keep_the_caret_at_the_edit_after_undo_and_redo(
         for at in [places[0], places[places.len() / 2], *places.last().unwrap()] {
             h.app.app.tabs.current_mut().editor.jump(at);
             h.settle();
-            h.type_text("，");
-            h.settle();
+            h.type_and_settle("，");
             let mut edited = source.to_owned();
             edited.insert(at, '，');
             let caret = at + '，'.len_utf8();
             check(&h, &edited, caret..caret);
             let rect = h.output().ime_area.expect("插入后的光标应可见");
             assert!(rect.y > 0. && rect.bottom() <= 640., "{at} {rect:?}");
-            h.key(Key::Undo);
-            h.settle();
+            h.key_and_settle(Key::Undo);
             check(&h, source, at..at);
-            h.key(Key::Redo);
-            h.settle();
+            h.key_and_settle(Key::Redo);
             check(&h, &edited, caret..caret);
-            h.key(Key::Undo);
-            h.settle();
+            h.key_and_settle(Key::Undo);
         }
     }
 }
@@ -250,7 +233,7 @@ fn pasting_across_formatting_and_references_keeps_the_original_undo_selection() 
     let source = "# 开篇\n\n前文 **替换** 与 [链接][资料] 尾段。\n\n[资料]: 文档.md\n\n~~~\n示例";
     let start = source.find("**").unwrap();
     let end = source.find(" 尾段").unwrap();
-    for view in [View::Live, View::Source, View::Split] {
+    for view in View::EDITABLE {
         for body in [
             "，新词🌙",
             "中文**粗体**和 `示例`",
@@ -266,17 +249,14 @@ fn pasting_across_formatting_and_references_keeps_the_original_undo_selection() 
                     .reveal(selection.clone());
                 h.settle();
                 h.ctx.input.text.push_str(body);
-                h.shortcut(Shortcut::command('v').shift());
-                h.settle();
+                h.shortcut_and_settle(Shortcut::command('v').shift());
                 let mut pasted = source.to_owned();
                 pasted.replace_range(start..end, body);
                 let after = start + body.len();
                 check(&h, &pasted, after..after);
-                h.key(Key::Undo);
-                h.settle();
+                h.key_and_settle(Key::Undo);
                 check(&h, source, selection);
-                h.key(Key::Redo);
-                h.settle();
+                h.key_and_settle(Key::Redo);
                 check(&h, &pasted, after..after);
             }
         }
@@ -289,7 +269,7 @@ fn changing_page_layout_keeps_reverse_selection_and_undo_in_each_editable_view()
     let raw = format!("开篇\n\n{prefix}选择的文字\n\n下一节\n");
     let start = raw.find("选择").unwrap();
     let end = start + "选择的文字".len();
-    for view in [View::Source, View::Live, View::Split] {
+    for view in View::EDITABLE {
         let mut h = editor(&raw, view);
         h.resize(1460, 580);
         h.app.app.tabs.current_mut().editor.reveal(end..start);
@@ -311,13 +291,11 @@ fn changing_page_layout_keeps_reverse_selection_and_undo_in_each_editable_view()
                 "{view:?} {width:?} {caret:?}"
             );
         }
-        h.type_text("新");
-        h.settle();
+        h.type_and_settle("新");
         let mut expected = raw.clone();
         expected.replace_range(start..end, "新");
         check(&h, &expected, start + 3..start + 3);
-        h.key(Key::Undo);
-        h.settle();
+        h.key_and_settle(Key::Undo);
         check(&h, &raw, end..start);
     }
 }
@@ -360,11 +338,9 @@ fn line_edits_and_replay_keep_split_lists_and_images_in_their_source_rows() {
         source.replace_range(start..selection.start, insert);
         let at = start + insert.len();
         check(&h, &source, at..at);
-        h.key(Key::Undo);
-        h.settle();
+        h.key_and_settle(Key::Undo);
         check(&h, &before, selection);
-        h.key(Key::Redo);
-        h.settle();
+        h.key_and_settle(Key::Redo);
         check(&h, &source, at..at);
     }
 }

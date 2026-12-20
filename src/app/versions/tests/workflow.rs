@@ -4,7 +4,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
-use cpui::{App, Bitmap, ClipboardImage, Key, Rect, Shortcut, TextScale, Window};
+use cpui::{Bitmap, ClipboardImage, Key, Rect, Shortcut, TextScale};
 use cpui_test::{Harness, Role};
 use tempfile::tempdir;
 
@@ -13,7 +13,7 @@ use crate::app::config;
 use crate::app::versions::{Settings, store};
 use crate::editor::View;
 use crate::file;
-use crate::tests::{choose_path, folder_link};
+use crate::tests::{SettledInput, choose_path, folder_link, prompt_on_quit};
 use crate::workflow::Flow;
 
 use super::{DAY, MINUTE, entry, versions};
@@ -27,10 +27,8 @@ fn editor(dir: &Path, path: &Path) -> Harness<Fenlune> {
 }
 
 fn history(h: &mut Harness<Fenlune>) {
-    h.click(Role::Button, "文件");
-    h.settle();
-    h.click(Role::MenuItem, "历史版本");
-    h.settle();
+    h.click_and_settle(Role::Button, "文件");
+    h.click_and_settle(Role::MenuItem, "历史版本");
 }
 
 fn wait_for(h: &mut Harness<Fenlune>, role: Role, label: &str) {
@@ -67,7 +65,7 @@ fn preview_compares_with_unsaved_text_and_restoring_is_one_undoable_edit() {
     let mut h = editor(root, &path);
     h.key(Key::End);
     h.type_text("尚未保存");
-    let latest = h.app.tabs.current().document.source.clone();
+    let latest = h.app.source().to_owned();
     assert!(latest.contains("尚未保存"));
     history(&mut h);
     wait_for(&mut h, Role::Button, "恢复此版本");
@@ -82,11 +80,9 @@ fn preview_compares_with_unsaved_text_and_restoring_is_one_undoable_edit() {
     );
     h.settle();
     h.type_text("预览只读");
-    h.shortcut(Shortcut::command('s'));
-    h.settle();
-    assert_eq!(h.app.tabs.current().document.source, latest);
-    h.click(Role::Button, "恢复此版本");
-    h.settle();
+    h.shortcut_and_settle(Shortcut::command('s'));
+    assert_eq!(h.app.source(), latest);
+    h.click_and_settle(Role::Button, "恢复此版本");
     assert!(
         matches!(h.app.flow, Flow::Idle),
         "弹窗 {:?}, 按钮 {:?}",
@@ -96,19 +92,16 @@ fn preview_compares_with_unsaved_text_and_restoring_is_one_undoable_edit() {
             .collect::<Vec<_>>(),
         h.find(Role::Button, "恢复此版本").map(|e| e.rect())
     );
-    assert_eq!(h.app.tabs.current().document.source, old);
+    assert_eq!(h.app.source(), old);
     assert!(h.app.tabs.current().document.dirty());
     assert_eq!(fs::read_to_string(&path).unwrap(), "现稿");
-    h.key(Key::Undo);
-    h.settle();
-    assert_eq!(h.app.tabs.current().document.source, latest);
+    h.key_and_settle(Key::Undo);
+    assert_eq!(h.app.source(), latest);
     assert!(h.app.tabs.current().document.dirty());
-    h.key(Key::Redo);
-    h.settle();
-    assert_eq!(h.app.tabs.current().document.source, old);
+    h.key_and_settle(Key::Redo);
+    assert_eq!(h.app.source(), old);
     fs::write(&path, "其他程序改写").unwrap();
-    h.shortcut(Shortcut::command('s'));
-    h.settle();
+    h.shortcut_and_settle(Shortcut::command('s'));
     assert!(!matches!(h.app.flow, Flow::Idle));
     assert_eq!(fs::read_to_string(&path).unwrap(), "其他程序改写");
     assert_eq!(
@@ -151,19 +144,16 @@ fn selecting_an_older_empty_snapshot_works_while_disabled_and_undo_returns_to_cl
     h.get(Role::Label, "最近一份");
     h.click(Role::Button, &entry(latest).label());
     wait_for(&mut h, Role::Label, "− 0 行");
-    h.click(Role::Button, "恢复此版本");
-    h.settle();
-    assert!(h.app.tabs.current().document.source.is_empty());
+    h.click_and_settle(Role::Button, "恢复此版本");
+    assert!(h.app.source().is_empty());
     assert!(h.app.tabs.current().document.dirty());
     assert!(h.app.tabs.current().info().dirty);
-    h.key(Key::Undo);
-    h.settle();
-    assert_eq!(h.app.tabs.current().document.source, "磁盘原稿");
+    h.key_and_settle(Key::Undo);
+    assert_eq!(h.app.source(), "磁盘原稿");
     assert!(!h.app.tabs.current().document.dirty());
     assert!(!h.app.tabs.current().info().dirty);
     h.key(Key::Redo);
-    h.shortcut(Shortcut::command('s'));
-    h.settle();
+    h.shortcut_and_settle(Shortcut::command('s'));
     assert!(fs::read(&path).unwrap().is_empty());
     assert!(h.app.finish_versions().is_none());
     assert_eq!(versions(&root.join("history"), &target).len(), 3);
@@ -180,18 +170,16 @@ fn noops_and_cancelled_saves_make_no_history_but_actual_save_as_has_its_own_hist
     let mut h = editor(root, &original);
     h.shortcut(Shortcut::command('s'));
     h.shortcut(Shortcut::command('s').shift());
-    choose_path(&mut h, vec![]);
-    h.settle();
+    h.pick_and_settle(vec![]);
     assert!(h.app.finish_versions().is_none());
     assert!(!folder.exists());
     h.key(Key::End);
     h.type_text("第一版");
     h.shortcut(Shortcut::command('s'));
-    let one = h.app.tabs.current().document.source.clone();
+    let one = h.app.source().to_owned();
     h.type_text("第二版");
     h.shortcut(Shortcut::command('s').shift());
-    choose_path(&mut h, vec![copy.clone()]);
-    h.settle();
+    h.pick_and_settle(vec![copy.clone()]);
     assert!(h.app.finish_versions().is_none());
     let first = versions(&folder, &file::resolve(&original).unwrap());
     let second = versions(&folder, &file::resolve(&copy).unwrap());
@@ -210,8 +198,7 @@ fn unsaved_draft_and_empty_history_explain_when_recording_starts() {
     let mut h = Harness::new(app);
     history(&mut h);
     h.get(Role::Label, "首次保存后才能记录历史版本");
-    h.key(Key::Escape);
-    h.settle();
+    h.key_and_settle(Key::Escape);
     let file = dir.path().join("空白.md");
     fs::write(&file, "").unwrap();
     let mut h = editor(dir.path(), &file);
@@ -221,8 +208,7 @@ fn unsaved_draft_and_empty_history_explain_when_recording_starts() {
         Role::Label,
         "暂无历史版本。有更改并成功保存后，会在本机记录快照。",
     );
-    h.key(Key::Escape);
-    h.settle();
+    h.key_and_settle(Key::Escape);
     assert!(matches!(h.app.flow, Flow::Idle));
     assert!(!dir.path().join("history").exists());
 }
@@ -279,9 +265,8 @@ fn side_by_side_history_aligns_wrapped_lines_and_scrolls_as_one_view() {
         h.click(Role::Button, "复制旧版正文").clipboard.as_deref(),
         Some(old.as_str())
     );
-    h.key(Key::Escape);
-    h.settle();
-    assert_eq!(h.app.tabs.current().document.source, current);
+    h.key_and_settle(Key::Escape);
+    assert_eq!(h.app.source(), current);
     assert_eq!(fs::read_to_string(path).unwrap(), current);
 }
 
@@ -294,8 +279,7 @@ fn narrow_preview_keeps_the_actions_reachable() {
         h.resize(440., 300.);
         h.ctx.set_text_scale(TextScale::Fixed(scale));
         h.settle();
-        h.click(Role::Button, "切换侧栏");
-        h.settle();
+        h.click_and_settle(Role::Button, "切换侧栏");
         history(&mut h);
         wait_for(&mut h, Role::Button, "恢复此版本");
         for (role, label) in [
@@ -310,8 +294,7 @@ fn narrow_preview_keeps_the_actions_reachable() {
                 "{scale} {label} {r:?}"
             );
         }
-        h.click(Role::Button, "关闭历史版本");
-        h.settle();
+        h.click_and_settle(Role::Button, "关闭历史版本");
         assert!(matches!(h.app.flow, Flow::Idle));
     }
 }
@@ -328,10 +311,7 @@ fn a_history_failure_never_marks_a_successful_document_save_as_failed() {
     h.shortcut(Shortcut::command('s'));
     assert!(matches!(h.app.flow, Flow::Idle));
     assert!(!h.app.tabs.current().document.dirty());
-    assert_eq!(
-        fs::read_to_string(path).unwrap(),
-        h.app.tabs.current().document.source
-    );
+    assert_eq!(fs::read_to_string(path).unwrap(), h.app.source());
     let queued = h.app.finish_versions();
     assert!(queued.is_some() || h.find(Role::Status, "历史版本").is_some());
     assert_eq!(fs::read_to_string(root.join("history")).unwrap(), "非目录");
@@ -352,12 +332,10 @@ fn a_cancelled_batch_records_only_the_written_tab_with_its_final_image_link() {
     h.shortcut(Shortcut::command('n'));
     h.type_text("未保存的第二篇");
     let first = root.join("第一篇.md");
-    assert!(!h.app.close_requested(Window::MAIN));
-    h.settle();
+    prompt_on_quit(&mut h);
     h.click(Role::Button, "全部保存");
     choose_path(&mut h, vec![first.clone()]);
-    choose_path(&mut h, vec![]);
-    h.settle();
+    h.pick_and_settle(vec![]);
     assert!(h.app.finish_versions().is_none());
     let saved = fs::read_to_string(&first).unwrap();
     assert!(saved.contains("assets/shot-"), "{saved}");
@@ -388,9 +366,8 @@ fn sidebar_preview_does_not_open_the_file_until_restoring_and_preserves_other_ed
     let mut h = Harness::new(app);
     h.resize(1150., 720.);
     h.settle();
-    h.type_text("新内容");
-    h.settle();
-    let unsaved = h.app.tabs.current().document.source.clone();
+    h.type_and_settle("新内容");
+    let unsaved = h.app.source().to_owned();
     let link = folder_link(&h, "月光 🌙.md");
     h.secondary_click_at(link.center());
     h.settle();
@@ -398,17 +375,15 @@ fn sidebar_preview_does_not_open_the_file_until_restoring_and_preserves_other_ed
     wait_for(&mut h, Role::Button, "恢复此版本");
     assert_eq!(h.app.tabs.pages.len(), 1);
     assert_eq!(h.app.tabs.current().document.path.as_ref(), Some(&other));
-    h.click(Role::Button, "恢复此版本");
-    h.settle();
+    h.click_and_settle(Role::Button, "恢复此版本");
     assert_eq!(h.app.tabs.pages.len(), 2);
     assert_eq!(h.app.tabs.current().document.path.as_ref(), Some(&path));
-    assert_eq!(h.app.tabs.current().document.source, "一份旧稿");
+    assert_eq!(h.app.source(), "一份旧稿");
     assert!(h.app.tabs.current().document.dirty());
     assert_eq!(fs::read_to_string(&path).unwrap(), "已保存的原稿");
     assert_eq!(h.app.tabs.pages[0].document.source, unsaved);
-    h.key(Key::Undo);
-    h.settle();
-    assert_eq!(h.app.tabs.current().document.source, "已保存的原稿");
+    h.key_and_settle(Key::Undo);
+    assert_eq!(h.app.source(), "已保存的原稿");
     assert!(!h.app.tabs.current().document.dirty());
 }
 
@@ -429,8 +404,7 @@ fn successful_save_is_visible_immediately_without_waiting_for_the_worker() {
         h.click(Role::Button, "复制旧版正文").clipboard.as_deref(),
         Some("有变动")
     );
-    h.key(Key::Escape);
-    h.settle();
+    h.key_and_settle(Key::Escape);
     assert!(!h.app.tabs.current().document.dirty());
     assert_eq!(fs::read_to_string(&path).unwrap(), "有变动");
 }
@@ -444,8 +418,7 @@ fn disabling_the_recorder_does_not_backfill_on_reopening_or_on_a_clean_save() {
     config::seed(root, serde_json::json!({"history":{"enabled":false}}));
     let mut h = editor(root, &path);
     h.type_text("关闭时更新");
-    h.shortcut(Shortcut::command('s'));
-    h.settle();
+    h.shortcut_and_settle(Shortcut::command('s'));
     history(&mut h);
     wait_for(
         &mut h,
@@ -455,12 +428,10 @@ fn disabling_the_recorder_does_not_backfill_on_reopening_or_on_a_clean_save() {
     drop(h);
     config::update(root, |c| c.history.enabled = true).unwrap();
     let mut h = editor(root, &path);
-    h.shortcut(Shortcut::command('s'));
-    h.settle();
+    h.shortcut_and_settle(Shortcut::command('s'));
     assert!(!root.join("history").exists());
     h.type_text("重新开启后");
-    h.shortcut(Shortcut::command('s'));
-    h.settle();
+    h.shortcut_and_settle(Shortcut::command('s'));
     assert!(h.app.finish_versions().is_none());
     let kept = versions(&root.join("history"), &file::resolve(&path).unwrap());
     assert_eq!(kept.len(), 1);
@@ -506,8 +477,7 @@ fn malformed_settings_prevent_both_maintenance_and_new_snapshots() {
     let mut h = editor(root, &path);
     h.advance(Duration::from_secs(3));
     h.type_text("今日");
-    h.shortcut(Shortcut::command('s'));
-    h.settle();
+    h.shortcut_and_settle(Shortcut::command('s'));
     assert!(h.app.versions.worker.is_none());
     assert!(!h.app.tabs.current().document.dirty());
     assert_eq!(versions(&folder, &target), [(old, "旧版".into())]);
@@ -520,22 +490,17 @@ fn restoring_the_saved_version_over_unsaved_text_stays_dirty_and_can_be_undone()
     let path = prepared(dir.path(), "初稿", "初稿");
     let mut h = editor(dir.path(), &path);
     h.key(Key::End);
-    h.type_text("下一句");
-    h.settle();
-    let draft = h.app.tabs.current().document.source.clone();
+    h.type_and_settle("下一句");
+    let draft = h.app.source().to_owned();
     history(&mut h);
     wait_for(&mut h, Role::Button, "恢复此版本");
-    h.click(Role::Button, "恢复此版本");
-    h.settle();
-    assert_eq!(h.app.tabs.current().document.source, "初稿");
+    h.click_and_settle(Role::Button, "恢复此版本");
+    assert_eq!(h.app.source(), "初稿");
     assert!(h.app.tabs.current().document.dirty());
-    h.key(Key::Undo);
-    h.settle();
-    assert_eq!(h.app.tabs.current().document.source, draft);
-    h.key(Key::Redo);
-    h.settle();
-    h.shortcut(Shortcut::command('s'));
-    h.settle();
+    h.key_and_settle(Key::Undo);
+    assert_eq!(h.app.source(), draft);
+    h.key_and_settle(Key::Redo);
+    h.shortcut_and_settle(Shortcut::command('s'));
     assert!(!h.app.tabs.current().document.dirty());
     assert!(h.app.finish_versions().is_none());
     assert_eq!(
@@ -568,16 +533,14 @@ fn corrupted_latest_snapshot_shows_an_error_and_older_versions_are_still_selecta
         e.name()
             .is_some_and(|name| name.contains("无法预览这份快照"))
     }));
-    h.click(Role::ComboBox, "选择历史版本");
-    h.settle();
+    h.click_and_settle(Role::ComboBox, "选择历史版本");
     h.click(Role::ListBoxOption, &first.label());
     wait_for(&mut h, Role::Button, "恢复此版本");
     assert_eq!(
         h.click(Role::Button, "复制旧版正文").clipboard.as_deref(),
         Some("可恢复")
     );
-    h.click(Role::Button, "恢复此版本");
-    h.settle();
-    assert_eq!(h.app.tabs.current().document.source, "可恢复");
+    h.click_and_settle(Role::Button, "恢复此版本");
+    assert_eq!(h.app.source(), "可恢复");
     assert_eq!(fs::read_to_string(&path).unwrap(), "保留原件");
 }

@@ -255,11 +255,7 @@ impl Panel {
     }
 
     pub(super) fn open_link(&mut self, ui: &mut Ui<'_>, url: String) {
-        match Reveal::url(ui.waker(), url) {
-            Ok(task) => self.opening = Some(task),
-            Err(message) => {
-                ui.toast(message).warning();
-            }
-        }
+        let task = Reveal::url(ui.waker(), url);
+        self.track_opening(ui, task);
     }
 }

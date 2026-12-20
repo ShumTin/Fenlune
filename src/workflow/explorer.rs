@@ -186,6 +186,7 @@ mod tests {
 
     use super::{Reveal, TIMEOUT};
     use crate::app::Fenlune;
+    use crate::tests::SettledInput;
     use crate::workflow::Flow;
 
     #[test]
@@ -201,20 +202,17 @@ mod tests {
             })
             .unwrap(),
         );
-        h.type_text("继续写作");
-        h.settle();
-        assert_eq!(h.app.tabs.current().document.source, "继续写作");
-        h.shortcut(Shortcut::command('w'));
-        h.settle();
+        h.type_and_settle("继续写作");
+        assert_eq!(h.app.source(), "继续写作");
+        h.shortcut_and_settle(Shortcut::command('w'));
         assert!(matches!(h.app.flow, Flow::Unsaved(_)));
         release.send(()).unwrap();
         done.recv_timeout(Duration::from_secs(5)).unwrap();
         h.frame();
         assert!(matches!(h.app.flow, Flow::Unsaved(_)));
-        h.click(Role::Button, "取消");
-        h.settle();
+        h.click_and_settle(Role::Button, "取消");
         assert!(matches!(&h.app.flow, Flow::Notice(s) if s == "定位失败"));
-        assert_eq!(h.app.tabs.current().document.source, "继续写作");
+        assert_eq!(h.app.source(), "继续写作");
         assert!(h.app.tabs.current().document.dirty());
     }
 

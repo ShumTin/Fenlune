@@ -212,12 +212,8 @@ impl Panel {
                 self.default_app.refresh(ui);
             } else {
                 self.default_app.prompt = Prompt::Off;
-                match Reveal::defaults(ui.waker(), edition) {
-                    Ok(task) => self.opening = Some(task),
-                    Err(message) => {
-                        ui.toast(message).warning();
-                    }
-                }
+                let task = Reveal::defaults(ui.waker(), edition);
+                self.track_opening(ui, task);
             }
         }
     }

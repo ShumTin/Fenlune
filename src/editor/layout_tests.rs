@@ -3,7 +3,7 @@ use cpui_test::{Harness, Role, Setup};
 
 use crate::app::Fenlune;
 use crate::style;
-use crate::tests::{change_body_size, draft, select_view};
+use crate::tests::{SettledInput, change_body_size, draft, select_view};
 
 const LISTS: &str = "1. 编号\n- 圆点\n- [ ] 待办\n- [x] 完成\n\n下段";
 
@@ -11,8 +11,7 @@ const LISTS: &str = "1. 编号\n- 圆点\n- [ ] 待办\n- [x] 完成\n\n下段";
 fn empty_body_is_blank_and_focusable_with_or_without_the_preview() {
     for theme in [style::light(), style::dark()] {
         for view in [super::View::Live, super::View::Source, super::View::Split] {
-            let mut app = Fenlune::with_draft();
-            app.tabs.current_mut().editor.view = view;
+            let app = Fenlune::with_draft_in(view);
             let mut h = Harness::with(Setup::new().size(960, 680).theme(theme), app);
             h.settle();
             let label = if view == super::View::Live {
@@ -35,7 +34,7 @@ fn empty_body_is_blank_and_focusable_with_or_without_the_preview() {
             }
             h.click_at((area.x + 60., area.y + 10.));
             h.type_text("首字");
-            assert_eq!(h.app.tabs.current().document.source, "首字");
+            assert_eq!(h.app.source(), "首字");
         }
     }
 }
@@ -73,19 +72,13 @@ fn mixed_lists_keep_the_same_indent_and_center_while_toggling() {
         for pair in rows.windows(2) {
             assert_eq!(pair[1].y - pair[0].y, advance);
         }
-        h.click(Role::CheckBox, "标记为已完成");
-        h.settle();
-        assert_eq!(
-            h.app.tabs.current().document.source,
-            LISTS.replace("[ ]", "[x]")
-        );
+        h.click_and_settle(Role::CheckBox, "标记为已完成");
+        assert_eq!(h.app.source(), LISTS.replace("[ ]", "[x]"));
         assert_eq!(list_rows(&h), rows);
-        h.key(Key::Undo);
-        h.settle();
-        assert_eq!(h.app.tabs.current().document.source, LISTS);
-        h.click_at((rows[2].x + 1., rows[2].y + rows[2].h / 2.));
-        h.settle();
-        assert_eq!(h.app.tabs.current().document.source, LISTS);
+        h.key_and_settle(Key::Undo);
+        assert_eq!(h.app.source(), LISTS);
+        h.click_at_and_settle((rows[2].x + 1., rows[2].y + rows[2].h / 2.));
+        assert_eq!(h.app.source(), LISTS);
         assert_eq!(
             h.get(Role::MultilineTextInput, "当前段落").node.value(),
             Some("待办")
@@ -115,14 +108,11 @@ fn mixed_lists_keep_checkmarks_on_their_tasks_as_rows_move() {
     let before = marks(&h);
     assert!(before[0] < before[1]);
     h.key(Key::Enter);
-    assert_eq!(
-        h.app.tabs.current().document.source,
-        raw.replacen('\n', "\n- \n", 1)
-    );
+    assert_eq!(h.app.source(), raw.replacen('\n', "\n- \n", 1));
     assert_eq!(marks(&h), before, "插入行后的第一帧显示了相邻任务的勾号");
     h.settle();
     h.key(Key::Undo);
-    assert_eq!(h.app.tabs.current().document.source, raw);
+    assert_eq!(h.app.source(), raw);
     assert_eq!(marks(&h), before, "撤销后的第一帧显示了相邻任务的勾号");
 }
 
@@ -149,8 +139,7 @@ fn mixed_lists_in_a_quote_keep_the_left_rule_straight() {
         .theme(style::light())
         .fonts(style::fonts());
     let mut h = Harness::with(setup, Fenlune::with_draft());
-    h.type_text("> 9. 编号\n> 10. 进位\n> - 圆点\n> - [ ] 待办\n\n下段");
-    h.settle();
+    h.type_and_settle("> 9. 编号\n> 10. 进位\n> - 圆点\n> - [ ] 待办\n\n下段");
     let image = h.snapshot();
     let first = h.get(Role::Label, "编号").rect();
     let rule = |item: Rect| {
@@ -171,8 +160,7 @@ fn mixed_lists_start_new_items_and_composition_at_the_text_column() {
     for prefix in ["- ", "+ ", "* ", "- [ ] ", "- [x] "] {
         let raw = format!("1. 编号\n{prefix}内容");
         let mut h = draft(&raw);
-        h.key(Key::Enter);
-        h.settle();
+        h.key_and_settle(Key::Enter);
         let number = h.get(Role::Label, "编号").rect();
         let row = h.get(Role::Label, "内容").rect();
         let caret = h.output().ime_area.unwrap();
@@ -182,15 +170,9 @@ fn mixed_lists_start_new_items_and_composition_at_the_text_column() {
         let new = prefix.replace("[x]", "[ ]");
         let ime = h.compose("xin").ime_area.unwrap();
         assert_eq!((ime.x, ime.y), (caret.x, caret.y));
-        assert_eq!(
-            h.app.tabs.current().document.source,
-            format!("{raw}\n{new}")
-        );
+        assert_eq!(h.app.source(), format!("{raw}\n{new}"));
         h.type_text("新项");
-        assert_eq!(
-            h.app.tabs.current().document.source,
-            format!("{raw}\n{new}新项")
-        );
+        assert_eq!(h.app.source(), format!("{raw}\n{new}新项"));
     }
 }
 
@@ -203,8 +185,7 @@ fn mixed_lists_align_wrapped_text_and_markers_with_the_first_line() {
     let mut h = Harness::with(setup, Fenlune::with_draft());
     let dot = "无序列表折行后要和正文第一个字对齐，圆点留在首行。";
     let task = "任务列表折行后要和正文第一个字对齐，方框留在首行。";
-    h.type_text(&format!("1. 编号\n- {dot}\n- [ ] {task}\n\n下段"));
-    h.settle();
+    h.type_and_settle(&format!("1. 编号\n- {dot}\n- [ ] {task}\n\n下段"));
     let first = h.get(Role::Label, "编号").rect();
     let markers = [
         h.get(Role::Label, "•").rect(),
@@ -215,8 +196,7 @@ fn mixed_lists_align_wrapped_text_and_markers_with_the_first_line() {
         assert!(body.h > first.h);
         assert_eq!(body.x, first.x);
         assert!((marker.y + marker.h / 2. - body.y - first.h / 2.).abs() < 1.);
-        h.click_at((body.x + 1., body.y + first.h / 2.));
-        h.settle();
+        h.click_at_and_settle((body.x + 1., body.y + first.h / 2.));
         let active = h.get(Role::MultilineTextInput, "当前段落");
         assert_eq!(active.node.value(), Some(text));
         assert_eq!(active.rect().x, first.x);
@@ -247,8 +227,7 @@ fn ordered_list_uses_one_column_and_line_height_while_typing() {
     let mut h = Harness::with(setup, Fenlune::with_draft());
     let source = "1. 第一项\n2. 第二项\n3. 第三项\n4. 第四项";
     h.type_text(source);
-    h.key(Key::Enter);
-    h.settle();
+    h.key_and_settle(Key::Enter);
     let caret = h.output().ime_area.unwrap();
     let first = h.get(Role::Label, "第一项").rect();
     let mut numbers = Vec::new();
@@ -264,14 +243,9 @@ fn ordered_list_uses_one_column_and_line_height_while_typing() {
     assert_eq!(fifth.right(), numbers[0].right());
     assert!((caret.x - first.x).abs() < 1.);
     assert_eq!(caret.y, first.y + 4. * caret.h);
-    h.type_text("新项");
-    h.settle();
-    assert_eq!(
-        h.app.tabs.current().document.source,
-        format!("{source}\n5. 新项")
-    );
-    h.click(Role::Label, "第二项");
-    h.settle();
+    h.type_and_settle("新项");
+    assert_eq!(h.app.source(), format!("{source}\n5. 新项"));
+    h.click_and_settle(Role::Label, "第二项");
     let field = h.get(Role::MultilineTextInput, "当前段落");
     assert_eq!(field.node.value(), Some("第二项"));
     assert_eq!(field.rect().x, first.x);
@@ -307,8 +281,7 @@ fn ordered_list_columns_fit_the_largest_number_at_each_level() {
     h.ctx.set_text_scale(TextScale::Fixed(1.5));
     let long = "转到下一行时仍然需要对齐首行的正文开头。";
     let source = format!("99. 前项\n    1. 子项\n    2. 子项二\n100. {long}\n101. 末项");
-    h.type_text(&source);
-    h.settle();
+    h.type_and_settle(&source);
     let first = h.get(Role::Label, "前项").rect();
     let wrapped = h.get(Role::Label, long).rect();
     let active = h.get(Role::MultilineTextInput, "当前段落").rect();
@@ -337,8 +310,7 @@ fn inline_code_and_body_share_the_baseline_and_the_padding_is_not_text() {
         .fonts(style::fonts());
     let mut h = Harness::with(setup, Fenlune::with_draft());
     let raw = "H `HHHH` H\n\n末段";
-    h.type_text(raw);
-    h.settle();
+    h.type_and_settle(raw);
     let area = h.get(Role::Label, "H HHHH H").rect();
     let start = area.x + fonts.measure(Font::ui(16.), "H ");
     let width = fonts.measure(Font::mono(13.6), "HHHH");
@@ -358,7 +330,7 @@ fn inline_code_and_body_share_the_baseline_and_the_padding_is_not_text() {
     h.drag_at(p(start + 1.), p(end - 1.));
     assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("HHHH"));
     h.type_text("B");
-    assert_eq!(h.app.tabs.current().document.source, "H `B` H\n\n末段");
+    assert_eq!(h.app.source(), "H `B` H\n\n末段");
 }
 
 #[test]
@@ -371,8 +343,7 @@ fn code_label_and_highlight_keep_the_command_in_place_when_editing() {
     let mut h = Harness::with(setup, Fenlune::with_draft());
     let command = r#"cargo run --release --locked -- "D:\笔记\月光 草稿.md""#;
     let raw = format!("```PowerShell\n{command}\n```\n\n后文");
-    h.type_text(&raw);
-    h.settle();
+    h.type_and_settle(&raw);
     let line = h.get(Role::Label, command).rect();
     let lang = h.get(Role::Label, "powershell").rect();
     let next = h.get(Role::MultilineTextInput, "当前段落").rect();
@@ -396,19 +367,15 @@ fn code_label_and_highlight_keep_the_command_in_place_when_editing() {
     assert!(red > 0, "PowerShell 参数前缀没有显示红色");
     let fonts = FontSystem::new(&style::fonts()).unwrap();
     let x = line.x + fonts.measure(Font::mono(13.6), "cargo ");
-    h.click_at((x, line.y + 6.));
-    h.settle();
+    h.click_at_and_settle((x, line.y + 6.));
     assert_eq!(h.get(Role::Label, "后文").rect().y, next.y);
     assert_eq!(h.get(Role::MultilineTextInput, "当前段落").rect().x, line.x);
     assert!((h.output().ime_area.unwrap().x - x).abs() < 1.);
     assert_eq!(command_colors(&mut h), (green, red));
     h.type_text("test ");
-    assert_eq!(
-        h.app.tabs.current().document.source,
-        raw.replace("cargo run", "cargo test run")
-    );
+    assert_eq!(h.app.source(), raw.replace("cargo run", "cargo test run"));
     h.key(Key::Undo);
-    assert_eq!(h.app.tabs.current().document.source, raw);
+    assert_eq!(h.app.source(), raw);
     h.resize(442, 620);
     h.app.tabs.current_mut().editor.jump(raw.len());
     h.settle();
@@ -441,17 +408,12 @@ fn changing_only_the_fence_language_recolors_the_live_code_and_undo_restores_it(
         })
     };
     assert!(!colored(&mut h));
-    h.type_text("javascript");
-    h.settle();
+    h.type_and_settle("javascript");
     assert!(colored(&mut h));
-    assert_eq!(
-        h.app.tabs.current().document.source,
-        raw.replace("text", "javascript")
-    );
-    h.key(Key::Undo);
-    h.settle();
+    assert_eq!(h.app.source(), raw.replace("text", "javascript"));
+    h.key_and_settle(Key::Undo);
     assert!(!colored(&mut h));
-    assert_eq!(h.app.tabs.current().document.source, raw);
+    assert_eq!(h.app.source(), raw);
 }
 
 #[test]
@@ -463,15 +425,13 @@ fn inline_code_keeps_monospace_widths_in_preview_selection_and_composition() {
         .fonts(style::fonts());
     let mut h = Harness::with(setup, Fenlune::with_draft());
     let raw = "按 `iiiiiiiiWWWW` 后续 ordinary\n\n末段";
-    h.type_text(raw);
-    h.settle();
+    h.type_and_settle(raw);
     let code = Font::mono(13.6);
     let body = Font::ui(16.);
     let preview = h.get(Role::Label, "按 iiiiiiiiWWWW 后续 ordinary").rect();
     let start = preview.x + fonts.measure(body, "按 ") + code.size * 0.4;
     let narrow = fonts.measure(code, "iiiiiiii");
-    h.click_at((start + narrow, preview.y + 5.));
-    h.settle();
+    h.click_at_and_settle((start + narrow, preview.y + 5.));
     let x = preview.x + fonts.measure(body, "按 `") + code.size * 0.4;
     let caret = h.output().ime_area.unwrap();
     assert!((caret.x - x - narrow).abs() < 1., "{caret:?}");
@@ -482,12 +442,9 @@ fn inline_code_keeps_monospace_widths_in_preview_selection_and_composition() {
     assert!((ime.x - caret.x).abs() < 1. && (ime.y - caret.y).abs() < 1.);
     h.compose("");
     h.type_text("新");
-    assert_eq!(
-        h.app.tabs.current().document.source,
-        raw.replacen('W', "新", 1)
-    );
+    assert_eq!(h.app.source(), raw.replacen('W', "新", 1));
     h.key(Key::Undo);
-    assert_eq!(h.app.tabs.current().document.source, raw);
+    assert_eq!(h.app.source(), raw);
 }
 
 #[test]
@@ -496,8 +453,7 @@ fn dragging_inside_active_inline_code_uses_its_visible_columns() {
     let mut h = Harness::with(setup, Fenlune::with_draft());
     let fonts = FontSystem::new(&style::fonts()).unwrap();
     let raw = "前 `iiiiiiiiWWWW` 后";
-    h.type_text(raw);
-    h.settle();
+    h.type_and_settle(raw);
     let field = h.get(Role::MultilineTextInput, "当前段落").rect();
     let start = field.x + fonts.measure(Font::ui(16.), "前 ") + 13.6 * 0.4;
     let col = fonts.measure(Font::mono(13.6), "W");
@@ -505,7 +461,7 @@ fn dragging_inside_active_inline_code_uses_its_visible_columns() {
     h.drag_at(point(6.), point(10.));
     assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("iiWW"));
     h.type_text("x");
-    assert_eq!(h.app.tabs.current().document.source, "前 `iiiiiixWW` 后");
+    assert_eq!(h.app.source(), "前 `iiiiiixWW` 后");
 }
 
 #[test]
@@ -522,8 +478,7 @@ fn inline_code_wraps_by_monospace_columns_for_vertical_movement() {
     h.app.tabs.current_mut().editor.jump(10);
     h.settle();
     let before = h.output().ime_area.unwrap();
-    h.key(Key::Down);
-    h.settle();
+    h.key_and_settle(Key::Down);
     let after = h.output().ime_area.unwrap();
     // 首行含有展开的反引号，下行停在距离原横坐标最近的字间。
     let fonts = FontSystem::new(&style::fonts()).unwrap();
@@ -534,13 +489,12 @@ fn inline_code_wraps_by_monospace_columns_for_vertical_movement() {
         after.y > before.y && (after.x - nearest).abs() < 1.,
         "{before:?} {after:?}"
     );
-    h.key(Key::Up);
-    h.settle();
+    h.key_and_settle(Key::Up);
     assert_eq!(h.output().ime_area.unwrap(), before);
     h.type_text("X");
     let mut expected = raw;
     expected.insert(10, 'X');
-    assert_eq!(h.app.tabs.current().document.source, expected);
+    assert_eq!(h.app.source(), expected);
 }
 
 #[test]
@@ -552,17 +506,15 @@ fn a_long_inline_identifier_does_not_widen_the_paragraph_or_move_the_following_l
     let mut h = Harness::with(setup, Fenlune::with_draft());
     let word = "W".repeat(72);
     let raw = format!("前 `{word}` 后\n\n下一段");
-    h.type_text(&raw);
-    h.settle();
+    h.type_and_settle(&raw);
     let area = h.get(Role::Label, &format!("前 {word} 后")).rect();
     let next = h.get(Role::MultilineTextInput, "当前段落").rect();
     assert!(area.right() < 440. && area.h > 24., "{area:?}");
-    h.click_at((area.x + 12., area.y + 30.));
-    h.settle();
+    h.click_at_and_settle((area.x + 12., area.y + 30.));
     let field = h.get(Role::MultilineTextInput, "当前段落").rect();
     assert_eq!(field.w, area.w);
     assert_eq!(h.get(Role::Label, "下一段").rect().y, next.y);
-    assert_eq!(h.app.tabs.current().document.source, raw);
+    assert_eq!(h.app.source(), raw);
 }
 
 #[track_caller]
@@ -581,12 +533,10 @@ fn adding_a_blank_line_below_the_view_still_reveals_the_caret() {
     let mut h = Harness::new(Fenlune::with_draft());
     h.resize(840, 400);
     h.type_text(&"段落\n".repeat(36));
-    h.shortcut(Shortcut::command(Key::End));
-    h.settle();
+    h.shortcut_and_settle(Shortcut::command(Key::End));
     let bottom = h.output().ime_area.unwrap();
     for _ in 0..4 {
-        h.key(Key::Enter);
-        h.settle();
+        h.key_and_settle(Key::Enter);
         assert_caret_visible(&h);
         let caret = h.output().ime_area.unwrap();
         assert!(
@@ -602,8 +552,7 @@ fn composing_after_scrolling_within_one_long_paragraph_reveals_the_caret() {
     h.resize(440, 300);
     let raw = "在这个超长段落中写作。".repeat(120);
     h.type_text(&raw);
-    h.shortcut(Shortcut::command(Key::Home));
-    h.settle();
+    h.shortcut_and_settle(Shortcut::command(Key::Home));
     assert_caret_visible(&h);
     h.scroll_at((210., 160.), 0., 780.);
     h.settle();
@@ -613,10 +562,10 @@ fn composing_after_scrolling_within_one_long_paragraph_reveals_the_caret() {
     assert_caret_visible(&h);
     h.compose("");
     h.settle();
-    assert_eq!(h.app.tabs.current().document.source, raw);
+    assert_eq!(h.app.source(), raw);
     h.compose("xin");
     h.type_text("新");
-    assert_eq!(h.app.tabs.current().document.source, format!("新{raw}"));
+    assert_eq!(h.app.source(), format!("新{raw}"));
 }
 
 #[test]
@@ -636,7 +585,7 @@ fn composing_over_a_cross_paragraph_selection_reveals_the_actual_wrapped_line() 
     h.settle();
     assert_caret_visible(&h);
     h.type_text("新");
-    assert_eq!(h.app.tabs.current().document.source, format!("{prefix}新"));
+    assert_eq!(h.app.source(), format!("{prefix}新"));
 }
 
 #[test]
@@ -682,12 +631,9 @@ fn scaled_layout_preserves_wrapped_selection_across_resizes_and_theme_changes() 
         check_selection(&mut h);
         assert_eq!(h.app.tabs.current().revision, revision);
         h.type_text("月色");
-        assert_eq!(
-            h.app.tabs.current().document.source,
-            raw.replace("月光", "月色")
-        );
+        assert_eq!(h.app.source(), raw.replace("月光", "月色"));
         h.key(Key::Undo);
-        assert_eq!(h.app.tabs.current().document.source, raw);
+        assert_eq!(h.app.source(), raw);
     }
 }
 
@@ -700,8 +646,7 @@ fn reflow_keeps_the_first_visible_paragraph_when_the_cursor_is_out_of_view() {
         .map(|index| format!("第 {index} 段，{}\n\n", "这里应当产生视觉折行。".repeat(6)))
         .collect::<String>();
     h.type_text(&raw);
-    h.shortcut(Shortcut::command(Key::Home));
-    h.settle();
+    h.shortcut_and_settle(Shortcut::command(Key::Home));
     h.scroll_at((480., 240.), 0., 3400.);
     h.settle();
     let anchor = h.app.tabs.current().editor.page_scroll.unwrap();
@@ -719,21 +664,19 @@ fn reflow_keeps_the_first_visible_paragraph_when_the_cursor_is_out_of_view() {
         h.settle();
         assert_anchor(&h);
     }
-    h.click(Role::Button, "切换侧栏");
-    h.settle();
+    h.click_and_settle(Role::Button, "切换侧栏");
     assert_anchor(&h);
     h.ctx.set_appearance(Appearance::Dark);
     h.settle();
     assert_anchor(&h);
-    h.click(Role::Button, "切换侧栏");
-    h.settle();
+    h.click_and_settle(Role::Button, "切换侧栏");
     assert_anchor(&h);
     h.ctx.set_text_scale(TextScale::Fixed(1.25));
     h.settle();
     assert_anchor(&h);
     change_body_size(&mut h, 1);
     assert_anchor(&h);
-    assert_eq!(h.app.tabs.current().document.source, raw);
+    assert_eq!(h.app.source(), raw);
 }
 
 #[test]
@@ -758,14 +701,11 @@ fn cross_paragraph_ime_follows_the_replacement_start_in_both_directions() {
             (actual.x - expected.x).abs() < 2. && (actual.y - expected.y).abs() < 3.,
             "{actual:?} 预期 {expected:?}"
         );
-        assert_eq!(h.app.tabs.current().document.source, raw);
+        assert_eq!(h.app.source(), raw);
         h.type_text("新");
-        assert_eq!(
-            h.app.tabs.current().document.source,
-            format!("{prefix}新结尾")
-        );
+        assert_eq!(h.app.source(), format!("{prefix}新结尾"));
         h.key(Key::Undo);
-        assert_eq!(h.app.tabs.current().document.source, raw);
+        assert_eq!(h.app.source(), raw);
     }
 }
 
@@ -779,10 +719,7 @@ fn live_link_hides_only_the_destination_and_preserves_following_text_hits() {
     let x = label.x + fonts.measure(Font::ui(16.), "去 文档 后");
     h.click_at((x, label.y + 5.));
     h.type_text("边");
-    assert_eq!(
-        h.app.tabs.current().document.source,
-        raw.replace("后面", "后边面")
-    );
+    assert_eq!(h.app.source(), raw.replace("后面", "后边面"));
     h.key(Key::Undo);
     select_view(&mut h, "阅读视图");
     h.get(Role::Label, "去 文档（a(b)） 后面");
@@ -828,8 +765,7 @@ fn file_title_matches_the_first_heading_at_each_text_scale() {
         let mut h = Harness::with(setup, Fenlune::with_draft());
         h.ctx.set_text_scale(TextScale::Fixed(scale));
         h.app.tabs.rename_current(name).unwrap();
-        h.type_text(&format!("# {name}\n\n正文"));
-        h.settle();
+        h.type_and_settle(&format!("# {name}\n\n正文"));
         if size != 16 {
             change_body_size(&mut h, size - 16);
         }
@@ -880,28 +816,23 @@ fn long_file_title_scrolls_with_the_caret_and_returns_to_its_start() {
         .theme(style::light())
         .fonts(style::fonts());
     let mut h = Harness::with(setup, Fenlune::with_draft());
-    h.type_text("正文");
-    h.settle();
+    h.type_and_settle("正文");
     let body = h.get(Role::MultilineTextInput, "当前段落").rect();
     h.click(Role::TextInput, "文件名");
     h.key(Key::SelectAll);
     let name = "一".repeat(22) + &"田".repeat(22);
-    h.type_text(&name);
-    h.settle();
+    h.type_and_settle(&name);
     let field = h.get(Role::TextInput, "文件名").rect();
     let end = ink(&h, field);
     assert!(h.output().ime_area.unwrap().x > field.x + field.w / 2.);
-    h.key(Key::Home);
-    h.settle();
+    h.key_and_settle(Key::Home);
     let start = ink(&h, field);
     assert!(start > 0 && start < end, "行首和行末未随光标滚动");
-    h.key(Key::End);
-    h.settle();
+    h.key_and_settle(Key::End);
     assert_eq!(ink(&h, field), end);
-    h.key(Key::Enter);
-    h.settle();
+    h.key_and_settle(Key::Enter);
     assert_eq!(h.app.tabs.current().title(), name);
-    assert_eq!(h.app.tabs.current().document.source, "正文");
+    assert_eq!(h.app.source(), "正文");
     assert_eq!(h.get(Role::MultilineTextInput, "当前段落").rect(), body);
     assert!(ink(&h, field) < end);
 }
@@ -917,8 +848,7 @@ fn neighbouring_bold_english_and_inline_code_keep_chinese_glyphs_unchanged() {
     let chinese = "在系统资源管理器中显示";
     let raw =
         format!("**{chinese}**\n\n**{chinese}** **PDF**\n\n**{chinese}** **PDF** `Ctrl`\n\n末段");
-    h.type_text(&raw);
-    h.settle();
+    h.type_and_settle(&raw);
     let width = FontSystem::new(&style::fonts())
         .unwrap()
         .measure(Font::ui(16.), chinese);
@@ -954,20 +884,15 @@ fn removing_a_bullet_keeps_the_next_lines_and_bold_glyphs_in_place() {
         let sample = |caret: Rect| Rect::new(caret.x + 4., caret.y, 148., caret.h);
         let bold = ink(&h, sample(before));
         assert!(bold > 0);
-        h.key(Key::Backspace);
-        h.settle();
+        h.key_and_settle(Key::Backspace);
         let after = h.output().ime_area.unwrap();
-        assert_eq!(
-            h.app.tabs.current().document.source,
-            text.replacen("- **在", "**在", 1)
-        );
+        assert_eq!(h.app.source(), text.replacen("- **在", "**在", 1));
         assert_eq!((after.y, after.h), (before.y, before.h));
         assert_eq!(h.get(Role::Label, "末项").rect(), below);
         assert_eq!(ink(&h, sample(after)), bold, "{above}");
         assert_eq!(after.x, baseline.x);
-        h.key(Key::Undo);
-        h.settle();
-        assert_eq!(h.app.tabs.current().document.source, text);
+        h.key_and_settle(Key::Undo);
+        assert_eq!(h.app.source(), text);
         assert_eq!(h.output().ime_area.unwrap(), before);
     }
 }
@@ -982,8 +907,7 @@ fn hidden_list_markup_does_not_reserve_an_extra_wrapped_line() {
     let mut h = Harness::with(setup, Fenlune::with_draft());
     let line = format!("按 `Ctrl+F`，{}", "**查找** 资料。".repeat(6));
     let text = format!("- {line}\n- 下一项\n- 末项\n\n后文");
-    h.type_text(&text);
-    h.settle();
+    h.type_and_settle(&text);
     let first = h.get(Role::Label, &line.replace(['`', '*'], "")).rect();
     let next = h.get(Role::Label, "下一项").rect();
     let last = h.get(Role::Label, "末项").rect();
@@ -994,8 +918,7 @@ fn hidden_list_markup_does_not_reserve_an_extra_wrapped_line() {
         .editor
         .jump(text.find("下一项").unwrap());
     h.settle();
-    h.key(Key::Backspace);
-    h.settle();
+    h.key_and_settle(Key::Backspace);
     assert_eq!(h.output().ime_area.unwrap().y, next.y);
     assert_eq!(h.get(Role::Label, "末项").rect(), last);
 }
@@ -1015,8 +938,7 @@ fn heading_and_bold_text_keep_their_weight_and_width_after_activation() {
         let mut rect = Rect::new(label.x, label.y, fonts.measure(face, sample) + 2., label.h);
         let before = ink(&h, rect);
         assert!(before > 0);
-        h.key(Key::SelectAll);
-        h.settle();
+        h.key_and_settle(Key::SelectAll);
         let selected = ink(&h, rect);
         assert!(
             before.abs_diff(selected) * 10 < before,
@@ -1060,10 +982,7 @@ fn wrapped_preview_and_editor_agree_on_the_utf8_insertion_position() {
         h.settle();
         h.click_at((caret.x, caret.y + 5.));
         h.type_text("新");
-        assert_eq!(
-            h.app.tabs.current().document.source,
-            format!("{prefix}新尾巴\n\n后文")
-        );
+        assert_eq!(h.app.source(), format!("{prefix}新尾巴\n\n后文"));
     }
 }
 
@@ -1080,13 +999,9 @@ fn grapheme_deletion_inside_emphasis_keeps_the_surrounding_text_and_marks() {
             h.app.tabs.current_mut().editor.jump(at);
             h.settle();
             h.key(key);
-            assert_eq!(
-                h.app.tabs.current().document.source,
-                "前 **甲乙** 后",
-                "{cluster} {key:?}"
-            );
+            assert_eq!(h.app.source(), "前 **甲乙** 后", "{cluster} {key:?}");
             h.key(Key::Undo);
-            assert_eq!(h.app.tabs.current().document.source, raw);
+            assert_eq!(h.app.source(), raw);
         }
     }
 }
@@ -1101,10 +1016,7 @@ fn empty_link_labels_keep_the_target_visible_around_a_folded_image() {
     let x = area.x + fonts.measure(Font::ui(16.), "（/路径） 图");
     h.click_at((x, area.y + 6.));
     h.type_text("片");
-    assert_eq!(
-        h.app.tabs.current().document.source,
-        raw.replace('图', "图片")
-    );
+    assert_eq!(h.app.source(), raw.replace('图', "图片"));
 }
 
 #[test]
@@ -1115,10 +1027,7 @@ fn code_hit_mapping_keeps_empty_lines_between_fences() {
     let code = h.get(Role::Label, "一行\n\n末行").rect();
     h.click_at((code.x + 10., code.y + code.h / 2.));
     h.type_text("二行");
-    assert_eq!(
-        h.app.tabs.current().document.source,
-        "~~~rs\n一行\n二行\n末行\n~~~\n\n后文"
-    );
+    assert_eq!(h.app.source(), "~~~rs\n一行\n二行\n末行\n~~~\n\n后文");
 }
 
 #[test]
@@ -1154,7 +1063,7 @@ fn page_width_limits_text_and_adapts_to_the_window_without_affecting_other_views
     h.settle();
     let field = h.get(Role::MultilineTextInput, "Markdown 源码").rect();
     assert!(field.w > 0. && field.w < 320.);
-    assert_eq!(h.app.tabs.current().document.source, "第一段。\n\n下一段。");
+    assert_eq!(h.app.source(), "第一段。\n\n下一段。");
 }
 
 #[test]
@@ -1179,7 +1088,7 @@ fn changing_line_spacing_moves_successive_list_items_without_overlapping() {
                 );
             }
             distances.push(rows[1].y - rows[0].y);
-            assert_eq!(h.app.tabs.current().document.source, LISTS);
+            assert_eq!(h.app.source(), LISTS);
         }
         assert!(
             distances.windows(2).all(|d| d[0] < d[1]),

@@ -1,13 +1,14 @@
 use std::time::Duration;
 
-use cpui::{Key, Shortcut, Window};
+use cpui::{Key, Window};
 use cpui_test::{Harness, Role, Setup};
 use tempfile::tempdir;
 
 use crate::app::Fenlune;
 use crate::style;
+use crate::tests::SettledInput;
 
-use super::{Group, SIZE, Target, panel, window_id};
+use super::{Group, SIZE, Target, panel, search_settings, window_id};
 
 // 只看按钮右侧留白处的蓝色选中底纹，不把文字、图标或悬停算进去。
 fn selection_y(h: &Harness<Fenlune>) -> Option<f32> {
@@ -70,15 +71,12 @@ fn navigation_reverses_in_place_and_new_controls_work_during_the_fade() {
 fn refining_a_search_does_not_restart_the_fade_or_lose_the_destination() {
     let dir = tempdir().unwrap();
     let mut h = panel(dir.path());
-    h.shortcut(Shortcut::command('f'));
-    h.type_text("默认");
-    h.settle();
+    search_settings(&mut h, "默认");
     assert_eq!(selection_y(&h), None);
     let full = contrast(&h, "搜索结果");
     h.type_text("打开");
     assert_eq!(contrast(&h, "搜索结果"), full);
-    h.key(Key::Enter);
-    h.settle();
+    h.key_and_settle(Key::Enter);
     assert!(h.app.preferences.panel.highlighted(Target::DefaultView));
     assert_eq!(
         selection_y(&h),
@@ -91,13 +89,11 @@ fn refining_a_search_does_not_restart_the_fade_or_lose_the_destination() {
 fn shortcut_groups_keep_keyboard_focus_while_switching_lists() {
     let dir = tempdir().unwrap();
     let mut h = panel(dir.path());
-    h.click(Role::Button, "快捷键");
-    h.settle();
+    h.click_and_settle(Role::Button, "快捷键");
     h.click(Role::RadioButton, "格式与插入");
     h.advance(Duration::from_millis(36));
     h.get(Role::Button, "修改粗体快捷键");
-    h.key(Key::Left);
-    h.settle();
+    h.key_and_settle(Key::Left);
     assert_eq!(h.app.preferences.panel.group, Group::Text);
     assert_eq!(h.focused().unwrap().name(), Some("编辑与查找"));
     h.get(Role::Button, "修改复制快捷键");

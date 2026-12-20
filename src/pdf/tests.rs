@@ -153,38 +153,32 @@ fn task_status_and_text_decorations_reach_the_pdf() {
 }
 
 #[test]
-fn tables_export_searchable_cells_and_repeat_the_header_across_pages() {
-    let source = format!(
+fn paginated_tables_repeat_only_headers_and_keep_searchable_cells() {
+    let rows = format!(
         "| 名称 | 分数 |\n|:---|---:|\n{}| **末尾** | 99 |\n\n后记",
         "| A\\|B | ==42== |\n".repeat(60)
     );
-    let bytes = render(&source, None).unwrap();
-    let pdf = String::from_utf8_lossy(&bytes);
-    let pages = pdf.matches("/Type /Page\n").count();
-    assert!(pages >= 3);
-    assert_eq!(pdf.matches("0.95 g\n").count(), pages);
-    assert_eq!(pdf.matches("1 0.93 0.62 rg").count(), 60);
-    for glyph in ["<540D>", "<672B>", "<007C>", "<540E>"] {
-        assert!(pdf.contains(glyph), "缺少 {glyph}");
-    }
-    for glyph in ["<005C>", "<002A>", "<003D>", "<002D>"] {
-        assert!(!pdf.contains(glyph), "导出了 Markdown 标记 {glyph}");
-    }
-}
-
-#[test]
-fn overheight_table_cells_continue_on_another_page_without_repeating_short_cells() {
-    let source = format!(
+    let tall = format!(
         "内容 | 备注\n---|---\n{} | ==短==\n结束 | 完",
         "湖面".repeat(950)
     );
-    let bytes = render(&source, None).unwrap();
-    let pdf = String::from_utf8_lossy(&bytes);
-    let pages = pdf.matches("/Type /Page\n").count();
-    assert!(pages >= 3);
-    assert_eq!(pdf.matches("0.95 g\n").count(), pages);
-    assert_eq!(pdf.matches("1 0.93 0.62 rg").count(), 1);
-    assert!(pdf.contains("<5B8C>"));
+    for (source, highlights, text) in [(rows, 60, "名末|后"), (tall, 1, "短完")] {
+        let bytes = render(&source, None).unwrap();
+        let pdf = String::from_utf8_lossy(&bytes);
+        let pages = pdf.matches("/Type /Page\n").count();
+        assert!(pages >= 3);
+        assert_eq!(pdf.matches("0.95 g\n").count(), pages);
+        assert_eq!(pdf.matches("1 0.93 0.62 rg").count(), highlights);
+        for ch in text.chars() {
+            assert!(pdf.contains(&format!("<{:04X}>", ch as u32)), "缺少 {ch}");
+        }
+        for ch in ['\\', '*', '=', '-'] {
+            assert!(
+                !pdf.contains(&format!("<{:04X}>", ch as u32)),
+                "导出了 Markdown 标记 {ch}"
+            );
+        }
+    }
 }
 
 #[test]

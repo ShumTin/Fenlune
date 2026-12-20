@@ -11,7 +11,7 @@ use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock,
 
 use crate::app::Fenlune;
 use crate::editor::View;
-use crate::tests::draft;
+use crate::tests::{SettledInput, draft};
 
 use super::{Markdown, clipboard, html, table};
 
@@ -127,7 +127,7 @@ fn wingdings_bullets_from_word_use_markdown_list_markers() {
         let plain = "●\t准备资料\n●\t核对清单";
         let mut h = draft("");
         paste(&mut h, Shortcut::command('v').shift(), plain);
-        assert_eq!(h.app.tabs.current().document.source, plain);
+        assert_eq!(h.app.source(), plain);
     });
 }
 
@@ -162,7 +162,7 @@ fn word_list_boundaries_do_not_consume_paragraphs_or_change_plain_text() {
         let plain = "•\t甲\n•\t乙\n";
         let mut h = draft("");
         paste(&mut h, Shortcut::command('v').shift(), plain);
-        assert_eq!(h.app.tabs.current().document.source, plain);
+        assert_eq!(h.app.source(), plain);
     });
 }
 
@@ -219,8 +219,7 @@ fn code_wrappers_and_malformed_or_empty_html_fall_back_to_text() {
 
 fn paste(h: &mut Harness<Fenlune>, key: Shortcut, plain: &str) {
     h.ctx.input.text.push_str(plain);
-    h.shortcut(key);
-    h.settle();
+    h.shortcut_and_settle(key);
 }
 
 #[test]
@@ -232,10 +231,10 @@ fn obsolete_paste_setting_cannot_disable_conversion_or_change_plain_paste() {
     let mut h = Harness::new(app);
     with_html("<b>冬</b>", || {
         paste(&mut h, Shortcut::command('v'), "冬");
-        assert_eq!(h.app.tabs.current().document.source, "**冬**");
+        assert_eq!(h.app.source(), "**冬**");
         h.key(Key::Undo);
         paste(&mut h, Shortcut::command('v').shift(), "冬");
-        assert_eq!(h.app.tabs.current().document.source, "冬");
+        assert_eq!(h.app.source(), "冬");
     });
     assert_eq!(crate::app::config::saved(dir.path())["rich_paste"], false);
 }
@@ -245,36 +244,27 @@ fn same_clipboard_pastes_formatted_or_plain_once_and_undoes_separately() {
     with_html("<h2>月光</h2><p><b>亮</b> 🌙</p>", || {
         let plain = "月光\n亮 🌙";
         let rich = "## 月光\n\n**亮** 🌙";
-        for view in [View::Live, View::Source, View::Split] {
+        for view in View::EDITABLE {
             for (key, expected) in [
                 (Shortcut::command('v'), rich),
                 (Shortcut::new(Key::Insert).shift(), rich),
                 (Shortcut::command('v').shift(), plain),
             ] {
-                let mut app = Fenlune::with_draft();
-                app.tabs.current_mut().editor.view = view;
-                let mut h = Harness::new(app);
+                let mut h = Harness::new(Fenlune::with_draft_in(view));
                 let original = "旧文\n\n尾段";
                 h.type_text(original);
                 h.key(Key::SelectAll);
                 paste(&mut h, key, plain);
-                assert_eq!(
-                    h.app.tabs.current().document.source,
-                    expected,
-                    "{view:?} {key:?}"
-                );
+                assert_eq!(h.app.source(), expected, "{view:?} {key:?}");
                 h.type_text("续");
-                assert_eq!(
-                    h.app.tabs.current().document.source,
-                    format!("{expected}续")
-                );
+                assert_eq!(h.app.source(), format!("{expected}续"));
                 h.key(Key::Undo);
-                assert_eq!(h.app.tabs.current().document.source, expected);
+                assert_eq!(h.app.source(), expected);
                 h.key(Key::Undo);
-                assert_eq!(h.app.tabs.current().document.source, original);
+                assert_eq!(h.app.source(), original);
                 assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some(original));
                 h.key(Key::Redo);
-                assert_eq!(h.app.tabs.current().document.source, expected);
+                assert_eq!(h.app.source(), expected);
             }
         }
     });
@@ -289,9 +279,9 @@ fn html_without_text_and_partial_live_selections_keep_surrounding_markup() {
         h.shortcut(Shortcut::new(Key::Right).shift());
     }
     with_html("<s>换</s>", || paste(&mut h, Shortcut::command('v'), ""));
-    assert_eq!(h.app.tabs.current().document.source, "*甲*~~换~~**丁**");
+    assert_eq!(h.app.source(), "*甲*~~换~~**丁**");
     h.key(Key::Undo);
-    assert_eq!(h.app.tabs.current().document.source, "*甲乙* 与 **丙丁**");
+    assert_eq!(h.app.source(), "*甲乙* 与 **丙丁**");
 }
 
 #[test]
@@ -302,25 +292,18 @@ fn title_and_code_do_not_interpret_clipboard_styles() {
         h.key(Key::SelectAll);
         paste(&mut h, Shortcut::command('v'), "新");
         assert_eq!(h.get(Role::TextInput, "文件名").node.value(), Some("新"));
-        assert_eq!(h.app.tabs.current().document.source, "保留正文");
+        assert_eq!(h.app.source(), "保留正文");
         let mut h = draft("```rust\nfn");
         paste(&mut h, Shortcut::command('v'), "新");
-        assert_eq!(h.app.tabs.current().document.source, "```rust\nfn新");
+        assert_eq!(h.app.source(), "```rust\nfn新");
         let mut h = draft("`ab`");
         h.key(Key::Left);
         paste(&mut h, Shortcut::command('v'), "新");
-        assert_eq!(h.app.tabs.current().document.source, "`a新b`");
+        assert_eq!(h.app.source(), "`a新b`");
         let mut h = draft("| 名称 | 值 |\n| --- | --- |\n| 甲 | 2 |");
         h.key(Key::Left);
         paste(&mut h, Shortcut::command('v'), "新");
-        assert!(
-            h.app
-                .tabs
-                .current()
-                .document
-                .source
-                .ends_with("| 甲 | 2 新|")
-        );
+        assert!(h.app.source().ends_with("| 甲 | 2 新|"));
     });
 }
 
@@ -328,27 +311,22 @@ fn title_and_code_do_not_interpret_clipboard_styles() {
 fn paste_in_search_link_and_reading_does_not_edit_the_document() {
     with_html("<b>原</b>", || {
         let mut h = draft("原文");
-        h.shortcut(Shortcut::command('f'));
-        h.settle();
+        h.shortcut_and_settle(Shortcut::command('f'));
         paste(&mut h, Shortcut::command('v'), "原");
         assert_eq!(h.get(Role::TextInput, "查找内容").node.value(), Some("原"));
-        h.key(Key::Escape);
-        h.settle();
-        h.shortcut(Shortcut::command('k'));
-        h.settle();
+        h.key_and_settle(Key::Escape);
+        h.shortcut_and_settle(Shortcut::command('k'));
         h.click(Role::TextInput, "链接地址");
         paste(&mut h, Shortcut::command('v'), "https://example.org/");
         assert_eq!(
             h.get(Role::TextInput, "链接地址").node.value(),
             Some("https://example.org/")
         );
-        h.key(Key::Escape);
-        h.settle();
-        h.shortcut(Shortcut::command('e'));
-        h.settle();
+        h.key_and_settle(Key::Escape);
+        h.shortcut_and_settle(Shortcut::command('e'));
         assert_eq!(h.app.tabs.current().editor.view, View::Read);
         paste(&mut h, Shortcut::command('v'), "原");
-        assert_eq!(h.app.tabs.current().document.source, "原文");
+        assert_eq!(h.app.source(), "原文");
     });
 }
 
@@ -359,12 +337,12 @@ fn tsv_forms_a_separate_block_only_for_ordinary_paste() {
     h.key(Key::Left);
     paste(&mut h, Shortcut::command('v'), tsv);
     assert_eq!(
-        h.app.tabs.current().document.source,
+        h.app.source(),
         "上\n\n| 列一 | 列二 |\n| --- | --- |\n| 甲 | 乙 |\n\n下"
     );
     h.key(Key::Undo);
     paste(&mut h, Shortcut::command('v').shift(), tsv);
-    assert_eq!(h.app.tabs.current().document.source, format!("上{tsv}下"));
+    assert_eq!(h.app.source(), format!("上{tsv}下"));
 }
 
 #[test]
@@ -373,7 +351,7 @@ fn ordinary_paste_preserves_literal_source_and_falls_back_without_html() {
     let mut h = draft("旧文");
     h.key(Key::SelectAll);
     paste(&mut h, Shortcut::command('v'), literal);
-    assert_eq!(h.app.tabs.current().document.source, literal);
+    assert_eq!(h.app.source(), literal);
     h.key(Key::SelectAll);
     with_html("<div><span style='color:green'>let</span> x</div>", || {
         paste(
@@ -382,10 +360,7 @@ fn ordinary_paste_preserves_literal_source_and_falls_back_without_html() {
             "  let x = 1;\n\tlet y = 2;\n",
         );
     });
-    assert_eq!(
-        h.app.tabs.current().document.source,
-        "  let x = 1;\n\tlet y = 2;\n"
-    );
+    assert_eq!(h.app.source(), "  let x = 1;\n\tlet y = 2;\n");
 }
 
 #[test]
@@ -399,18 +374,13 @@ fn deleting_a_line_in_pasted_prose_keeps_the_blank_line_visible_in_place() {
     );
     h.key(Key::Up);
     h.key(Key::End);
-    h.shortcut(Shortcut::new(Key::Home).shift());
-    h.settle();
+    h.shortcut_and_settle(Shortcut::new(Key::Home).shift());
     let y = h.output().ime_area.unwrap().y;
-    h.key(Key::Delete);
-    h.settle();
-    assert_eq!(h.app.tabs.current().document.source, "**开头**  \n\n下文");
+    h.key_and_settle(Key::Delete);
+    assert_eq!(h.app.source(), "**开头**  \n\n下文");
     assert!((h.output().ime_area.unwrap().y - y).abs() < 2.);
     h.key(Key::Undo);
-    assert_eq!(
-        h.app.tabs.current().document.source,
-        "**开头**  \n要清空  \n下文"
-    );
+    assert_eq!(h.app.source(), "**开头**  \n要清空  \n下文");
 }
 
 #[test]
@@ -420,7 +390,7 @@ fn browser_clipboard_round_trips_with_the_original_file_encoding() {
     let formatted = "## 月光笔记\n\n**粗体**、*斜体*、~~删除线~~、==重点==和[链接](https://example.org/notes) 🌙\n\n- 第一项\n- 第二项\n\n> 这是引用\n\n| 名称 | 值 |\n| --- | --- |\n| 月光 | 42 |";
     let dir = tempdir().unwrap();
     with_html(page, || {
-        for view in [View::Live, View::Source, View::Split] {
+        for view in View::EDITABLE {
             for (key, label, expected) in [
                 (Shortcut::command('v'), "粘贴", formatted),
                 (Shortcut::command('v').shift(), "粘贴为纯文本", text),
@@ -434,9 +404,8 @@ fn browser_clipboard_round_trips_with_the_original_file_encoding() {
                 h.settle();
                 h.key(Key::SelectAll);
                 paste(&mut h, key, text);
-                assert_eq!(h.app.tabs.current().document.source, expected);
-                h.shortcut(Shortcut::command('s'));
-                h.settle();
+                assert_eq!(h.app.source(), expected);
+                h.shortcut_and_settle(Shortcut::command('s'));
                 let bytes = fs::read(&path).unwrap();
                 assert_eq!(
                     bytes,

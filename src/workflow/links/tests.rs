@@ -7,7 +7,7 @@ use tempfile::tempdir;
 
 use crate::app::Fenlune;
 use crate::style;
-use crate::tests::{draft, select_view};
+use crate::tests::{SettledInput, draft, select_view};
 use crate::workflow::Flow;
 
 use super::{Destination, destination};
@@ -65,8 +65,7 @@ fn read_and_split_follow_local_links_next_to_plain_text_and_inline_code() {
             let area = h.get(Role::Label, &shown).rect();
             let at = (area.x + 6., area.y + 8.);
             assert_eq!(h.move_to(at).cursor, CursorIcon::Pointer, "{view} {tail}");
-            h.click_at(at);
-            h.settle();
+            h.click_at_and_settle(at);
             assert_eq!(
                 h.app.tabs.current().document.path.as_ref(),
                 Some(&target),
@@ -137,7 +136,7 @@ fn live_tooltip_stays_below_each_link_when_moving_within_one_paragraph() {
         h.move_to(point("使用与构建 "));
         h.settle();
         assert!(h.all(Role::Tooltip).is_empty());
-        assert_eq!(h.app.tabs.current().document.source, format!("{raw}{tail}"));
+        assert_eq!(h.app.source(), format!("{raw}{tail}"));
     }
 }
 
@@ -176,8 +175,7 @@ fn wrapped_link_tooltips_use_the_hovered_line_and_stay_inside_narrow_windows() {
             .fonts(style::fonts());
         let mut h = Harness::with(setup, Fenlune::with_draft());
         h.ctx.set_text_scale(TextScale::Fixed(scale));
-        h.type_text(&raw);
-        h.settle();
+        h.type_and_settle(&raw);
         let area = h.get(Role::Label, &format!("开头 {label}")).rect();
         let line = 24. * scale;
         assert!(area.h > line * 2., "{area:?}");
@@ -218,7 +216,7 @@ fn long_link_addresses_wrap_and_leave_the_link_visible_near_the_window_edge() {
             text.h > link.h * 3. && text.right() <= tip.right(),
             "{text:?}"
         );
-        assert_eq!(h.app.tabs.current().document.source, raw);
+        assert_eq!(h.app.source(), raw);
     }
 }
 
@@ -233,8 +231,7 @@ fn live_ctrl_click_opens_a_link_while_a_normal_click_preserves_editing() {
         fs::write(&target, "目标").unwrap();
         let mut h = Harness::new(Fenlune::start(Some(note.clone())));
         h.settle();
-        h.shortcut(Shortcut::command(Key::End));
-        h.settle();
+        h.shortcut_and_settle(Shortcut::command(Key::End));
         let area = if tail.is_empty() {
             h.get(Role::MultilineTextInput, "当前段落").rect()
         } else {
@@ -263,8 +260,7 @@ fn live_ctrl_click_opens_a_link_while_a_normal_click_preserves_editing() {
     h.hold_command(true);
     h.click_at((area.x + 125., area.y + 7.));
     h.hold_command(false);
-    h.click_at((area.x + 9., area.y + 7.));
-    h.settle();
+    h.click_at_and_settle((area.x + 9., area.y + 7.));
     assert!(matches!(h.app.flow, Flow::Idle));
     assert_eq!(
         h.get(Role::MultilineTextInput, "当前段落").node.value(),
@@ -307,23 +303,18 @@ fn jumping_back_to_an_open_note_uses_its_unsaved_headings() {
     let mut h = Harness::new(Fenlune::start(Some(note.clone())));
     h.settle();
     h.shortcut(Shortcut::command(Key::End));
-    h.type_text("\n\n## 新段落\n\n未保存");
-    h.settle();
+    h.type_and_settle("\n\n## 新段落\n\n未保存");
     h.app.open(index);
     h.settle();
     select_view(&mut h, "阅读视图");
     let at = h.get(Role::Label, "查看（记录.md#新段落）").rect();
-    h.click_at((at.x + 6., at.y + 8.));
-    h.settle();
+    h.click_at_and_settle((at.x + 6., at.y + 8.));
     assert!(matches!(h.app.flow, Flow::Idle));
     assert_eq!(h.app.tabs.pages.len(), 2);
     assert_eq!(h.app.tabs.current().document.path.as_ref(), Some(&note));
     select_view(&mut h, "源码视图");
     h.type_text("此处");
-    assert_eq!(
-        h.app.tabs.current().document.source,
-        "开头\n\n此处## 新段落\n\n未保存"
-    );
+    assert_eq!(h.app.source(), "开头\n\n此处## 新段落\n\n未保存");
     assert_eq!(fs::read_to_string(note).unwrap(), "开头");
 }
 
@@ -332,19 +323,11 @@ fn read_link_finds_the_second_heading_in_the_unsaved_buffer() {
     let mut h = draft("[定位](#章节-1)\n\n# 章节\n\n甲\n\n# 章节\n\n乙");
     select_view(&mut h, "阅读视图");
     let at = h.get(Role::Label, "定位（#章节-1）").rect();
-    h.click_at((at.x + 4., at.y + 6.));
-    h.settle();
+    h.click_at_and_settle((at.x + 4., at.y + 6.));
     assert!(matches!(h.app.flow, Flow::Idle));
     select_view(&mut h, "源码视图");
     h.type_text("新");
-    assert!(
-        h.app
-            .tabs
-            .current()
-            .document
-            .source
-            .ends_with("甲\n\n新# 章节\n\n乙")
-    );
+    assert!(h.app.source().ends_with("甲\n\n新# 章节\n\n乙"));
 }
 
 #[test]
@@ -361,35 +344,27 @@ fn link_history_uses_open_tab_ids_and_skips_closed_destinations() {
     h.settle();
     select_view(&mut h, "阅读视图");
     let area = h.get(Role::Label, "去第二篇（第二%20篇.md#重复-1）").rect();
-    h.click_at((area.x + 5., area.y + 10.));
-    h.settle();
+    h.click_at_and_settle((area.x + 5., area.y + 10.));
     assert_eq!(h.app.tabs.current().document.path.as_ref(), Some(&second));
-    h.shortcut(Shortcut::new(Key::Left).alt());
-    h.settle();
+    h.shortcut_and_settle(Shortcut::new(Key::Left).alt());
     assert_eq!(h.app.tabs.current().document.path.as_ref(), Some(&first));
-    h.shortcut(Shortcut::new(Key::Right).alt());
-    h.settle();
+    h.shortcut_and_settle(Shortcut::new(Key::Right).alt());
     assert_eq!(h.app.tabs.current().document.path.as_ref(), Some(&second));
     h.type_text("定位");
     assert_eq!(
-        h.app.tabs.current().document.source,
+        h.app.source(),
         "# 重复\n\n甲\n\n定位# 重复\n\n[尾页](尾页.md)"
     );
-    h.key(Key::Undo);
-    h.settle();
+    h.key_and_settle(Key::Undo);
     select_view(&mut h, "阅读视图");
     let area = h.get(Role::Label, "尾页（尾页.md）").rect();
-    h.click_at((area.x + 5., area.y + 10.));
-    h.settle();
+    h.click_at_and_settle((area.x + 5., area.y + 10.));
     assert_eq!(h.app.tabs.current().document.path.as_ref(), Some(&third));
-    h.click(Role::Button, "关闭 第二 篇.md");
-    h.settle();
-    h.shortcut(Shortcut::new(Key::Left).alt());
-    h.settle();
+    h.click_and_settle(Role::Button, "关闭 第二 篇.md");
+    h.shortcut_and_settle(Shortcut::new(Key::Left).alt());
     assert_eq!(h.app.tabs.current().document.path.as_ref(), Some(&first));
     assert_eq!(h.app.tabs.pages.len(), 2);
-    h.shortcut(Shortcut::new(Key::Right).alt());
-    h.settle();
+    h.shortcut_and_settle(Shortcut::new(Key::Right).alt());
     assert_eq!(h.app.tabs.current().document.path.as_ref(), Some(&third));
     assert_eq!(
         fs::read_to_string(&second).unwrap(),

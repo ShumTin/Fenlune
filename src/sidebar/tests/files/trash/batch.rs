@@ -7,7 +7,7 @@ use tempfile::tempdir;
 
 use crate::app::Fenlune;
 use crate::style;
-use crate::tests::choose_path;
+use crate::tests::{SettledInput, choose_path};
 use crate::workflow::{Flow, Picker};
 
 use super::{bin, configured, sidebar, wait_for_files};
@@ -35,27 +35,21 @@ fn clear_confirm_is_bound_to_the_list_and_only_removes_unchanged_closed_document
     fs::write(nested.join("保留.md"), "保留").unwrap();
     app.open(busy.clone());
     let mut h = sidebar(app);
-    h.type_text("尚未保存");
-    h.settle();
+    h.type_and_settle("尚未保存");
     bin(&mut h);
-    h.click(Role::Button, "全部删除");
-    h.settle();
+    h.click_and_settle(Role::Button, "全部删除");
     h.get(Role::Dialog, "全部删除");
     assert!(
         h.all(Role::Label)
             .iter()
             .any(|n| n.name().is_some_and(|s| s.contains("3 篇")))
     );
-    h.key(Key::Escape);
-    h.settle();
+    h.key_and_settle(Key::Escape);
     h.get(Role::Dialog, "Fenlune 回收站");
-    h.click(Role::Button, "全部删除");
-    h.settle();
-    h.click(Role::Button, "取消");
-    h.settle();
+    h.click_and_settle(Role::Button, "全部删除");
+    h.click_and_settle(Role::Button, "取消");
     assert!(ok.is_file() && busy.is_file() && changed.is_file());
-    h.click(Role::Button, "全部删除");
-    h.settle();
+    h.click_and_settle(Role::Button, "全部删除");
     fs::write(&changed, "后来改写的文稿").unwrap();
     let later = folder.join("新移入.md");
     fs::write(&later, "不在列表中").unwrap();
@@ -147,8 +141,7 @@ fn cancelling_remaining_restores_and_switching_bins_during_confirmation_are_safe
     wait_for_files(&mut h);
     assert!(!one.exists());
     assert_eq!(fs::read_to_string(&two).unwrap(), "未知位置");
-    h.click(Role::Button, "全部删除");
-    h.settle();
+    h.click_and_settle(Role::Button, "全部删除");
     let next = dir.path().join("其他目录");
     fs::create_dir(&next).unwrap();
     fs::write(next.join("三.md"), "其他目录的文件").unwrap();
@@ -178,8 +171,7 @@ fn bulk_controls_and_confirmation_fit_small_windows_at_either_text_scale() {
             );
             h.ctx.set_text_scale(TextScale::Fixed(scale));
             h.settle();
-            h.click(Role::Button, "切换侧栏");
-            h.settle();
+            h.click_and_settle(Role::Button, "切换侧栏");
             bin(&mut h);
             let dialog = h.get(Role::Dialog, "Fenlune 回收站").rect();
             let open = h.get(Role::Button, "打开回收站文件夹").rect();
@@ -193,8 +185,7 @@ fn bulk_controls_and_confirmation_fit_small_windows_at_either_text_scale() {
                 "{scale} {dialog:?} {open:?} {clear:?} {restore:?}"
             );
             assert!(restore.bottom() < dialog.bottom() && dialog.bottom() <= 300.);
-            h.click(Role::Button, "全部删除");
-            h.settle();
+            h.click_and_settle(Role::Button, "全部删除");
             let dialog = h.get(Role::Dialog, "全部删除").rect();
             let cancel = h.get(Role::Button, "取消").rect();
             let confirm = h.get(Role::Button, "确认永久删除").rect();
@@ -206,8 +197,7 @@ fn bulk_controls_and_confirmation_fit_small_windows_at_either_text_scale() {
                     && confirm.right() < dialog.right(),
                 "{scale} {dialog:?} {cancel:?} {confirm:?}"
             );
-            h.click(Role::Button, "取消");
-            h.settle();
+            h.click_and_settle(Role::Button, "取消");
             assert!(file.is_file());
         }
     }

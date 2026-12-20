@@ -9,7 +9,7 @@ use tempfile::tempdir;
 use crate::app::Fenlune;
 use crate::file::trash::DeleteMethod;
 use crate::style;
-use crate::tests::{folder_link, select_view};
+use crate::tests::{SettledInput, folder_link, select_view};
 use crate::workflow::Flow;
 
 mod keyboard;
@@ -18,8 +18,7 @@ mod trash;
 fn menu(h: &mut Harness<Fenlune>, label: &str, action: &str) {
     h.secondary_click(Role::Link, label);
     h.settle();
-    h.click(Role::MenuItem, action);
-    h.settle();
+    h.click_and_settle(Role::MenuItem, action);
 }
 
 fn sidebar(app: Fenlune) -> Harness<Fenlune> {
@@ -62,14 +61,12 @@ fn fenlune_trash_preserves_duplicate_names_bytes_and_unrelated_tabs() {
     fs::write(trash.join("日记.md"), "同名").unwrap();
     fs::write(trash.join("日记 (2).md"), "又一篇").unwrap();
     let mut h = sidebar(app);
-    h.type_text("补充内容");
-    h.settle();
-    let source = h.app.tabs.current().document.source.clone();
+    h.type_and_settle("补充内容");
+    let source = h.app.source().to_owned();
     let link = folder_link(&h, "日记.md");
     h.secondary_click_at(link.center());
     h.settle();
-    h.click(Role::MenuItem, "删除");
-    h.settle();
+    h.click_and_settle(Role::MenuItem, "删除");
     assert!(old.is_file());
     h.click(Role::Button, "删除");
     wait_for_files(&mut h);
@@ -82,7 +79,7 @@ fn fenlune_trash_preserves_duplicate_names_bytes_and_unrelated_tabs() {
         "又一篇"
     );
     assert_eq!(h.app.tabs.pages.len(), 1);
-    assert_eq!(h.app.tabs.current().document.source, source);
+    assert_eq!(h.app.source(), source);
     assert!(h.app.tabs.current().document.dirty());
     assert!(h.find(Role::Link, "日记.md").is_none());
     assert_eq!(h.app.tabs.trash.method, DeleteMethod::Fenlune);
@@ -128,15 +125,13 @@ fn unavailable_trash_and_changed_files_leave_the_original_tab_and_record() {
     app.tabs.trash.directory = Some(root.path().join("已移动的目录"));
     let mut h = sidebar(app);
     menu(&mut h, "外部修改.md", "删除");
-    h.click(Role::CheckBox, "不再询问");
-    h.settle();
+    h.click_and_settle(Role::CheckBox, "不再询问");
     h.click(Role::Button, "删除");
     wait_for_files(&mut h);
     assert!(matches!(&h.app.flow, Flow::Notice(message) if message.contains("目录不可用")));
     assert_eq!(fs::read_to_string(&path).unwrap(), "原文");
     assert!(h.app.tabs.trash.confirm);
-    h.click(Role::Button, "知道了");
-    h.settle();
+    h.click_and_settle(Role::Button, "知道了");
     h.app.tabs.trash.method = DeleteMethod::Permanent;
     menu(&mut h, "外部修改.md", "删除");
     h.get(Role::Dialog, "永久删除文件");
@@ -202,13 +197,11 @@ fn rename_in_folder_preserves_suffix_and_does_not_open_or_remember_the_file() {
     assert_eq!(h.all(Role::MenuItem).len(), 2);
     h.get(Role::MenuItem, "新建文件");
     h.get(Role::MenuItem, "关闭文件夹");
-    h.key(Key::Escape);
-    h.settle();
+    h.key_and_settle(Key::Escape);
     h.secondary_click(Role::Link, "前言.MARKDOWN");
     h.settle();
     assert!(h.find(Role::MenuItem, "从最近打开移除").is_none());
-    h.click(Role::MenuItem, "重命名");
-    h.settle();
+    h.click_and_settle(Role::MenuItem, "重命名");
     assert_eq!(
         h.get(Role::TextInput, "新文件名").node.value(),
         Some("前言")
@@ -216,8 +209,7 @@ fn rename_in_folder_preserves_suffix_and_does_not_open_or_remember_the_file() {
     for invalid in ["../越界", "冲突"] {
         h.key(Key::SelectAll);
         h.type_text(invalid);
-        h.key(Key::Enter);
-        h.settle();
+        h.key_and_settle(Key::Enter);
         assert!(h.find(Role::Dialog, "重命名文件").is_none());
         h.get(Role::TextInput, "新文件名");
         assert_eq!(fs::read(&path).unwrap(), bytes);
@@ -228,8 +220,7 @@ fn rename_in_folder_preserves_suffix_and_does_not_open_or_remember_the_file() {
     }
     h.key(Key::SelectAll);
     h.type_text("后记.markdown");
-    h.key(Key::Enter);
-    h.settle();
+    h.key_and_settle(Key::Enter);
     folder_link(&h, "后记.MARKDOWN");
     assert_eq!(fs::read(dir.join("后记.MARKDOWN")).unwrap(), bytes);
     assert!(!path.exists());
@@ -250,22 +241,19 @@ fn clicking_away_commits_a_valid_name_and_never_renames_a_replaced_file() {
     let mut h = sidebar(app);
     menu(&mut h, "原件.mdown", "重命名");
     h.type_text("行内改名");
-    h.click(Role::Link, "另一篇.md");
-    h.settle();
+    h.click_and_settle(Role::Link, "另一篇.md");
     assert_eq!(h.app.tabs.current().document.path.as_ref(), Some(&other));
     assert_eq!(fs::read_to_string(&new).unwrap(), "原始内容");
     assert!(!path.exists());
     menu(&mut h, "行内改名.mdown", "重命名");
     fs::write(&new, "外部修改").unwrap();
     h.type_text("不应改名");
-    h.key(Key::Enter);
-    h.settle();
+    h.key_and_settle(Key::Enter);
     h.get(Role::TextInput, "新文件名");
     assert_eq!(fs::read_to_string(&new).unwrap(), "外部修改");
     assert!(!dir.path().join("不应改名.mdown").exists());
-    h.key(Key::Escape);
-    h.settle();
-    assert_eq!(h.app.tabs.current().document.source, "第二篇");
+    h.key_and_settle(Key::Escape);
+    assert_eq!(h.app.source(), "第二篇");
 }
 
 #[test]
@@ -286,22 +274,18 @@ fn recent_rename_keeps_the_background_tab_undo_and_recent_order() {
     h.settle();
     menu(&mut h, "初稿.md", "重命名");
     h.type_text("终稿");
-    h.key(Key::Enter);
-    h.settle();
+    h.key_and_settle(Key::Enter);
     assert_eq!(h.app.tabs.current().document.path.as_ref(), Some(&current));
     assert_eq!(h.app.sidebar.recent.paths, [current, new.clone()]);
     assert!(!old.exists());
     assert_eq!(fs::read_to_string(&new).unwrap(), "");
-    h.click(Role::Tab, "终稿.md");
-    h.settle();
-    assert_eq!(h.app.tabs.current().document.source, "保留改动");
+    h.click_and_settle(Role::Tab, "终稿.md");
+    assert_eq!(h.app.source(), "保留改动");
     assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("动"));
-    h.key(Key::Undo);
-    h.settle();
-    assert!(h.app.tabs.current().document.source.is_empty());
+    h.key_and_settle(Key::Undo);
+    assert!(h.app.source().is_empty());
     h.key(Key::Redo);
-    h.shortcut(Shortcut::command('s'));
-    h.settle();
+    h.shortcut_and_settle(Shortcut::command('s'));
     assert_eq!(fs::read_to_string(new).unwrap(), "保留改动");
 }
 
@@ -327,8 +311,7 @@ fn confirmation_uses_settings_and_cancelling_keeps_the_preference_and_file() {
         } else {
             h.get(Role::Dialog, "删除文件");
             h.get(Role::Button, "删除");
-            h.click(Role::CheckBox, "不再询问");
-            h.settle();
+            h.click_and_settle(Role::CheckBox, "不再询问");
             if method == DeleteMethod::System {
                 h.key(Key::Escape);
             } else {
@@ -350,15 +333,12 @@ fn dirty_and_externally_changed_files_cannot_be_deleted() {
     let path = root.path().join("原文.md");
     fs::write(&path, "第一版").unwrap();
     let mut h = sidebar(Fenlune::start(Some(path.clone())));
-    h.type_text("补充");
-    h.settle();
+    h.type_and_settle("补充");
     menu(&mut h, "原文.md", "删除");
     assert!(matches!(&h.app.flow, Flow::Notice(message) if message.contains("未保存")));
-    h.click(Role::Button, "知道了");
-    h.settle();
-    assert!(h.app.tabs.current().document.source.contains("补充"));
-    h.key(Key::Undo);
-    h.settle();
+    h.click_and_settle(Role::Button, "知道了");
+    assert!(h.app.source().contains("补充"));
+    h.key_and_settle(Key::Undo);
     fs::write(&path, "外部第二版").unwrap();
     menu(&mut h, "原文.md", "删除");
     assert!(matches!(&h.app.flow, Flow::Notice(message) if message.contains("已更改")));
@@ -387,8 +367,7 @@ fn scrolling_and_matching_names_keep_the_original_target_and_directory() {
     let mut app = Fenlune::start(Some(first.clone()));
     app.sidebar.add_folder(root.path().to_owned()).unwrap();
     let mut h = sidebar(app);
-    h.click(Role::Link, "草稿");
-    h.settle();
+    h.click_and_settle(Role::Link, "草稿");
     let row = h
         .all(Role::Link)
         .into_iter()
@@ -403,11 +382,9 @@ fn scrolling_and_matching_names_keep_the_original_target_and_directory() {
     h.settle();
     h.secondary_click_at(row.center());
     h.settle();
-    h.click(Role::MenuItem, "重命名");
-    h.settle();
+    h.click_and_settle(Role::MenuItem, "重命名");
     h.type_text("独立");
-    h.key(Key::Enter);
-    h.settle();
+    h.key_and_settle(Key::Enter);
     folder_link(&h, "独立.md");
     assert_eq!(fs::read_to_string(dir.join("独立.md")).unwrap(), "另一份");
     assert_eq!(h.app.tabs.current().document.path.as_ref(), Some(&first));
@@ -428,11 +405,9 @@ fn scrolling_and_matching_names_keep_the_original_target_and_directory() {
         .unwrap();
     h.secondary_click_at(recent.center());
     h.settle();
-    h.click(Role::MenuItem, "重命名");
-    h.settle();
+    h.click_and_settle(Role::MenuItem, "重命名");
     h.type_text("取消");
-    h.key(Key::Escape);
-    h.settle();
+    h.key_and_settle(Key::Escape);
     assert!(matches!(h.app.flow, Flow::Idle));
     assert_eq!(fs::read_to_string(&first).unwrap(), "打开的版本");
     assert!(!root.path().join("取消.md").exists());
@@ -455,8 +430,7 @@ fn narrow_file_dialog_actions_stay_inside_the_viewport_in_both_themes() {
             app.tabs.trash.method = DeleteMethod::Fenlune;
             let mut h = Harness::with(setup, app);
             h.ctx.set_text_scale(TextScale::Fixed(scale));
-            h.click(Role::Button, "切换侧栏");
-            h.settle();
+            h.click_and_settle(Role::Button, "切换侧栏");
             for action in ["重命名", "删除"] {
                 h.secondary_click(Role::Link, label);
                 h.settle();
@@ -464,8 +438,7 @@ fn narrow_file_dialog_actions_stay_inside_the_viewport_in_both_themes() {
                     h.scroll_at(h.get(Role::MenuItem, "打开").center(), 0., 900.);
                     h.settle();
                 }
-                h.click(Role::MenuItem, action);
-                h.settle();
+                h.click_and_settle(Role::MenuItem, action);
                 if action == "重命名" {
                     let input = h.get(Role::TextInput, "新文件名").rect();
                     assert!(
@@ -473,8 +446,7 @@ fn narrow_file_dialog_actions_stay_inside_the_viewport_in_both_themes() {
                         "{scale} {input:?}"
                     );
                     h.type_text("放弃");
-                    h.key(Key::Escape);
-                    h.settle();
+                    h.key_and_settle(Key::Escape);
                     assert!(h.find(Role::TextInput, "新文件名").is_none());
                     assert!(h.find(Role::Link, label).is_some());
                     continue;
@@ -497,8 +469,7 @@ fn narrow_file_dialog_actions_stay_inside_the_viewport_in_both_themes() {
                 h.scroll_at((190., 126.), 0., 900.);
                 h.settle();
                 assert_eq!(h.get(Role::Button, "取消").rect(), cancel);
-                h.click(Role::Button, "取消");
-                h.settle();
+                h.click_and_settle(Role::Button, "取消");
             }
         }
     }
@@ -518,8 +489,7 @@ fn the_bottom_recent_file_keeps_the_entire_inline_rename_border() {
         let mut h = sidebar(app);
         h.resize(440, 300);
         h.ctx.set_text_scale(TextScale::Fixed(scale));
-        h.click(Role::Button, "切换侧栏");
-        h.settle();
+        h.click_and_settle(Role::Button, "切换侧栏");
         h.scroll_at((100., 138.), 0., 800.);
         h.settle();
         let row = h.get(Role::Link, "原名.md").rect();
@@ -538,8 +508,7 @@ fn the_bottom_recent_file_keeps_the_entire_inline_rename_border() {
             let pixel = frame.pixels[y as usize * frame.width as usize + x];
             assert!(pixel & 255 < 150, "{scale} {input:?} {y} {pixel:x}");
         }
-        h.key(Key::Escape);
-        h.settle();
+        h.key_and_settle(Key::Escape);
         assert!(path.is_file());
     }
 }
@@ -564,8 +533,7 @@ fn recent_names_shorten_again_when_a_duplicate_is_renamed_or_forgotten() {
         Some("日记")
     );
     h.type_text("手记");
-    h.key(Key::Enter);
-    h.settle();
+    h.key_and_settle(Key::Enter);
     h.get(Role::Link, "手记.md");
     h.get(Role::Link, "日记.md");
     let renamed = b.with_file_name("手记.md");

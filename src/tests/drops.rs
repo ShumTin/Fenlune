@@ -8,7 +8,7 @@ use tempfile::tempdir;
 use crate::app::Fenlune;
 use crate::workflow::Flow;
 
-use super::draft;
+use super::{SettledInput, draft};
 
 fn drop_paths(h: &mut Harness<Fenlune>, paths: Vec<PathBuf>) {
     h.ctx.input.dropped = paths;
@@ -30,11 +30,10 @@ fn dropping_markdown_opens_tabs_once_and_preserves_their_edits() {
     assert_eq!(h.app.tabs.pages.len(), 3);
     assert_eq!(h.app.tabs.current().document.path.as_ref(), Some(&c));
     h.key(Key::End);
-    h.type_text("续");
-    h.settle();
+    h.type_and_settle("续");
     drop_paths(&mut h, vec![a, b, c.clone()]);
     assert_eq!(h.app.tabs.pages.len(), 3);
-    assert_eq!(h.app.tabs.current().document.source, "丙续");
+    assert_eq!(h.app.source(), "丙续");
     assert!(h.app.tabs.current().document.dirty());
     assert_eq!(fs::read_to_string(c).unwrap(), "丙");
 }
@@ -53,7 +52,7 @@ fn dropping_a_folder_in_a_narrow_window_reveals_files_without_opening_them() {
     h.get(Role::Link, "目录里的笔记.md");
     assert!(h.find(Role::Link, "无关.txt").is_none());
     assert_eq!(h.app.tabs.pages.len(), 1);
-    assert_eq!(h.app.tabs.current().document.source, "未保存");
+    assert_eq!(h.app.source(), "未保存");
     assert!(h.app.tabs.current().document.dirty());
 }
 
@@ -71,15 +70,12 @@ fn drops_during_composition_or_a_close_prompt_cannot_switch_documents() {
     drop_paths(&mut h, vec![path.clone()]);
     assert_eq!(h.app.tabs.pages.len(), 2);
     assert_eq!(h.app.tabs.pages[0].document.source, "一月");
-    h.shortcut(Shortcut::command(Key::Tab));
-    h.settle();
-    h.shortcut(Shortcut::command('w'));
-    h.settle();
+    h.shortcut_and_settle(Shortcut::command(Key::Tab));
+    h.shortcut_and_settle(Shortcut::command('w'));
     drop_paths(&mut h, vec![path.clone()]);
     assert!(matches!(h.app.flow, Flow::Unsaved(_)));
-    h.key(Key::Escape);
-    h.settle();
-    assert_eq!(h.app.tabs.current().document.source, "一月");
+    h.key_and_settle(Key::Escape);
+    assert_eq!(h.app.source(), "一月");
     assert_eq!(fs::read_to_string(path).unwrap(), "第二篇");
 }
 
@@ -99,8 +95,7 @@ fn invalid_dropped_files_do_not_replace_the_draft_or_block_the_remaining_files()
     assert!(
         matches!(&h.app.flow, Flow::Notice(text) if text.contains("损坏.md") && text.contains("UTF-8"))
     );
-    h.click(Role::Button, "知道了");
-    h.settle();
+    h.click_and_settle(Role::Button, "知道了");
     assert_eq!(h.app.tabs.pages[0].document.source, "保留");
     assert_eq!(fs::read_to_string(note).unwrap(), "新打开");
 }
@@ -117,13 +112,11 @@ fn dropping_a_file_while_renaming_keeps_the_edit_local_to_the_name() {
     h.settle();
     h.secondary_click(Role::Link, "原文.md");
     h.settle();
-    h.click(Role::MenuItem, "重命名");
-    h.settle();
+    h.click_and_settle(Role::MenuItem, "重命名");
     h.type_text("暂不改名");
     drop_paths(&mut h, vec![other]);
     assert_eq!(h.focused().unwrap().name(), Some("新文件名"));
-    h.key(Key::Escape);
-    h.settle();
+    h.key_and_settle(Key::Escape);
     assert_eq!(h.app.tabs.pages.len(), 1);
     assert_eq!(fs::read_to_string(note).unwrap(), "正文");
 }
@@ -135,13 +128,11 @@ fn dropping_a_note_over_an_open_floating_sidebar_shows_the_new_document() {
     fs::write(&path, "刚拖入的内容").unwrap();
     let mut h = draft("草稿");
     h.resize(440, 530);
-    h.click(Role::Button, "切换侧栏");
-    h.settle();
+    h.click_and_settle(Role::Button, "切换侧栏");
     h.get(Role::Button, "最近打开");
     drop_paths(&mut h, vec![path]);
-    assert_eq!(h.app.tabs.current().document.source, "刚拖入的内容");
+    assert_eq!(h.app.source(), "刚拖入的内容");
     assert!(h.find(Role::Button, "最近打开").is_none());
-    h.type_text("开头");
-    h.settle();
-    assert_eq!(h.app.tabs.current().document.source, "开头刚拖入的内容");
+    h.type_and_settle("开头");
+    assert_eq!(h.app.source(), "开头刚拖入的内容");
 }

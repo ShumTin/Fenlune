@@ -6,7 +6,7 @@ use cpui::{Key, Shortcut};
 use cpui_test::{Harness, Role, Setup};
 use tempfile::tempdir;
 
-use super::{Fenlune, Flow, View, choose_path, select_view};
+use super::{Fenlune, Flow, SettledInput, View, choose_path, select_view, wait_for_delivery};
 use crate::style;
 
 const REVEAL: &str = "在系统资源管理器中显示";
@@ -63,43 +63,9 @@ fn view_tooltip_explains_the_current_view_and_the_actual_click_target() {
         let rect = tips[0].rect();
         assert!(rect.x >= 0. && rect.right() <= 440. && rect.y >= trigger.rect().bottom());
         assert!(rect.h >= 36. && rect.bottom() <= 300., "{rect:?}");
-        h.click(Role::Button, button);
-        h.settle();
+        h.click_and_settle(Role::Button, button);
         assert_eq!(h.app.tabs.current().editor.view, view);
     }
-}
-
-#[test]
-fn view_checks_follow_switches_and_clear_in_live_mode() {
-    let mut h = Harness::new(Fenlune::with_draft());
-    for (current, target) in [
-        (None, "阅读视图"),
-        (Some("阅读视图"), "源码视图"),
-        (Some("源码视图"), "分栏模式"),
-        (Some("分栏模式"), "分栏模式"),
-    ] {
-        h.click(Role::Button, "更多操作");
-        h.settle();
-        let items = h.all(Role::MenuItemCheckBox);
-        assert_eq!(items.len(), 3);
-        for item in &items {
-            assert_eq!(
-                item.node.toggled(),
-                Some(Toggled::from(item.name() == current))
-            );
-        }
-        h.click(Role::MenuItemCheckBox, target);
-        h.settle();
-        assert!(h.all(Role::MenuItemCheckBox).is_empty());
-    }
-    assert_eq!(h.app.tabs.current().editor.view, View::Live);
-    h.click(Role::Button, "更多操作");
-    h.settle();
-    assert!(
-        h.all(Role::MenuItemCheckBox)
-            .iter()
-            .all(|item| item.node.toggled() == Some(Toggled::False))
-    );
 }
 
 #[test]
@@ -107,15 +73,13 @@ fn view_menu_keys_choose_the_view_without_editing_the_document() {
     let mut h = Harness::new(Fenlune::with_draft());
     h.type_text("第一行\n第二行");
     for expected in [View::Source, View::Live] {
-        h.click(Role::Button, "更多操作");
-        h.settle();
+        h.click_and_settle(Role::Button, "更多操作");
         h.key(Key::Down);
         h.key(Key::Down);
-        h.key(Key::Enter);
-        h.settle();
+        h.key_and_settle(Key::Enter);
         assert_eq!(h.app.tabs.current().editor.view, expected);
         assert!(h.all(Role::MenuItemCheckBox).is_empty());
-        assert_eq!(h.app.tabs.current().document.source, "第一行\n第二行");
+        assert_eq!(h.app.source(), "第一行\n第二行");
     }
 }
 
@@ -124,8 +88,7 @@ fn document_menu_fits_the_smallest_window_and_toggles_each_view() {
     let mut h = Harness::new(Fenlune::with_draft());
     h.resize(440, 300);
     h.settle();
-    h.click(Role::Button, "更多操作");
-    h.settle();
+    h.click_and_settle(Role::Button, "更多操作");
     assert!(h.find(Role::MenuItem, "即时模式").is_none());
     let mut bottom = 0.;
     for (role, name) in [
@@ -147,21 +110,34 @@ fn document_menu_fits_the_smallest_window_and_toggles_each_view() {
         assert!(rect.y >= bottom && rect.bottom() <= 300., "{name} {rect:?}");
         bottom = rect.bottom();
     }
-    h.key(Key::Escape);
-    h.settle();
-    for (name, view) in [
+    h.key_and_settle(Key::Escape);
+    let mut checked = None;
+    for (target, expected) in [
+        ("阅读视图", View::Read),
+        ("阅读视图", View::Live),
+        ("源码视图", View::Source),
+        ("源码视图", View::Live),
         ("阅读视图", View::Read),
         ("源码视图", View::Source),
         ("分栏模式", View::Split),
+        ("分栏模式", View::Live),
     ] {
-        select_view(&mut h, name);
-        assert_eq!(h.app.tabs.current().editor.view, view);
-        assert!(h.find(Role::MenuItemCheckBox, name).is_none());
-        select_view(&mut h, name);
-        assert_eq!(h.app.tabs.current().editor.view, View::Live);
+        h.click_and_settle(Role::Button, "更多操作");
+        let items = h.all(Role::MenuItemCheckBox);
+        assert_eq!(items.len(), 3);
+        for item in items {
+            assert_eq!(
+                item.node.toggled(),
+                Some(Toggled::from(item.name() == checked))
+            );
+        }
+        h.click_and_settle(Role::MenuItemCheckBox, target);
+        assert!(h.all(Role::MenuItemCheckBox).is_empty());
+        assert_eq!(h.app.tabs.current().editor.view, expected);
+        checked = (expected != View::Live).then_some(target);
     }
     h.type_text("收起后输入");
-    assert_eq!(h.app.tabs.current().document.source, "收起后输入");
+    assert_eq!(h.app.source(), "收起后输入");
 }
 
 #[test]
@@ -175,20 +151,9 @@ fn keyboard_and_primary_button_share_the_same_cycle_after_source() {
         ("阅读视图", View::Read),
     ] {
         h.get(Role::Button, button);
-        h.shortcut(Shortcut::command('e'));
-        h.settle();
+        h.shortcut_and_settle(Shortcut::command('e'));
         assert_eq!(h.app.tabs.current().editor.view, next);
     }
-}
-
-fn wait_for_delivery(h: &mut Harness<Fenlune>) {
-    let limit = Instant::now() + Duration::from_secs(10);
-    while h.app.delivery.busy() {
-        assert!(Instant::now() < limit, "等待文稿任务超时");
-        h.frame();
-        std::thread::yield_now();
-    }
-    h.settle();
 }
 
 fn export_dialog(h: &mut Harness<Fenlune>) {
@@ -212,8 +177,7 @@ fn html_menu_exports_the_current_buffer_without_saving_or_overwriting_an_unconfi
     let picker = &h.output().file_dialog.as_ref().unwrap().1;
     assert_eq!(picker.file_name.as_deref(), Some("原稿.第二版.html"));
     assert_eq!(picker.directory.as_deref(), Some(dir.path()));
-    choose_path(&mut h, vec![]);
-    h.settle();
+    h.pick_and_settle(vec![]);
     assert_eq!(dir.path().read_dir().unwrap().count(), 1);
     let target = dir.path().join("阅读版");
     pick(&mut h);
@@ -225,10 +189,9 @@ fn html_menu_exports_the_current_buffer_without_saving_or_overwriting_an_unconfi
     assert!(h.app.tabs.current().document.dirty());
     assert_eq!(fs::read_to_string(&path).unwrap(), "原文");
     h.key(Key::Undo);
-    assert_eq!(h.app.tabs.current().document.source, "原文");
+    assert_eq!(h.app.source(), "原文");
     pick(&mut h);
-    choose_path(&mut h, vec![target.clone()]);
-    h.settle();
+    h.pick_and_settle(vec![target.clone()]);
     assert!(matches!(h.app.flow, Flow::Notice(_)));
     assert_eq!(
         fs::read_to_string(target.with_extension("html")).unwrap(),
@@ -248,8 +211,7 @@ fn pdf_picker_cancels_or_exports_without_saving_the_markdown() {
     let picker = &h.output().file_dialog.as_ref().unwrap().1;
     assert_eq!(picker.file_name.as_deref(), Some("原稿.第一版.pdf"));
     assert_eq!(picker.directory.as_deref(), Some(dir.path()));
-    choose_path(&mut h, vec![]);
-    h.settle();
+    h.pick_and_settle(vec![]);
     assert!(matches!(h.app.flow, Flow::Idle));
     assert_eq!(dir.path().read_dir().unwrap().count(), 1);
     export_dialog(&mut h);
@@ -269,7 +231,7 @@ fn pdf_picker_cancels_or_exports_without_saving_the_markdown() {
     assert_eq!(doc.path.as_ref(), Some(&path));
     assert_eq!(fs::read_to_string(&path).unwrap(), "原文");
     h.key(Key::Undo);
-    assert_eq!(h.app.tabs.current().document.source, "原文");
+    assert_eq!(h.app.source(), "原文");
 }
 
 #[test]
@@ -298,7 +260,7 @@ fn export_refuses_to_replace_a_file_open_in_another_tab() {
     choose_path(&mut h, vec![path.clone()]);
     assert!(matches!(&h.app.flow, Flow::Notice(_)));
     assert_eq!(fs::read_to_string(&path).unwrap(), "另一篇");
-    assert_eq!(h.app.tabs.current().document.source, "新稿");
+    assert_eq!(h.app.source(), "新稿");
 }
 
 #[test]
@@ -317,6 +279,6 @@ fn reveal_reports_a_missing_file_and_keeps_the_draft() {
     }
     h.settle();
     assert!(matches!(&h.app.flow, Flow::Notice(_)));
-    assert_eq!(h.app.tabs.current().document.source, "继续编辑");
+    assert_eq!(h.app.source(), "继续编辑");
     assert!(h.app.tabs.current().document.dirty());
 }

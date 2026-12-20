@@ -539,6 +539,7 @@ mod tests {
 
     use crate::app::Fenlune;
     use crate::style;
+    use crate::tests::SettledInput;
 
     use super::View;
 
@@ -582,20 +583,17 @@ mod tests {
     #[test]
     fn dragging_over_find_hits_keeps_both_colors_visible_in_each_editor() {
         for theme in [style::light(), style::dark()] {
-            for view in [View::Live, View::Source, View::Split] {
+            for view in View::EDITABLE {
                 let setup = Setup::new()
                     .size(960, 540)
                     .theme(theme)
                     .fonts(style::fonts());
-                let mut app = Fenlune::with_draft();
-                app.tabs.current_mut().editor.view = view;
+                let app = Fenlune::with_draft_in(view);
                 let mut h = Harness::with(setup, app);
                 let raw = "月光落在窗台，月光照亮了书页。";
                 h.type_text(raw);
-                h.shortcut(Shortcut::command('f'));
-                h.settle();
-                h.type_text("月光");
-                h.settle();
+                h.shortcut_and_settle(Shortcut::command('f'));
+                h.type_and_settle("月光");
                 let name = if view == View::Live {
                     "当前段落"
                 } else {
@@ -621,8 +619,7 @@ mod tests {
                         .unwrap()
                         .contains("月光落在窗台，月光")
                 );
-                h.key(Key::End);
-                h.settle();
+                h.key_and_settle(Key::End);
                 let [current, other, _] = backgrounds(&mut h, rect);
                 assert!(current > 100 && other > 100);
                 assert_eq!(h.app.tabs.current().document.source, raw);
@@ -642,18 +639,15 @@ mod tests {
                 "月光落在窗台。\n\n请==慢读==这一句**月光**。\n\n| 章节 |\n| --- |\n| 月光和影子 |";
             h.type_text(raw);
             let revision = h.app.tabs.current().revision;
-            h.shortcut(Shortcut::command('f'));
-            h.settle();
-            h.type_text("月光");
-            h.settle();
+            h.shortcut_and_settle(Shortcut::command('f'));
+            h.type_and_settle("月光");
             let rich = h.get(Role::Label, "请慢读这一句月光。").rect();
             h.drag_at((rich.x + 1., rich.y + 7.), (rich.right() - 1., rich.y + 7.));
             h.settle();
             let editor = h.get(Role::MultilineTextInput, "当前段落").rect();
             let [_, other, marked] = visible_marks(&h, editor);
             assert!(other > 100 && marked > 100, "段落 {other} / {marked}");
-            h.key(Key::SelectAll);
-            h.settle();
+            h.key_and_settle(Key::SelectAll);
             assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some(raw));
             let cell = h.get(Role::Label, "月光和影子").rect();
             assert!(visible_marks(&h, cell)[1] > 100);
@@ -676,8 +670,7 @@ mod tests {
         let text = "阅读提示，==留意节奏==，朗读**月光**这一句。";
         let table = "| 章节 |\n| --- |\n| 朗读==第二段==的开头 |";
         let raw = format!("{text}\n\n{table}\n\n尾段");
-        h.type_text(&raw);
-        h.settle();
+        h.type_and_settle(&raw);
         let start = raw.find("留意节奏").unwrap();
         h.app
             .tabs
@@ -687,8 +680,7 @@ mod tests {
         h.settle();
         let active = h.get(Role::MultilineTextInput, "当前段落").rect();
         assert!(visible_marks(&h, active)[2] > 100);
-        h.shortcut(Shortcut::command(Key::End));
-        h.settle();
+        h.shortcut_and_settle(Shortcut::command(Key::End));
         for view in [View::Live, View::Split, View::Read] {
             h.app.tabs.current_mut().editor.view = view;
             h.settle();
@@ -721,10 +713,8 @@ mod tests {
             let raw = "甲月光 与 **月光**\n\n==月光== 与 `月光`\n\n- 月光";
             h.type_text(raw);
             let revision = h.app.tabs.current().revision;
-            h.shortcut(Shortcut::command('f'));
-            h.settle();
-            h.type_text("月光");
-            h.settle();
+            h.shortcut_and_settle(Shortcut::command('f'));
+            h.type_and_settle("月光");
             h.get(Role::Label, "1/5");
             let active = h.get(Role::MultilineTextInput, "当前段落").rect();
             let [current, other, _] = backgrounds(&mut h, active);
@@ -736,8 +726,7 @@ mod tests {
                 "混排 {current} / {other} / {authored}"
             );
             h.key(Key::Enter);
-            h.key(Key::Enter);
-            h.settle();
+            h.key_and_settle(Key::Enter);
             h.get(Role::Label, "3/5");
             let active = h.get(Role::MultilineTextInput, "当前段落").rect();
             let [current, other, _] = backgrounds(&mut h, active);
@@ -745,11 +734,9 @@ mod tests {
                 current > 100 && other > 100,
                 "当前混排段 {current} / {other}"
             );
-            h.key(Key::Escape);
-            h.settle();
+            h.key_and_settle(Key::Escape);
             assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("月光"));
-            h.key(Key::End);
-            h.settle();
+            h.key_and_settle(Key::End);
             let [current, other, authored] = backgrounds(&mut h, Rect::new(0., 0., 960., 680.));
             assert_eq!((current, other), (0, 0));
             assert!(authored > 100, "退出查找应恢复作者高亮");
@@ -771,8 +758,7 @@ mod tests {
         let second = "请问，集合地点在哪里？";
         let cell = "请问，怎么去学校？";
         let raw = format!("{first}\n\n{second}\n\n| 问题 |\n| --- |\n| {cell} |\n\n末段");
-        h.type_text(&raw);
-        h.settle();
+        h.type_and_settle(&raw);
         // 比较末字的位置，只有底色正确也可能出现后半句覆盖查找词的情况。
         let last_ink = |h: &Harness<Fenlune>, label| {
             let rect = h.get(Role::Label, label).rect();
@@ -788,15 +774,12 @@ mod tests {
                 .unwrap()
         };
         let ends = [first, second, cell].map(|label| last_ink(&h, label));
-        h.shortcut(Shortcut::command('f'));
-        h.settle();
-        h.type_text("请问");
-        h.settle();
+        h.shortcut_and_settle(Shortcut::command('f'));
+        h.type_and_settle("请问");
         h.get(Role::Label, "1/3");
         assert_eq!(last_ink(&h, second), ends[1]);
         assert_eq!(last_ink(&h, cell), ends[2]);
-        h.click(Role::Button, "下一个");
-        h.settle();
+        h.click_and_settle(Role::Button, "下一个");
         h.get(Role::Label, "2/3");
         assert_eq!(last_ink(&h, first), ends[0]);
         assert_eq!(last_ink(&h, cell), ends[2]);
@@ -813,14 +796,11 @@ mod tests {
         let code = r#"let x = "月光";"#;
         let table = "| 名称 |\n| --- |\n| 月光石 |";
         let raw = format!("月光\n\n> ```rust\n> {code}\n> ```\n\n{table}\n\n尾段");
-        h.type_text(&raw);
-        h.settle();
+        h.type_and_settle(&raw);
         let code_area = h.get(Role::Label, code).rect();
         let table_area = h.get(Role::Label, "月光石").rect();
-        h.shortcut(Shortcut::command('f'));
-        h.settle();
-        h.type_text("月光");
-        h.settle();
+        h.shortcut_and_settle(Shortcut::command('f'));
+        h.type_and_settle("月光");
         h.get(Role::Label, "1/3");
         for (text, before) in [(code, code_area), ("月光石", table_area)] {
             let area = h.get(Role::Label, text).rect();
@@ -828,12 +808,10 @@ mod tests {
             let [current, other, _] = backgrounds(&mut h, area);
             assert!(current == 0 && other > 100, "{text} {current} / {other}");
         }
-        h.key(Key::Enter);
-        h.settle();
+        h.key_and_settle(Key::Enter);
         let active = h.get(Role::MultilineTextInput, "当前段落").rect();
         assert!(backgrounds(&mut h, active)[0] > 100);
-        h.key(Key::Enter);
-        h.settle();
+        h.key_and_settle(Key::Enter);
         let active = h.get(Role::MultilineTextInput, "当前单元格").rect();
         assert!(backgrounds(&mut h, active)[0] > 100);
         assert_eq!(h.app.tabs.current().document.source, raw);
@@ -847,18 +825,15 @@ mod tests {
         );
         let raw = "- [ ] 甲\n- [ ] 乙\n- [x] 丙";
         h.type_text(raw);
-        h.shortcut(Shortcut::command('f'));
-        h.settle();
-        h.type_text("[ ]");
-        h.settle();
+        h.shortcut_and_settle(Shortcut::command('f'));
+        h.type_and_settle("[ ]");
         h.get(Role::Label, "1/2");
         let first = h.get(Role::Label, "甲").rect();
         let second = h.get(Role::Label, "乙").rect();
         let marker = |r: Rect| Rect::new(r.x - 28., r.y, 28., r.h);
         assert!(backgrounds(&mut h, marker(first))[0] > 12);
         assert!(backgrounds(&mut h, marker(second))[1] > 12);
-        h.key(Key::Enter);
-        h.settle();
+        h.key_and_settle(Key::Enter);
         assert!(backgrounds(&mut h, marker(first))[1] > 12);
         assert!(backgrounds(&mut h, marker(second))[0] > 12);
         assert_eq!(h.app.tabs.current().document.source, raw);
@@ -867,13 +842,11 @@ mod tests {
     #[test]
     fn source_search_colors_survive_navigation_and_clear_without_editing() {
         for view in [View::Source, View::Split] {
-            let mut app = Fenlune::with_draft();
-            app.tabs.current_mut().editor.view = view;
+            let app = Fenlune::with_draft_in(view);
             let mut h = Harness::with(Setup::new().size(960, 680).theme(style::light()), app);
             let raw = "月光 🌙\n\n[月光](月光.md)";
             h.type_text(raw);
-            h.shortcut(Shortcut::command('f'));
-            h.settle();
+            h.shortcut_and_settle(Shortcut::command('f'));
             h.type_text("月光");
             for _ in 0..3 {
                 h.settle();
@@ -886,8 +859,7 @@ mod tests {
                 h.key(Key::Enter);
             }
             h.key(Key::SelectAll);
-            h.key(Key::Backspace);
-            h.settle();
+            h.key_and_settle(Key::Backspace);
             let area = h.get(Role::MultilineTextInput, "Markdown 源码").rect();
             assert_eq!(backgrounds(&mut h, area), [0; 3]);
             assert_eq!(h.app.tabs.current().document.source, raw);
@@ -899,10 +871,8 @@ mod tests {
         let mut h = Harness::new(Fenlune::with_draft());
         h.resize(440, 300);
         h.type_text("潮汐表");
-        h.shortcut(Shortcut::command('f'));
-        h.settle();
-        h.type_text("潮");
-        h.settle();
+        h.shortcut_and_settle(Shortcut::command('f'));
+        h.type_and_settle("潮");
         assert!(h.find(Role::Button, "清除").is_none());
         let field = h.get(Role::TextInput, "查找内容").rect();
         let count = h.get(Role::Label, "1/1").rect();
@@ -912,8 +882,7 @@ mod tests {
         assert!((0.0..scope.w).contains(&(count.x - field.right())));
         assert!(count.right() <= case.x && count.y < field.bottom());
         assert!(case.right() <= scope.x);
-        h.key(Key::Backspace);
-        h.settle();
+        h.key_and_settle(Key::Backspace);
         h.get(Role::Label, "0/0");
         assert!(h.get(Role::Button, "上一个").node.is_disabled());
         assert!(h.get(Role::Button, "下一个").node.is_disabled());
@@ -927,8 +896,7 @@ mod tests {
         let mut h = Harness::new(Fenlune::with_draft());
         let original = "甲月光🌙乙月光";
         h.type_text(original);
-        h.shortcut(Shortcut::command('f'));
-        h.settle();
+        h.shortcut_and_settle(Shortcut::command('f'));
         h.compose("yueguang");
         h.type_text("月光");
         h.get(Role::Label, "1/2");
@@ -939,8 +907,7 @@ mod tests {
         h.get(Role::Label, "1/2");
         h.click(Role::Button, "上一个");
         h.get(Role::Label, "2/2");
-        h.key(Key::Escape);
-        h.settle();
+        h.key_and_settle(Key::Escape);
         assert!(h.find(Role::TextInput, "查找内容").is_none());
         assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("月光"));
         h.type_text("日光");
@@ -954,14 +921,12 @@ mod tests {
             if mode != "即时" {
                 crate::tests::select_view(&mut h, mode);
             }
-            h.shortcut(Shortcut::command('h'));
-            h.settle();
+            h.shortcut_and_settle(Shortcut::command('h'));
             h.type_text("月");
             h.click(Role::TextInput, "替换为");
             h.type_text("日");
             for expected in ["甲/日/乙/月", "甲/日/乙/日", "甲/日/乙/日"] {
-                h.key(Key::Enter);
-                h.settle();
+                h.key_and_settle(Key::Enter);
                 assert_eq!(h.app.tabs.current().document.source, expected, "{mode}");
                 assert_eq!(h.focused().unwrap().name(), Some("替换为"), "{mode}");
             }
@@ -973,8 +938,7 @@ mod tests {
         let mut h = Harness::new(Fenlune::with_draft());
         h.resize(440, 300);
         h.type_text("甲/月/乙/月");
-        h.shortcut(Shortcut::command('h'));
-        h.settle();
+        h.shortcut_and_settle(Shortcut::command('h'));
         h.type_text("月");
         h.click(Role::TextInput, "替换为");
         h.type_text("🌙月");
@@ -993,13 +957,10 @@ mod tests {
     fn menu_replace_all_in_split_refreshes_preview_and_undo_in_one_step() {
         let mut h = Harness::new(Fenlune::with_draft());
         h.type_text("甲月乙月丙");
-        h.click(Role::Button, "阅读视图");
-        h.settle();
-        h.click(Role::Button, "分栏模式");
-        h.settle();
+        h.click_and_settle(Role::Button, "阅读视图");
+        h.click_and_settle(Role::Button, "分栏模式");
         h.click(Role::Button, "更多操作");
-        h.click(Role::MenuItem, "替换");
-        h.settle();
+        h.click_and_settle(Role::MenuItem, "替换");
         assert_eq!(h.app.tabs.current().editor.view, View::Split);
         h.type_text("月");
         h.click(Role::Button, "全部替换");
@@ -1019,18 +980,15 @@ mod tests {
         h.type_text("🌙 与 🌙");
         h.shortcut(Shortcut::new(Key::Left).shift());
         h.click(Role::Button, "更多操作");
-        h.click(Role::MenuItem, "查找");
-        h.settle();
+        h.click_and_settle(Role::MenuItem, "查找");
         assert_eq!(h.app.tabs.current().editor.view, View::Live);
         h.get(Role::Label, "2/2");
         assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("🌙"));
         h.click(Role::Button, "更多操作");
-        h.key(Key::Escape);
-        h.settle();
+        h.key_and_settle(Key::Escape);
         h.click(Role::Button, "下一个");
         h.get(Role::Label, "1/2");
-        h.click(Role::Button, "关闭查找");
-        h.settle();
+        h.click_and_settle(Role::Button, "关闭查找");
         h.type_text("月");
         assert_eq!(h.app.tabs.current().document.source, "月 与 🌙");
     }
@@ -1039,10 +997,8 @@ mod tests {
     fn empty_query_and_input_undo_leave_the_document_untouched() {
         let mut h = Harness::new(Fenlune::with_draft());
         h.type_text("示例");
-        h.click(Role::Button, "阅读视图");
-        h.settle();
-        h.shortcut(Shortcut::command('h'));
-        h.settle();
+        h.click_and_settle(Role::Button, "阅读视图");
+        h.shortcut_and_settle(Shortcut::command('h'));
         assert_eq!(h.app.tabs.current().editor.view, View::Source);
         h.type_text("示例");
         h.key(Key::Undo);

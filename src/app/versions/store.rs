@@ -260,3 +260,42 @@ pub(super) fn clean(root: &Path, settings: Settings, now: i64) -> Result<(), Fil
     }
     result
 }
+
+#[test]
+fn the_201st_saved_version_prunes_only_this_documents_oldest_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("history");
+    let path = dir.path().join("卷一.md");
+    let other = dir.path().join("卷二.md");
+    let settings = Settings::default();
+    let interval = 5 * 60_000;
+    save(&root, &other, "另一篇", settings, 0).unwrap();
+
+    // 直接写入真实的压缩快照，避免准备数据时反复扫描并清理同一目录。
+    let archive = Archive::create(&root, &path).unwrap();
+    for number in 1..=200 {
+        let saved = number * interval;
+        archive
+            .write(
+                Entry {
+                    start: saved,
+                    saved,
+                },
+                &format!("第 {number} 份"),
+            )
+            .unwrap();
+    }
+    save(&root, &path, "第 201 份", settings, 201 * interval).unwrap();
+
+    let kept = archive.list().unwrap();
+    assert_eq!(kept.len(), 200);
+    for (entry, number) in kept.into_iter().zip((2..=201).rev()) {
+        assert_eq!(entry.saved, number * interval);
+        assert_eq!(archive.read(entry).unwrap(), format!("第 {number} 份"));
+    }
+    let other = Archive::open(&root, &other).unwrap().unwrap();
+    let entries = other.list().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].saved, 0);
+    assert_eq!(other.read(entries[0]).unwrap(), "另一篇");
+}

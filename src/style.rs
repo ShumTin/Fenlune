@@ -363,22 +363,6 @@ fn code_has_distinct_chinese_fallback_glyphs() {
 }
 
 #[test]
-fn light_tooltips_use_white_paper_and_dark_text() {
-    let theme = light();
-    assert_eq!(theme.tooltip, Color::hex(0xffffff));
-    assert_eq!(theme.tooltip_foreground, LIGHT.ink);
-}
-
-#[test]
-fn dark_workspace_has_a_lighter_sidebar_and_light_text_on_dark_tooltips() {
-    let theme = dark();
-    assert!(DARK.chrome.r > theme.background.r);
-    assert!(DARK.select.r > theme.muted.r);
-    assert!(theme.tooltip.r < theme.background.r);
-    assert!(theme.tooltip_foreground.r > theme.foreground.r);
-}
-
-#[test]
 fn default_appearances_have_neutral_controls_and_distinct_selection() {
     for (theme, palette) in [(light(), LIGHT), (dark(), DARK)] {
         for color in [
@@ -400,6 +384,12 @@ fn default_appearances_have_neutral_controls_and_distinct_selection() {
         ] {
             assert!(color.r == color.g && color.g == color.b, "{color:?}");
         }
+        // 提示文字需要与背景明暗相反，侧栏及选择区域仍要能与纸面区分。
+        let tooltip = theme.tooltip.r - theme.tooltip_foreground.r;
+        let body = palette.paper.r - palette.ink.r;
+        assert!(tooltip.signum() == body.signum() && tooltip.abs() >= body.abs());
+        assert!((theme.background.r - palette.chrome.r) * body > 0.);
+        assert!((theme.muted.r - palette.select.r) * body > 0.);
         assert_ne!(palette.dirty, palette.paper);
         assert_ne!(palette.dirty, palette.select);
         assert_ne!(theme.selection, theme.background);

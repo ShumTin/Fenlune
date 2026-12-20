@@ -4,7 +4,7 @@ use cpui::{App, AppControl, Appearance, Frame, Key, Rect, Ui, Waker, Window};
 
 use crate::chrome::{self, SidebarLayout, TitleAction};
 use crate::editor::title::{FileTitle, TitleState};
-use crate::editor::{EditCommand, Gallery, ImageAction, ImageCache, PageMetrics, View};
+use crate::editor::{EditCommand, Editor, Gallery, ImageAction, ImageCache, PageMetrics, View};
 use crate::sidebar::{FOOTER, FileAction, Section, SideAction, Sidebar, Splitter};
 use crate::style::{Icon, Palette, ease_out, popup};
 use crate::tabs::{Tab, Tabs};
@@ -457,7 +457,7 @@ impl Fenlune {
                     workflow::Command::InsertImage,
                 )));
             }
-            if let Some(command) = tab.editor.shortcut(ui) {
+            if let Some(command) = Editor::shortcut(ui) {
                 return Some(DocumentAction::Edit(command));
             }
         }

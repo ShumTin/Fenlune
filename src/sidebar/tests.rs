@@ -9,7 +9,7 @@ use tempfile::tempdir;
 use crate::app::Fenlune;
 use crate::launch;
 use crate::style;
-use crate::tests::{choose_path, folder_link};
+use crate::tests::{SettledInput, folder_link};
 
 mod files;
 mod folders;
@@ -83,8 +83,7 @@ fn long_path_tip_wraps_inside_a_narrow_window_and_escape_keeps_the_sidebar_open(
     app.sidebar.opened(path);
     let mut h = Harness::with(setup, app);
     h.ctx.set_text_scale(TextScale::Fixed(1.5));
-    h.click(Role::Button, "切换侧栏");
-    h.settle();
+    h.click_and_settle(Role::Button, "切换侧栏");
     h.hover(Role::Link, "星图.md");
     h.advance(Duration::from_millis(460));
     h.settle();
@@ -95,8 +94,7 @@ fn long_path_tip_wraps_inside_a_narrow_window_and_escape_keeps_the_sidebar_open(
         h.get(Role::Link, "星图.md").node.description(),
         path.to_str()
     );
-    h.key(Key::Escape);
-    h.settle();
+    h.key_and_settle(Key::Escape);
     assert!(h.all(Role::Tooltip).is_empty());
     h.get(Role::Button, "文件夹");
 }
@@ -120,8 +118,7 @@ fn docked_separator_meets_the_top_edge_and_disappears_with_the_sidebar() {
                 .iter()
                 .all(|&pixel| pixel == line)
         );
-        h.click(Role::Button, "切换侧栏");
-        h.settle();
+        h.click_and_settle(Role::Button, "切换侧栏");
         assert_ne!(h.snapshot().pixels[edge], line);
     }
 }
@@ -192,8 +189,7 @@ fn splitters_follow_release_and_restore_sizes_after_a_small_window() {
     assert_eq!(h.get(Role::Splitter, "侧栏宽度").center().0, wide);
     assert_eq!(h.get(Role::Splitter, "最近打开高度").center().1, tall);
     h.resize(440, 300);
-    h.click(Role::Button, "切换侧栏");
-    h.settle();
+    h.click_and_settle(Role::Button, "切换侧栏");
     let floating = h.get(Role::Splitter, "侧栏宽度").center();
     h.drag_at(floating, (430., floating.1));
     h.settle();
@@ -231,19 +227,15 @@ fn group_headers_fold_independently_and_retain_the_dragged_height() {
     let moved = h.get(Role::Splitter, "最近打开高度").center();
     assert!((origin.1 - moved.1 - 80.).abs() < 1.);
     let recent = h.get(Role::Button, "最近打开").rect();
-    h.click_at((recent.x + 11., recent.y + recent.h / 2.));
-    h.settle();
+    h.click_at_and_settle((recent.x + 11., recent.y + recent.h / 2.));
     assert!(h.find(Role::Link, "10.md").is_none());
     assert!(h.get(Role::Link, "文件树").rect().y < moved.1);
     assert!(h.find(Role::Splitter, "最近打开高度").is_none());
-    h.click(Role::Button, "文件夹");
-    h.settle();
+    h.click_and_settle(Role::Button, "文件夹");
     assert!(h.all(Role::Link).is_empty());
-    h.click(Role::Button, "最近打开");
-    h.settle();
+    h.click_and_settle(Role::Button, "最近打开");
     assert!(h.get(Role::Link, "1.md").rect().bottom() < h.get(Role::Button, "文件夹").rect().y);
-    h.click(Role::Button, "文件夹");
-    h.settle();
+    h.click_and_settle(Role::Button, "文件夹");
     assert_eq!(h.get(Role::Splitter, "最近打开高度").center(), moved);
     h.get(Role::Link, "文件树");
 }
@@ -252,8 +244,7 @@ fn group_headers_fold_independently_and_retain_the_dragged_height() {
 fn resizing_the_sidebar_keeps_the_title_and_editor_aligned_and_preserves_text() {
     let mut h = Harness::new(Fenlune::with_draft());
     h.resize(960, 680);
-    h.type_text("已有文字");
-    h.settle();
+    h.type_and_settle("已有文字");
     let start = h.get(Role::Splitter, "侧栏宽度").center();
     let tab = h.get(Role::Tab, "未命名").rect();
     let body = h.get(Role::MultilineTextInput, "当前段落").rect();
@@ -265,14 +256,12 @@ fn resizing_the_sidebar_keeps_the_title_and_editor_aligned_and_preserves_text() 
     assert!((moved.0 - start.0 - 90.).abs() < 1.);
     assert_eq!(h.get(Role::Tab, "未命名").rect().x, tab.x + 90.);
     assert!(h.get(Role::MultilineTextInput, "当前段落").rect().x > moved.0);
-    h.click(Role::Button, "切换侧栏");
-    h.settle();
+    h.click_and_settle(Role::Button, "切换侧栏");
     assert!(h.find(Role::Splitter, "侧栏宽度").is_none());
-    h.click(Role::Button, "切换侧栏");
-    h.settle();
+    h.click_and_settle(Role::Button, "切换侧栏");
     assert_eq!(h.get(Role::Splitter, "侧栏宽度").center(), moved);
     h.type_text("。");
-    assert_eq!(h.app.tabs.current().document.source, "已有文字。");
+    assert_eq!(h.app.source(), "已有文字。");
 }
 
 #[test]
@@ -302,27 +291,22 @@ fn folder_picker_cancel_preserves_individual_directory_states() {
         .into_iter()
         .find(|e| e.name() == Some("子目录"))
         .unwrap();
-    h.click_at(first.center());
-    h.settle();
-    h.click(Role::Link, "笔记");
-    h.settle();
+    h.click_at_and_settle(first.center());
+    h.click_and_settle(Role::Link, "笔记");
     h.get(Role::Link, "一.md");
     assert!(h.find(Role::Link, "二.md").is_none());
     assert!(h.find(Role::Link, "忽略.txt").is_none());
     h.click(Role::Button, "打开文件夹");
-    choose_path(&mut h, vec![]);
-    h.settle();
+    h.pick_and_settle(vec![]);
     h.get(Role::Link, "一.md");
-    h.click(Role::Link, "一");
-    h.settle();
+    h.click_and_settle(Role::Link, "一");
     assert!(h.find(Role::Button, "全部展开").is_none());
     assert!(h.find(Role::Button, "全部折叠").is_none());
     assert!(h.find(Role::Link, "一.md").is_none());
     for name in ["一", "二", "最近.md", "子目录"] {
         h.get(Role::Link, name);
     }
-    h.click(Role::Link, "二");
-    h.settle();
+    h.click_and_settle(Role::Link, "二");
     assert!(h.find(Role::Link, "子目录").is_none());
     assert!(h.find(Role::Button, "全部展开").is_none());
     assert!(h.find(Role::Button, "全部折叠").is_none());
@@ -336,17 +320,14 @@ fn opening_from_the_folder_heading_keeps_the_current_draft_and_restores_the_grou
     fs::write(root.join("山路.md"), "山中").unwrap();
     let mut h = Harness::new(Fenlune::with_draft());
     h.resize(960, 680);
-    h.type_text("未保存的草稿");
-    h.settle();
+    h.type_and_settle("未保存的草稿");
     assert!(!h.get(Role::Button, "打开文件夹").node.is_disabled());
-    h.click(Role::Button, "文件夹");
-    h.settle();
+    h.click_and_settle(Role::Button, "文件夹");
     h.click(Role::Button, "打开文件夹");
-    choose_path(&mut h, vec![root]);
-    h.settle();
+    h.pick_and_settle(vec![root]);
     h.get(Role::Link, "山行");
     h.get(Role::Link, "山路.md");
-    assert_eq!(h.app.tabs.current().document.source, "未保存的草稿");
+    assert_eq!(h.app.source(), "未保存的草稿");
     assert!(h.app.tabs.current().document.dirty());
 }
 
@@ -396,20 +377,18 @@ fn folder_contents_appear_only_after_selection_and_subfolders_load_on_demand() {
     h.settle();
     assert!(h.find(Role::Link, "图.png").is_none());
     h.click(Role::Link, "岛屿.MD");
-    assert_eq!(h.app.tabs.current().document.source, "来信");
+    assert_eq!(h.app.source(), "来信");
 
     fs::write(subfolder.join("新稿.markdown"), "内容").unwrap();
     assert!(h.find(Role::Link, "新稿.markdown").is_none());
-    h.click(Role::Link, "随手记");
-    h.settle();
+    h.click_and_settle(Role::Link, "随手记");
     h.click(Role::Link, "新稿.markdown");
-    assert_eq!(h.app.tabs.current().document.source, "内容");
+    assert_eq!(h.app.source(), "内容");
     h.click_at(folder_link(&h, "潮汐.md").center());
     assert_eq!(h.app.tabs.current().id, original);
     assert!(h.app.tabs.current().document.dirty());
     assert_eq!(h.app.tabs.pages.len(), 3);
-    h.click(Role::Link, "沿海笔记");
-    h.settle();
+    h.click_and_settle(Role::Link, "沿海笔记");
     assert!(h.find(Role::Link, "随手记").is_none());
     h.get(Role::Link, "潮汐.md");
 }
@@ -492,11 +471,9 @@ fn tree_files_align_with_sibling_folder_icons_and_keep_the_whole_row_active() {
     h.secondary_click_at(gutter);
     h.settle();
     h.get(Role::MenuItem, "重命名");
-    h.key(Key::Escape);
-    h.settle();
-    h.click_at(gutter);
-    h.settle();
-    assert_eq!(h.app.tabs.current().document.source, "说明");
+    h.key_and_settle(Key::Escape);
+    h.click_at_and_settle(gutter);
+    assert_eq!(h.app.source(), "说明");
 }
 
 #[test]
@@ -591,8 +568,7 @@ fn deep_tree_keeps_space_for_file_names_when_the_sidebar_is_narrowed() {
     h.type_text("修改");
     h.click(Role::Button, "最近打开");
     for folder in ["甲", "乙", "丙", "丁", "戊", "己"] {
-        h.click(Role::Link, folder);
-        h.settle();
+        h.click_and_settle(Role::Link, folder);
     }
     let name = "一份很长的工作笔记.md";
     let wide = folder_link(&h, name).rect();
@@ -605,8 +581,7 @@ fn deep_tree_keeps_space_for_file_names_when_the_sidebar_is_narrowed() {
     assert!(narrow.x < folder_link(&h, "参考").rect().x);
     assert!(narrow.x < wide.x && narrow.right() < width, "{narrow:?}");
     assert!(narrow.w > 2. * h.ctx.theme().font_size, "{narrow:?}");
-    h.click_at(folder_link(&h, "己").center());
-    h.settle();
+    h.click_at_and_settle(folder_link(&h, "己").center());
     assert!(h.find(Role::Link, name).is_none());
     assert!(h.app.tabs.current().document.dirty());
 }
@@ -631,8 +606,7 @@ fn hovered_folders_create_distinct_files_without_toggling_or_overwriting() {
     let row = h.get(Role::Link, "随记").rect();
     assert!(button.y >= row.y && button.bottom() <= row.bottom());
     assert!((button.y + button.h / 2. - row.y - row.h / 2.).abs() <= 0.5);
-    h.click(Role::Button, create);
-    h.settle();
+    h.click_and_settle(Role::Button, create);
     let path = child.join("未命名 2.md");
     assert_eq!(h.app.tabs.current().document.path.as_ref(), Some(&path));
     assert!(fs::read(&path).unwrap().is_empty());
@@ -650,8 +624,7 @@ fn hovered_folders_create_distinct_files_without_toggling_or_overwriting() {
     assert!(h.find(Role::Button, create).is_none());
     h.hover(Role::Link, "笔记");
     h.settle();
-    h.click(Role::Button, "在笔记中新建文件");
-    h.settle();
+    h.click_and_settle(Role::Button, "在笔记中新建文件");
     assert!(root.join("未命名.md").is_file());
     assert_eq!(h.app.tabs.pages.len(), 2);
     folder_link(&h, "未命名 2.md");
@@ -668,18 +641,12 @@ fn outline_follows_document_and_edits_and_jumps_by_utf8_byte_offset() {
     h.click(Role::Tab, "大纲");
     h.get(Role::Link, "第二稿");
     h.click(Role::Link, "第二稿");
-    h.type_text("新");
-    h.settle();
+    h.type_and_settle("新");
     assert!(h.find(Role::Link, "第二稿").is_none());
-    h.shortcut(Shortcut::command(Key::Tab));
-    h.settle();
-    h.click(Role::Link, "港口");
-    h.settle();
+    h.shortcut_and_settle(Shortcut::command(Key::Tab));
+    h.click_and_settle(Role::Link, "港口");
     h.type_text("定位");
-    assert_eq!(
-        h.app.tabs.current().document.source,
-        first.replace("##", "定位##")
-    );
+    assert_eq!(h.app.source(), first.replace("##", "定位##"));
 }
 
 #[test]
@@ -697,7 +664,7 @@ fn composing_prevents_sidebar_navigation() {
     h.click(Role::Link, "原稿.md");
     assert_eq!(h.app.tabs.current().id, id);
     h.type_text("明月");
-    assert_eq!(h.app.tabs.current().document.source, "明月");
+    assert_eq!(h.app.source(), "明月");
 }
 
 #[test]
@@ -716,29 +683,24 @@ fn drafts_only_enter_recent_files_after_a_successful_first_save() {
     h.get(Role::Tab, "未命名");
     assert!(h.all(Role::Link).is_empty());
     h.shortcut(Shortcut::command('s'));
-    choose_path(&mut h, vec![]);
-    h.settle();
+    h.pick_and_settle(vec![]);
     assert!(h.all(Role::Link).is_empty());
     h.shortcut(Shortcut::command('s'));
-    choose_path(&mut h, vec![dir.path().join("不存在").join("笔记.md")]);
-    h.settle();
-    h.click(Role::Button, "知道了");
-    h.settle();
+    h.pick_and_settle(vec![dir.path().join("不存在").join("笔记.md")]);
+    h.click_and_settle(Role::Button, "知道了");
     assert!(h.all(Role::Link).is_empty());
     h.shortcut(Shortcut::command('s'));
-    choose_path(&mut h, vec![dir.path().join("笔记.md")]);
-    h.settle();
+    h.pick_and_settle(vec![dir.path().join("笔记.md")]);
     assert!(h.find(Role::Link, "未命名").is_none());
     assert_eq!(h.all(Role::Link).len(), 1);
     let saved = h.get(Role::Link, "笔记.md").rect();
     assert!(recent.bottom() <= saved.y && saved.bottom() <= h.get(Role::Button, "文件夹").rect().y);
     h.type_text("。");
-    h.shortcut(Shortcut::command('n'));
-    h.settle();
+    h.shortcut_and_settle(Shortcut::command('n'));
     assert_eq!(h.all(Role::Link).len(), 1);
     assert!(h.find(Role::Link, "未命名").is_none());
     h.click(Role::Link, "笔记.md");
-    assert_eq!(h.app.tabs.current().document.source, "随手记。");
+    assert_eq!(h.app.source(), "随手记。");
 }
 
 #[test]
@@ -755,27 +717,22 @@ fn recent_files_reopen_closed_documents_and_reuse_dirty_tabs_in_open_order() {
     h.app.open(two.clone());
     h.settle();
     assert!(h.get(Role::Link, "乙.md").rect().y < h.get(Role::Link, "甲.md").rect().y);
-    h.shortcut(Shortcut::command('w'));
-    h.settle();
+    h.shortcut_and_settle(Shortcut::command('w'));
     assert_eq!(h.app.tabs.current().id, id);
     fs::write(&two, "磁盘上的新内容").unwrap();
-    h.click(Role::Link, "乙.md");
-    h.settle();
-    assert_eq!(h.app.tabs.current().document.source, "磁盘上的新内容");
-    h.click(Role::Link, "甲.md");
-    h.settle();
+    h.click_and_settle(Role::Link, "乙.md");
+    assert_eq!(h.app.source(), "磁盘上的新内容");
+    h.click_and_settle(Role::Link, "甲.md");
     assert_eq!(h.app.tabs.current().id, id);
-    assert_eq!(h.app.tabs.current().document.source, "编辑旧稿");
+    assert_eq!(h.app.source(), "编辑旧稿");
     assert_eq!(h.app.tabs.pages.len(), 2);
     assert_eq!(h.all(Role::Link).len(), 2);
     assert!(h.get(Role::Link, "甲.md").rect().y < h.get(Role::Link, "乙.md").rect().y);
     h.shortcut(Shortcut::command('s').shift());
-    choose_path(&mut h, vec![dir.path().join("副本.md")]);
-    h.settle();
+    h.pick_and_settle(vec![dir.path().join("副本.md")]);
     assert!(h.get(Role::Link, "副本.md").rect().y < h.get(Role::Link, "甲.md").rect().y);
-    h.click(Role::Link, "甲.md");
-    h.settle();
-    assert_eq!(h.app.tabs.current().document.source, "旧稿");
+    h.click_and_settle(Role::Link, "甲.md");
+    assert_eq!(h.app.source(), "旧稿");
 }
 
 #[test]
@@ -791,8 +748,7 @@ fn first_save_updates_the_open_folder_and_keeps_same_names_distinct() {
     h.shortcut(Shortcut::command('n'));
     h.type_text("另一篇");
     h.shortcut(Shortcut::command('s'));
-    choose_path(&mut h, vec![folder.join("笔记.md")]);
-    h.settle();
+    h.pick_and_settle(vec![folder.join("笔记.md")]);
     let top = h.get(Role::Button, "文件夹").rect().y;
     let mut recent: Vec<_> = h
         .all(Role::Link)
@@ -805,12 +761,10 @@ fn first_save_updates_the_open_folder_and_keeps_same_names_distinct() {
     assert_eq!(recent[0].name(), expected.to_str());
     let other = dir.path().file_name().unwrap();
     assert_eq!(recent[1].name(), Path::new(other).join("笔记.md").to_str());
-    h.click_at(recent[1].center());
-    h.settle();
-    assert_eq!(h.app.tabs.current().document.source, "第一篇");
-    h.click_at(folder_link(&h, "笔记.md").center());
-    h.settle();
-    assert_eq!(h.app.tabs.current().document.source, "另一篇");
+    h.click_at_and_settle(recent[1].center());
+    assert_eq!(h.app.source(), "第一篇");
+    h.click_at_and_settle(folder_link(&h, "笔记.md").center());
+    assert_eq!(h.app.source(), "另一篇");
     assert_eq!(h.app.tabs.pages.len(), 2);
 }
 
@@ -846,9 +800,8 @@ fn long_recent_list_and_folder_tree_scroll_independently() {
     assert_eq!(h.get(Role::Link, "历史 05.md").center(), oldest);
     let last = h.get(Role::Link, "文稿 24.md").rect();
     assert!(last.y > folders.bottom() && last.bottom() <= 480.);
-    h.click_at(oldest);
-    h.settle();
-    assert_eq!(h.app.tabs.current().document.source, "5");
+    h.click_at_and_settle(oldest);
+    assert_eq!(h.app.source(), "5");
     assert_eq!(h.get(Role::Link, "历史 05.md").rect().y, first.y);
     assert_eq!(h.get(Role::Link, "文稿 24.md").rect(), last);
 }
@@ -880,8 +833,7 @@ fn restarting_restores_twenty_paths_without_opening_tabs_or_storing_content() {
     h.settle();
     assert!(h.app.tabs.current().is_start());
     assert_eq!(h.app.tabs.pages.len(), 1);
-    h.click(Role::Link, "文稿 23.md");
-    h.settle();
+    h.click_and_settle(Role::Link, "文稿 23.md");
     assert_eq!(h.app.tabs.current().document.path.as_ref(), Some(&paths[1]));
     paths.swap(0, 1);
     h.shortcut(Shortcut::command('n'));
@@ -910,8 +862,7 @@ fn unavailable_history_storage_does_not_block_documents() {
     let mut h = Harness::new(launch(Some(path.clone()), Some(dir.path().to_owned())));
     h.resize(960, 600);
     h.type_text("新");
-    h.shortcut(Shortcut::command('s'));
-    h.settle();
+    h.shortcut_and_settle(Shortcut::command('s'));
     h.get(Role::Link, "文章.md");
     assert_eq!(fs::read_to_string(path).unwrap(), "新内容");
     assert_eq!(fs::read_to_string(blocked).unwrap(), "已有文件");
@@ -925,49 +876,35 @@ fn outline_filter_reaches_folded_descendants_and_remembers_each_document() {
     h.type_text(text);
     let id = h.app.tabs.current().id;
     let revision = h.app.tabs.current().revision;
-    h.click(Role::Tab, "大纲");
-    h.settle();
-    h.click(Role::Button, "收起 小节 的子标题");
-    h.settle();
+    h.click_and_settle(Role::Tab, "大纲");
+    h.click_and_settle(Role::Button, "收起 小节 的子标题");
     assert!(h.find(Role::Link, "月光 Moon").is_none());
-    h.click(Role::Button, "收起 大章 的子标题");
-    h.settle();
+    h.click_and_settle(Role::Button, "收起 大章 的子标题");
     assert!(h.find(Role::Link, "星星").is_none());
     h.get(Role::Link, "尾声");
     h.click(Role::TextInput, "筛选标题");
     h.compose("yue");
-    assert_eq!(h.app.tabs.current().document.source, text);
-    h.type_text("月光 moon");
-    h.settle();
+    assert_eq!(h.app.source(), text);
+    h.type_and_settle("月光 moon");
     h.get(Role::Link, "月光 Moon");
     assert!(h.find(Role::Link, "尾声").is_none());
-    h.shortcut(Shortcut::command('n'));
-    h.settle();
-    h.type_text("# 第二篇");
-    h.settle();
+    h.shortcut_and_settle(Shortcut::command('n'));
+    h.type_and_settle("# 第二篇");
     h.get(Role::Link, "第二篇");
-    h.shortcut(Shortcut::command(Key::Tab));
-    h.settle();
+    h.shortcut_and_settle(Shortcut::command(Key::Tab));
     assert_eq!(h.app.tabs.current().id, id);
     h.get(Role::Link, "月光 Moon");
-    h.click(Role::Button, "清除筛选");
-    h.settle();
-    h.click(Role::Button, "展开 大章 的子标题");
-    h.settle();
+    h.click_and_settle(Role::Button, "清除筛选");
+    h.click_and_settle(Role::Button, "展开 大章 的子标题");
     h.get(Role::Link, "星星");
     assert!(h.find(Role::Link, "月光 Moon").is_none());
     assert_eq!(h.app.tabs.current().revision, revision);
     h.click(Role::Button, "展开 小节 的子标题");
     h.click(Role::TextInput, "筛选标题");
-    h.type_text("moon");
-    h.settle();
-    h.key(Key::Enter);
-    h.settle();
+    h.type_and_settle("moon");
+    h.key_and_settle(Key::Enter);
     h.type_text("跳到");
-    assert_eq!(
-        h.app.tabs.current().document.source,
-        text.replace("###", "跳到###")
-    );
+    assert_eq!(h.app.source(), text.replace("###", "跳到###"));
 }
 
 #[test]
@@ -984,28 +921,17 @@ fn outline_navigation_restores_the_selection_after_inserting_text_before_it() {
         .reveal(at + "返回".len()..at);
     h.settle();
     h.click(Role::Tab, "大纲");
-    h.click(Role::Link, "乙");
-    h.settle();
+    h.click_and_settle(Role::Link, "乙");
     h.shortcut(Shortcut::command(Key::Home));
-    h.type_text("插入🌙\n\n");
-    h.settle();
+    h.type_and_settle("插入🌙\n\n");
     let revision = h.app.tabs.current().revision;
-    h.shortcut(Shortcut::new(Key::Left).alt());
-    h.settle();
+    h.shortcut_and_settle(Shortcut::new(Key::Left).alt());
     assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("返回"));
-    h.click(Role::Button, "更多操作");
-    h.settle();
-    h.click(Role::Button, "前进");
-    h.settle();
+    h.click_and_settle(Role::Button, "更多操作");
+    h.click_and_settle(Role::Button, "前进");
     assert_eq!(h.app.tabs.current().revision, revision);
     h.type_text("首行");
-    assert_eq!(
-        h.app.tabs.current().document.source,
-        format!("插入🌙\n\n首行{text}")
-    );
+    assert_eq!(h.app.source(), format!("插入🌙\n\n首行{text}"));
     h.key(Key::Undo);
-    assert_eq!(
-        h.app.tabs.current().document.source,
-        format!("插入🌙\n\n{text}")
-    );
+    assert_eq!(h.app.source(), format!("插入🌙\n\n{text}"));
 }

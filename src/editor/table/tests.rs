@@ -10,14 +10,18 @@ use crate::editor::View;
 use crate::editor::paste::with_html;
 use crate::reader::{Reader, html};
 use crate::style;
-use crate::tests::{draft, select_view};
+use crate::tests::{SettledInput, draft, select_view};
 
 mod navigation;
 
 const SAMPLE: &str = "前文\n\n| 名称 | 日期 | 数量 |\n|:---|:--:|---:|\n| A\\|B | | 12 |\n| **星** | 今天 | 3 |\n\n后文";
 
-fn text(h: &Harness<Fenlune>) -> &str {
-    &h.app.tabs.current().document.source
+fn cell(h: &Harness<Fenlune>) -> String {
+    h.get(Role::MultilineTextInput, "当前单元格")
+        .node
+        .value()
+        .unwrap_or_default()
+        .to_owned()
 }
 
 fn open(h: &mut Harness<Fenlune>, label: &str) {
@@ -28,8 +32,7 @@ fn open(h: &mut Harness<Fenlune>, label: &str) {
 
 fn command(h: &mut Harness<Fenlune>, label: &str, action: &str) {
     open(h, label);
-    h.click(Role::MenuItem, action);
-    h.settle();
+    h.click_and_settle(Role::MenuItem, action);
     assert!(h.all(Role::Menu).is_empty());
 }
 
@@ -37,8 +40,7 @@ fn command(h: &mut Harness<Fenlune>, label: &str, action: &str) {
 fn cell_menu_groups_table_actions_between_clipboard_and_format() {
     let mut h = draft(SAMPLE);
     h.ctx.set_locale(style::locale());
-    h.click(Role::Label, "今天");
-    h.settle();
+    h.click_and_settle(Role::Label, "今天");
     h.secondary_click(Role::MultilineTextInput, "当前单元格");
     h.settle();
     assert_eq!(h.all(Role::Menu).len(), 1);
@@ -70,55 +72,53 @@ fn cell_menu_groups_table_actions_between_clipboard_and_format() {
     for item in &items[5..12] {
         assert!(!item.node.is_disabled());
     }
-    h.click(Role::MenuItem, "下方插入行");
-    h.settle();
+    h.click_and_settle(Role::MenuItem, "下方插入行");
     h.type_text("明天");
     assert_eq!(
-        text(&h),
+        h.app.source(),
         SAMPLE.replace("3 |\n", "3 |\n|     | 明天    |     |\n")
     );
 }
 
 #[test]
 fn control_enter_inserts_one_row_below_in_the_same_column_in_all_editors() {
-    for view in [View::Live, View::Source, View::Split] {
+    for view in View::EDITABLE {
         let mut h = draft(SAMPLE);
-        h.click(Role::Label, "日期");
-        h.settle();
+        h.click_and_settle(Role::Label, "日期");
         match view {
             View::Source => select_view(&mut h, "源码视图"),
             View::Split => select_view(&mut h, "分栏模式"),
             _ => {}
         }
-        h.shortcut(Shortcut::command(Key::Enter));
-        h.settle();
+        h.shortcut_and_settle(Shortcut::command(Key::Enter));
         let added = SAMPLE.replace("| A", "|     |     |     |\n| A");
-        assert_eq!(text(&h), added, "{view:?}");
+        assert_eq!(h.app.source(), added, "{view:?}");
         h.type_text("周一");
         assert_eq!(
-            text(&h),
+            h.app.source(),
             added.replace("|     |     |     |", "|     | 周一    |     |"),
             "{view:?}"
         );
         h.key(Key::Undo);
-        assert_eq!(text(&h), added);
+        assert_eq!(h.app.source(), added);
         h.key(Key::Undo);
-        assert_eq!(text(&h), SAMPLE);
+        assert_eq!(h.app.source(), SAMPLE);
         h.key(Key::Redo);
-        assert_eq!(text(&h), added);
+        assert_eq!(h.app.source(), added);
     }
 }
 
 #[test]
 fn table_actions_target_the_clicked_cell_inside_a_larger_selection() {
     let mut h = draft(SAMPLE);
-    h.key(Key::SelectAll);
-    h.settle();
+    h.key_and_settle(Key::SelectAll);
     open(&mut h, "今天");
     assert!(!h.get(Role::MenuItem, "复制").node.is_disabled());
-    h.click(Role::MenuItem, "删除行");
-    h.settle();
-    assert_eq!(text(&h), SAMPLE.replace("| **星** | 今天 | 3 |\n", ""));
+    h.click_and_settle(Role::MenuItem, "删除行");
+    assert_eq!(
+        h.app.source(),
+        SAMPLE.replace("| **星** | 今天 | 3 |\n", "")
+    );
     h.key(Key::Undo);
     assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some(SAMPLE));
 }
@@ -130,14 +130,11 @@ fn a_short_window_shows_the_six_cell_actions_together_and_still_scrolls() {
     h.ctx.set_locale(style::locale());
     h.ctx.set_text_scale(TextScale::Fixed(1.5));
     h.settle();
-    h.shortcut(Shortcut::command('t'));
-    h.settle();
+    h.shortcut_and_settle(Shortcut::command('t'));
     h.key(Key::Tab);
-    h.shortcut(Shortcut::command(Key::Enter));
-    h.settle();
-    h.type_text("青石巷");
-    h.settle();
-    let before = text(&h).to_owned();
+    h.shortcut_and_settle(Shortcut::command(Key::Enter));
+    h.type_and_settle("青石巷");
+    let before = h.app.source().to_owned();
     h.secondary_click(Role::MultilineTextInput, "当前单元格");
     h.settle();
     let menu = h.only(Role::Menu);
@@ -154,11 +151,10 @@ fn a_short_window_shows_the_six_cell_actions_together_and_still_scrolls() {
     h.scroll_at(menu.center(), 0., 900.);
     h.settle();
     assert!(h.get(Role::MenuItem, "格式").rect().bottom() <= menu.rect().bottom());
-    h.click(Role::MenuItem, "删除列");
-    h.settle();
-    assert!(!text(&h).contains("青石巷"));
+    h.click_and_settle(Role::MenuItem, "删除列");
+    assert!(!h.app.source().contains("青石巷"));
     h.key(Key::Undo);
-    assert_eq!(text(&h), before);
+    assert_eq!(h.app.source(), before);
 }
 
 #[test]
@@ -173,19 +169,17 @@ fn source_and_split_menus_target_the_clicked_column_within_selected_text() {
             .jump(SAMPLE.find("今天").unwrap());
         h.settle();
         let caret = h.output().ime_area.unwrap();
-        h.key(Key::SelectAll);
-        h.settle();
+        h.key_and_settle(Key::SelectAll);
         h.secondary_click_at((caret.x + 3., caret.y + 4.));
         h.settle();
-        h.click(Role::MenuItem, "删除列");
-        h.settle();
+        h.click_and_settle(Role::MenuItem, "删除列");
         assert_eq!(
-            text(&h),
+            h.app.source(),
             "前文\n\n| 名称 | 数量 |\n|:---|---:|\n| A\\|B | 12 |\n| **星** | 3 |\n\n后文",
             "{view}"
         );
         h.key(Key::Undo);
-        assert_eq!(text(&h), SAMPLE);
+        assert_eq!(h.app.source(), SAMPLE);
         assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some(SAMPLE));
     }
 }
@@ -194,17 +188,15 @@ fn source_and_split_menus_target_the_clicked_column_within_selected_text() {
 fn control_enter_leaves_the_table_alone_while_composing_searching_or_reading() {
     for focus in ["组词", "查找", "阅读"] {
         let mut h = draft(SAMPLE);
-        h.click(Role::Label, "今天");
-        h.settle();
+        h.click_and_settle(Role::Label, "今天");
         match focus {
             "组词" => h.compose("yue"),
             "查找" => h.shortcut(Shortcut::command('f')),
             _ => h.shortcut(Shortcut::command('e')),
         };
         h.settle();
-        h.shortcut(Shortcut::command(Key::Enter));
-        h.settle();
-        assert_eq!(text(&h), SAMPLE, "{focus}");
+        h.shortcut_and_settle(Shortcut::command(Key::Enter));
+        assert_eq!(h.app.source(), SAMPLE, "{focus}");
     }
 }
 
@@ -214,21 +206,19 @@ fn click_an_empty_cell_and_compose_only_replaces_that_cell() {
     let revision = h.app.tabs.current().revision;
     let x = h.get(Role::Label, "日期").center().0;
     let y = h.get(Role::Label, "12").center().1;
-    h.click_at((x, y));
-    h.settle();
+    h.click_at_and_settle((x, y));
     let cell = h.get(Role::MultilineTextInput, "当前单元格").rect();
     assert!(cell.contains(x, y));
     let area = h.compose("zuotian").ime_area.unwrap();
     assert!(cell.contains(area.x, area.y + 1.));
     assert_eq!(h.app.tabs.current().revision, revision);
-    h.type_text("昨天");
-    h.settle();
+    h.type_and_settle("昨天");
     let expected = SAMPLE.replace(" | | 12", " | 昨天| 12");
-    assert_eq!(text(&h), expected);
+    assert_eq!(h.app.source(), expected);
     h.key(Key::Undo);
-    assert_eq!(text(&h), SAMPLE);
+    assert_eq!(h.app.source(), SAMPLE);
     h.key(Key::Redo);
-    assert_eq!(text(&h), expected);
+    assert_eq!(h.app.source(), expected);
     h.key(Key::SelectAll);
     assert_eq!(
         h.key(Key::Copy).clipboard.as_deref(),
@@ -253,12 +243,12 @@ fn row_commands_keep_header_alignment_and_neighboring_content_and_undo_in_one_st
     ] {
         let mut h = draft(SAMPLE);
         command(&mut h, name, command_name);
-        assert_eq!(text(&h), expected);
+        assert_eq!(h.app.source(), expected);
         assert_eq!(h.app.tabs.current().editor.view, View::Live);
         h.key(Key::Undo);
-        assert_eq!(text(&h), SAMPLE);
+        assert_eq!(h.app.source(), SAMPLE);
         h.key(Key::Redo);
-        assert_eq!(text(&h), expected);
+        assert_eq!(h.app.source(), expected);
     }
 }
 
@@ -272,14 +262,13 @@ fn column_commands_preserve_other_cell_bytes_and_use_the_right_clicked_column() 
         ("今天", "删除列", removed),
     ] {
         let mut h = draft(SAMPLE);
-        h.click(Role::Label, "数量");
-        h.settle();
+        h.click_and_settle(Role::Label, "数量");
         command(&mut h, label, action);
-        assert_eq!(text(&h), expected);
+        assert_eq!(h.app.source(), expected);
         h.key(Key::Undo);
-        assert_eq!(text(&h), SAMPLE);
+        assert_eq!(h.app.source(), SAMPLE);
         h.key(Key::Redo);
-        assert_eq!(text(&h), expected);
+        assert_eq!(h.app.source(), expected);
     }
 }
 
@@ -292,9 +281,8 @@ fn header_and_only_column_are_protected_and_escape_does_not_edit() {
     for label in ["上方插入行", "删除行", "删除列"] {
         assert!(h.get(Role::MenuItem, label).node.is_disabled(), "{label}");
     }
-    h.key(Key::Escape);
-    h.settle();
-    assert_eq!(text(&h), source);
+    h.key_and_settle(Key::Escape);
+    assert_eq!(h.app.source(), source);
     assert_eq!(h.app.tabs.current().revision, revision);
 }
 
@@ -302,47 +290,34 @@ fn header_and_only_column_are_protected_and_escape_does_not_edit() {
 fn tab_skips_the_delimiter_wraps_adds_a_row_and_leaves_source_mode_unchanged() {
     let mut h = draft(SAMPLE);
     let revision = h.app.tabs.current().revision;
-    h.click(Role::Label, "数量");
-    h.settle();
-    h.key(Key::Tab);
-    h.settle();
-    let value = |h: &Harness<Fenlune>| {
-        h.get(Role::MultilineTextInput, "当前单元格")
-            .node
-            .value()
-            .unwrap_or_default()
-            .to_owned()
-    };
-    assert_eq!(value(&h), "A\\|B");
-    h.shortcut(Shortcut::new(Key::Tab).shift());
-    h.settle();
-    assert_eq!(value(&h), "数量");
+    h.click_and_settle(Role::Label, "数量");
+    h.key_and_settle(Key::Tab);
+    assert_eq!(cell(&h), "A\\|B");
+    h.shortcut_and_settle(Shortcut::new(Key::Tab).shift());
+    assert_eq!(cell(&h), "数量");
     assert_eq!(h.app.tabs.current().revision, revision);
-    h.click(Role::Label, "3");
-    h.settle();
-    h.key(Key::Tab);
-    h.settle();
+    h.click_and_settle(Role::Label, "3");
+    h.key_and_settle(Key::Tab);
     let added = SAMPLE.replace("3 |\n", "3 |\n|     |     |     |\n");
-    assert_eq!(text(&h), added);
+    assert_eq!(h.app.source(), added);
     h.type_text("新行");
     assert_eq!(
-        text(&h),
+        h.app.source(),
         added.replace("|     |     |", "| 新行    |     |")
     );
     h.key(Key::Undo);
     h.key(Key::Undo);
-    assert_eq!(text(&h), SAMPLE);
+    assert_eq!(h.app.source(), SAMPLE);
     select_view(&mut h, "源码视图");
     h.key(Key::Tab);
-    assert_eq!(text(&h), SAMPLE.replace("| **星**", "\t| **星**"));
+    assert_eq!(h.app.source(), SAMPLE.replace("| **星**", "\t| **星**"));
 }
 
 #[test]
 fn literal_pipes_and_multiline_paste_do_not_create_cells_or_rows() {
     for key in [Shortcut::command('v'), Shortcut::command('v').shift()] {
         let mut h = draft(SAMPLE);
-        h.click(Role::Label, "今天");
-        h.settle();
+        h.click_and_settle(Role::Label, "今天");
         h.key(Key::End);
         h.type_text("|");
         h.type_text("夜");
@@ -351,10 +326,13 @@ fn literal_pipes_and_multiline_paste_do_not_create_cells_or_rows() {
             h.shortcut(key);
         });
         h.settle();
-        assert_eq!(text(&h), SAMPLE.replace("今天", "今天\\|夜a\\|b c\\|d"));
+        assert_eq!(
+            h.app.source(),
+            SAMPLE.replace("今天", "今天\\|夜a\\|b c\\|d")
+        );
         h.key(Key::Undo);
-        assert_eq!(text(&h), SAMPLE.replace("今天", "今天\\|夜"));
-        let reader = Reader::parse(text(&h));
+        assert_eq!(h.app.source(), SAMPLE.replace("今天", "今天\\|夜"));
+        let reader = Reader::parse(h.app.source());
         assert_eq!(reader.blocks[3].table_row().unwrap().cells.len(), 3);
     }
 }
@@ -362,17 +340,16 @@ fn literal_pipes_and_multiline_paste_do_not_create_cells_or_rows() {
 #[test]
 fn backspace_delete_and_leave_table_keep_neighbors_and_table_structure_intact() {
     let mut h = draft(SAMPLE);
-    h.click(Role::Label, "今天");
-    h.settle();
+    h.click_and_settle(Role::Label, "今天");
     h.key(Key::Home);
     h.key(Key::Backspace);
     h.key(Key::End);
     h.key(Key::Delete);
-    assert_eq!(text(&h), SAMPLE);
+    assert_eq!(h.app.source(), SAMPLE);
     h.shortcut(Shortcut::command(Key::Enter).shift());
     h.type_text("尾声");
-    assert_eq!(text(&h), SAMPLE.replace("后文", "尾声后文"));
-    let reader = Reader::parse(text(&h));
+    assert_eq!(h.app.source(), SAMPLE.replace("后文", "尾声后文"));
+    let reader = Reader::parse(h.app.source());
     assert_eq!(reader.blocks[3].table_row().unwrap().cells.len(), 3);
 }
 
@@ -382,16 +359,18 @@ fn bare_columns_stay_parseable_when_the_first_value_is_cleared_or_a_column_is_re
     let mut h = draft(raw);
     h.click(Role::Label, "雪");
     h.key(Key::End);
-    h.key(Key::Backspace);
-    h.settle();
-    assert_eq!(text(&h), raw.replace("雪", "|"));
-    assert!(Reader::parse(text(&h)).blocks[1].table_row().is_some());
-    h.key(Key::Undo);
-    h.settle();
+    h.key_and_settle(Key::Backspace);
+    assert_eq!(h.app.source(), raw.replace("雪", "|"));
+    assert!(
+        Reader::parse(h.app.source()).blocks[1]
+            .table_row()
+            .is_some()
+    );
+    h.key_and_settle(Key::Undo);
     command(&mut h, "价格", "删除列");
-    assert_eq!(text(&h), "|名称 |\n|:--- |\n|雪 |\n\n尾段");
+    assert_eq!(h.app.source(), "|名称 |\n|:--- |\n|雪 |\n\n尾段");
     assert_eq!(
-        Reader::parse(text(&h)).blocks[1]
+        Reader::parse(h.app.source()).blocks[1]
             .table_row()
             .unwrap()
             .cells
@@ -399,7 +378,7 @@ fn bare_columns_stay_parseable_when_the_first_value_is_cleared_or_a_column_is_re
         1
     );
     h.key(Key::Undo);
-    assert_eq!(text(&h), raw);
+    assert_eq!(h.app.source(), raw);
 }
 
 #[test]
@@ -414,8 +393,7 @@ fn table_view_changes_preserve_bom_crlf_source_and_dirty_state_after_save_and_re
     h.click(Role::Label, "日期");
     h.key(Key::Tab);
     for view in [View::Read, View::Split, View::Live] {
-        h.shortcut(Shortcut::command('e'));
-        h.settle();
+        h.shortcut_and_settle(Shortcut::command('e'));
         assert_eq!(h.app.tabs.current().editor.view, view);
         assert_eq!(h.app.tabs.current().revision, revision);
         assert!(!h.app.tabs.current().document.dirty());
@@ -424,17 +402,16 @@ fn table_view_changes_preserve_bom_crlf_source_and_dirty_state_after_save_and_re
     h.click(Role::Label, "今天");
     h.key(Key::End);
     h.type_text("🌙");
-    h.shortcut(Shortcut::command('s'));
-    h.settle();
+    h.shortcut_and_settle(Shortcut::command('s'));
     let updated = SAMPLE.replace("今天", "今天🌙");
     assert_eq!(fs::read(&path).unwrap(), encoded(&updated));
     assert!(!h.app.tabs.current().document.dirty());
     let mut reopened = Harness::new(Fenlune::start(Some(path)));
     reopened.settle();
     reopened.get(Role::Label, "今天🌙");
-    assert_eq!(text(&reopened), updated);
+    assert_eq!(reopened.app.source(), updated);
     h.key(Key::Undo);
-    assert_eq!(text(&h), SAMPLE);
+    assert_eq!(h.app.source(), SAMPLE);
     assert!(h.app.tabs.current().document.dirty());
     h.key(Key::Redo);
     assert!(!h.app.tabs.current().document.dirty());
@@ -449,13 +426,10 @@ fn long_table_only_lays_out_visible_rows_and_tabs_follow_the_caret() {
         source.push_str(&format!("\n|第{i}项|{i}|"));
     }
     h.type_text(&source);
-    h.shortcut(Shortcut::command(Key::Home));
-    h.settle();
-    h.click(Role::Label, "数量");
-    h.settle();
+    h.shortcut_and_settle(Shortcut::command(Key::Home));
+    h.click_and_settle(Role::Label, "数量");
     for i in 0..18 {
-        h.key(Key::Tab);
-        h.settle();
+        h.key_and_settle(Key::Tab);
         let cell = h.get(Role::MultilineTextInput, "当前单元格");
         let expected = if i % 2 == 0 {
             format!("第{}项", i / 2)
@@ -470,7 +444,7 @@ fn long_table_only_lays_out_visible_rows_and_tabs_follow_the_caret() {
         );
         assert!(h.all(Role::Label).len() < 60);
     }
-    assert_eq!(text(&h), source);
+    assert_eq!(h.app.source(), source);
 }
 
 #[test]
@@ -478,8 +452,7 @@ fn drag_from_active_cell_to_neighbor_keeps_exact_source_and_reverses() {
     for (first, second) in [("起点", "终点"), ("终点", "起点")] {
         let source = "| 标题 | 内容 |\n| --- | --- |\n| 起点 | 终点 |\n\n结尾";
         let mut h = draft(source);
-        h.click(Role::Label, first);
-        h.settle();
+        h.click_and_settle(Role::Label, first);
         let active = h.get(Role::MultilineTextInput, "当前单元格").rect();
         let neighbor = h.get(Role::Label, second).rect();
         let left = active.x.min(neighbor.x) + 1.;
@@ -498,7 +471,7 @@ fn drag_from_active_cell_to_neighbor_keeps_exact_source_and_reverses() {
             Some("起点 | 终点"),
             "{first}"
         );
-        assert_eq!(text(&h), source);
+        assert_eq!(h.app.source(), source);
     }
 }
 
@@ -510,19 +483,17 @@ fn removing_the_only_data_row_keeps_a_usable_header_and_allows_tab_to_add_a_row(
     let source = format!("{head}\n| 甲 | |\n\n尾段");
     let mut h = draft(&source);
     command(&mut h, "甲", "删除行");
-    assert_eq!(text(&h), format!("{head}\n\n尾段"));
-    h.click(Role::Label, "完成");
-    h.settle();
-    h.key(Key::Tab);
-    h.settle();
+    assert_eq!(h.app.source(), format!("{head}\n\n尾段"));
+    h.click_and_settle(Role::Label, "完成");
+    h.key_and_settle(Key::Tab);
     h.type_text("乙");
     h.key(Key::Tab);
     h.type_text("是");
-    assert_eq!(text(&h), format!("{head}\n| 乙    | 是    |\n\n尾段"));
+    assert_eq!(h.app.source(), format!("{head}\n| 乙    | 是    |\n\n尾段"));
     for _ in 0..4 {
         h.key(Key::Undo);
     }
-    assert_eq!(text(&h), source);
+    assert_eq!(h.app.source(), source);
 }
 
 #[test]
@@ -538,9 +509,9 @@ fn a_narrow_scrolled_table_applies_the_context_menu_to_the_visible_column() {
         .replace(" 四 |", "")
         .replace(" 肆 |", "")
         .replacen("---|", "", 1);
-    assert_eq!(text(&h), expected);
+    assert_eq!(h.app.source(), expected);
     h.key(Key::Undo);
-    assert_eq!(text(&h), WIDE);
+    assert_eq!(h.app.source(), WIDE);
 }
 
 #[test]
@@ -548,11 +519,9 @@ fn a_wide_table_keeps_the_active_column_and_header_visible_in_a_narrow_window() 
     let mut h = draft(WIDE);
     h.resize(440, 450);
     h.settle();
-    h.click(Role::Label, "壹");
-    h.settle();
+    h.click_and_settle(Role::Label, "壹");
     for i in 0..15 {
-        h.key(Key::Tab);
-        h.settle();
+        h.key_and_settle(Key::Tab);
         let field = h.get(Role::MultilineTextInput, "当前单元格").rect();
         assert!(
             field.w >= 32. && field.x >= 20. && field.right() < 420.,
@@ -563,7 +532,7 @@ fn a_wide_table_keeps_the_active_column_and_header_visible_in_a_narrow_window() 
     let heading = h.get(Role::Label, "十六").rect();
     assert!((last.x - heading.x).abs() < 1.);
     h.type_text("月");
-    assert!(text(&h).contains("末月"));
+    assert!(h.app.source().contains("末月"));
 }
 
 #[test]
@@ -573,12 +542,11 @@ fn home_and_end_follow_the_visible_edges_of_a_wide_table() {
     h.resize(440, 350);
     h.settle();
     for (key, label) in [(Key::Home, "一"), (Key::End, "末"), (Key::Home, "壹")] {
-        h.shortcut(Shortcut::command(key));
-        h.settle();
+        h.shortcut_and_settle(Shortcut::command(key));
         let rect = h.get(Role::Label, label).rect();
         assert!(rect.x > 20. && rect.right() < 420., "{label} {rect:?}");
     }
-    assert_eq!(text(&h), raw);
+    assert_eq!(h.app.source(), raw);
 }
 
 #[test]
@@ -613,7 +581,7 @@ fn horizontally_scrolling_a_wide_table_moves_only_its_own_rows_in_all_views() {
         h.scroll_at((head.x + 6., head.y + 6.), -200., 0.);
         h.settle();
         assert!((h.get(Role::Label, "壹").center().0 - pos.0).abs() < 1.);
-        assert_eq!(text(&h), source);
+        assert_eq!(h.app.source(), source);
     }
 }
 
@@ -629,21 +597,19 @@ fn aligned_inline_code_uses_the_visible_monospace_columns_for_a_click() {
             .fonts(style::fonts());
         let mut h = Harness::with(setup, Fenlune::with_draft());
         let raw = format!("|代号|代码|\n|---|{marker}|\n|甲|`iiiiiiiiiiiiWWWW`|\n\n尾段");
-        h.type_text(&raw);
-        h.settle();
+        h.type_and_settle(&raw);
         let label = h.get(Role::Label, "iiiiiiiiiiiiWWWW").rect();
         let left = label.x + fraction * (label.w - text_width);
         let x = left + code.size * 0.4 + fonts.measure(code, "iiiiiiii");
-        h.click_at((x, label.y + 7.));
-        h.settle();
+        h.click_at_and_settle((x, label.y + 7.));
         h.type_text("新");
         assert_eq!(
-            text(&h),
+            h.app.source(),
             raw.replacen("iiiiWWWW", "新iiiiWWWW", 1),
             "{marker}"
         );
         h.key(Key::Undo);
-        assert_eq!(text(&h), raw);
+        assert_eq!(h.app.source(), raw);
     }
 }
 
@@ -664,8 +630,7 @@ fn a_cell_link_opens_from_the_preview_and_the_active_input() {
         } else {
             let mut point = h.get(Role::Label, "文稿").center();
             if mode == "输入" {
-                h.click_at(point);
-                h.settle();
+                h.click_at_and_settle(point);
                 let field = h.get(Role::MultilineTextInput, "当前单元格").rect();
                 point = (field.x + 12., field.y + 7.);
             }
@@ -688,16 +653,15 @@ fn document_edges_allow_typing_on_either_side_without_breaking_a_table() {
     let raw = "| 甲 | 乙 |\n|---|---|\n| 1 | 2 |";
     let mut h = draft(raw);
     h.key(Key::Backspace);
-    assert_eq!(text(&h), raw);
+    assert_eq!(h.app.source(), raw);
     h.key(Key::Enter);
     h.type_text("结尾");
-    assert_eq!(text(&h), format!("{raw}\n\n结尾"));
-    h.shortcut(Shortcut::command(Key::Home));
-    h.settle();
+    assert_eq!(h.app.source(), format!("{raw}\n\n结尾"));
+    h.shortcut_and_settle(Shortcut::command(Key::Home));
     h.key(Key::Delete);
     h.key(Key::Enter);
     h.type_text("开头");
-    assert_eq!(text(&h), format!("开头\n\n{raw}\n\n结尾"));
+    assert_eq!(h.app.source(), format!("开头\n\n{raw}\n\n结尾"));
     h.settle();
     h.get(Role::Label, "乙");
 }
@@ -710,21 +674,19 @@ fn block_shortcuts_leave_an_intact_table_and_insert_below_it() {
         (Shortcut::command('t'), "|     |     |     |"),
     ] {
         let mut h = draft(SAMPLE);
-        h.click(Role::Label, "日期");
-        h.settle();
-        h.shortcut(shortcut);
-        h.settle();
+        h.click_and_settle(Role::Label, "日期");
+        h.shortcut_and_settle(shortcut);
         assert!(
-            text(&h).starts_with(&format!(
+            h.app.source().starts_with(&format!(
                 "{}\n\n{body}",
                 SAMPLE.trim_end_matches("\n\n后文")
             )),
             "{}",
-            text(&h)
+            h.app.source()
         );
-        assert!(text(&h).ends_with("\n\n后文"));
+        assert!(h.app.source().ends_with("\n\n后文"));
         h.key(Key::Undo);
-        assert_eq!(text(&h), SAMPLE);
+        assert_eq!(h.app.source(), SAMPLE);
     }
 }
 
@@ -735,27 +697,23 @@ fn cell_formatting_is_inline_only_and_link_labels_remain_in_one_cell() {
     let selected = start..start + "今天".len();
     h.app.tabs.current_mut().editor.reveal(selected.clone());
     h.settle();
-    h.click(Role::Button, "引用");
-    h.settle();
-    assert_eq!(text(&h), SAMPLE);
+    h.click_and_settle(Role::Button, "引用");
+    assert_eq!(h.app.source(), SAMPLE);
     h.shortcut(Shortcut::command('b'));
-    assert_eq!(text(&h), SAMPLE.replace("今天", "**今天**"));
-    h.key(Key::Undo);
-    h.settle();
+    assert_eq!(h.app.source(), SAMPLE.replace("今天", "**今天**"));
+    h.key_and_settle(Key::Undo);
     h.app.tabs.current_mut().editor.reveal(selected);
     h.settle();
-    h.shortcut(Shortcut::command('k'));
-    h.settle();
+    h.shortcut_and_settle(Shortcut::command('k'));
     h.type_text("记录.md");
     h.click(Role::TextInput, "链接文字");
     h.key(Key::SelectAll);
     h.type_text("日|月");
-    h.click(Role::Button, "插入");
-    h.settle();
-    assert_eq!(text(&h), SAMPLE.replace("今天", "[日\\|月](记录.md)"));
+    h.click_and_settle(Role::Button, "插入");
+    assert_eq!(h.app.source(), SAMPLE.replace("今天", "[日\\|月](记录.md)"));
     h.get(Role::Label, "日期");
     h.key(Key::Undo);
-    assert_eq!(text(&h), SAMPLE);
+    assert_eq!(h.app.source(), SAMPLE);
 }
 
 #[test]
@@ -764,19 +722,19 @@ fn changing_bare_outer_columns_handles_trailing_backslashes() {
     let mut h = draft(raw);
     command(&mut h, "路径", "右侧插入列");
     assert!(
-        text(&h).contains("一|c:\\ |     |\n二|d:\\ |     |"),
+        h.app.source().contains("一|c:\\ |     |\n二|d:\\ |     |"),
         "{}",
-        text(&h)
+        h.app.source()
     );
-    let reader = Reader::parse(text(&h));
+    let reader = Reader::parse(h.app.source());
     assert_eq!(reader.blocks[2].table_row().unwrap().cells.len(), 3);
     h.key(Key::Undo);
-    assert_eq!(text(&h), raw);
+    assert_eq!(h.app.source(), raw);
     h.settle();
     command(&mut h, "代号", "删除列");
-    assert_eq!(text(&h), "|路径|\n|---|\n|c:\\ |\n|d:\\ |\n\n尾段");
+    assert_eq!(h.app.source(), "|路径|\n|---|\n|c:\\ |\n|d:\\ |\n\n尾段");
     h.key(Key::Undo);
-    assert_eq!(text(&h), raw);
+    assert_eq!(h.app.source(), raw);
 }
 
 #[test]
@@ -791,12 +749,10 @@ fn column_alignment_only_changes_the_requested_marker_and_round_trips() {
         ("居中", ":-----:", Alignment::Center),
     ] {
         open(&mut h, "今天");
-        h.click(Role::MenuItem, "列对齐");
-        h.settle();
-        h.click(Role::MenuItem, item);
-        h.settle();
+        h.click_and_settle(Role::MenuItem, "列对齐");
+        h.click_and_settle(Role::MenuItem, item);
         let after = source.replace(":-----:", token);
-        assert_eq!(text(&h), after);
+        assert_eq!(h.app.source(), after);
         assert!(h.all(Role::Menu).is_empty());
         let reader = Reader::parse(&after);
         let row = reader.blocks[reader.block_at(after.find("今天").unwrap())]
@@ -807,27 +763,24 @@ fn column_alignment_only_changes_the_requested_marker_and_round_trips() {
             &[Alignment::Left, alignment, Alignment::Right]
         );
         h.key(Key::Undo);
-        assert_eq!(text(&h), before);
+        assert_eq!(h.app.source(), before);
         h.key(Key::Redo);
-        assert_eq!(text(&h), after);
+        assert_eq!(h.app.source(), after);
         before = after;
-        h.shortcut(Shortcut::command(Key::End));
-        h.settle();
+        h.shortcut_and_settle(Shortcut::command(Key::End));
     }
     for (label, item) in [("列一", "右对齐"), ("列三", "左对齐")] {
         open(&mut h, label);
-        h.click(Role::MenuItem, "列对齐");
-        h.settle();
-        h.click(Role::MenuItem, item);
-        h.settle();
+        h.click_and_settle(Role::MenuItem, "列对齐");
+        h.click_and_settle(Role::MenuItem, item);
     }
     let expected = source
         .replace("|:---|", "|---:|")
         .replace("  |---:|", "  |:---|");
-    assert_eq!(text(&h), expected);
+    assert_eq!(h.app.source(), expected);
     let folder = tempdir().unwrap();
     let file = folder.path().join("表格.html");
-    html::export(text(&h), "校对", None, &file).unwrap();
+    html::export(h.app.source(), "校对", None, &file).unwrap();
     let page = fs::read_to_string(file).unwrap();
     assert!(page.contains("text-align: right\">列一"));
     assert!(page.contains("text-align: center\">列二"));
@@ -850,18 +803,16 @@ fn column_alignment_preserves_a_reverse_selection_in_source_and_split_views() {
         let caret = h.output().ime_area.unwrap();
         h.secondary_click_at((caret.x + 3., caret.y + 4.));
         h.settle();
-        h.click(Role::MenuItem, "列对齐");
-        h.settle();
-        h.click(Role::MenuItem, "居中");
-        h.settle();
+        h.click_and_settle(Role::MenuItem, "列对齐");
+        h.click_and_settle(Role::MenuItem, "居中");
         let adjusted = source.replace("|----", "|:----:");
-        assert_eq!(text(&h), adjusted);
+        assert_eq!(h.app.source(), adjusted);
         assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("十二"));
         h.type_text("十三");
-        assert_eq!(text(&h), adjusted.replace("十二", "十三"));
+        assert_eq!(h.app.source(), adjusted.replace("十二", "十三"));
         h.key(Key::Undo);
-        assert_eq!(text(&h), adjusted);
+        assert_eq!(h.app.source(), adjusted);
         h.key(Key::Undo);
-        assert_eq!(text(&h), source);
+        assert_eq!(h.app.source(), source);
     }
 }

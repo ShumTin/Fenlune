@@ -50,9 +50,7 @@ impl View {
     fn title(self) -> &'static str {
         match self {
             Self::Live => "编辑视图",
-            Self::Read => "阅读视图",
-            Self::Split => "分栏模式",
-            Self::Source => "源码视图",
+            _ => self.binding().label(),
         }
     }
 
@@ -189,10 +187,6 @@ impl Editor {
 
     fn view_button(&mut self, ui: &mut Ui<'_>) {
         let next = self.view.next();
-        let label = match next {
-            View::Live => "即时模式",
-            _ => next.title(),
-        };
         let hint = format_args!(
             "该标签页处于{}中\n点击此处切换至{}",
             self.view.title(),
@@ -201,7 +195,7 @@ impl Editor {
         if next
             .icon()
             .small_button(ui, hint)
-            .aria_label(label)
+            .aria_label(next.binding().label())
             .clicked()
         {
             self.view = next;
@@ -246,10 +240,8 @@ impl Editor {
         for view in [View::Read, View::Source, View::Split] {
             let selected = self.view == view;
             if menu_row(ui, selected.then_some(Icon::CHECK), |ui| {
-                let shortcut = view.binding().key(ui);
-                view.icon()
-                    .menu(ui, view.title())
-                    .when_some(shortcut, |item, key| item.shortcut(key))
+                view.binding()
+                    .menu(ui, view.icon())
                     .checked(selected)
                     .clicked()
             }) {
@@ -258,24 +250,21 @@ impl Editor {
             }
         }
         ui.menu_separator();
-        let check = Binding::CheckDocument.key(ui);
-        if Icon::SQUARE_CHECK
-            .menu(ui, "检查当前文稿")
-            .when_some(check, |item, key| item.shortcut(key))
+        if Binding::CheckDocument
+            .menu(ui, Icon::SQUARE_CHECK)
             .clicked()
         {
             action = Some(Command::CheckDocument);
         }
-        for (format, binding) in ExportFormat::COMMANDS {
-            let shortcut = binding.key(ui);
+        for format in ExportFormat::ALL {
             let hint = match format {
                 ExportFormat::Html(Html::Standard) => Some("打开页面时浏览器可能加载网络图片"),
                 ExportFormat::Html(Html::Offline) => Some("嵌入本地图片，网络图片保留为链接"),
                 ExportFormat::Pdf => None,
             };
-            let button = Icon::FILE_DOWN
-                .menu(ui, format.label())
-                .when_some(shortcut, |item, key| item.shortcut(key))
+            let button = format
+                .binding()
+                .menu(ui, Icon::FILE_DOWN)
                 .when_some(hint, |item, hint| item.aria_description(hint))
                 .response();
             if let Some(hint) = hint {
@@ -286,24 +275,17 @@ impl Editor {
             }
         }
         ui.menu_separator();
-        for (cmd, label, icon, binding) in [
-            (Command::Find, "查找", Icon::SEARCH, Binding::Find),
-            (Command::Replace, "替换", Icon::REPLACE, Binding::Replace),
+        for (cmd, icon, binding) in [
+            (Command::Find, Icon::SEARCH, Binding::Find),
+            (Command::Replace, Icon::REPLACE, Binding::Replace),
         ] {
-            let shortcut = binding.key(ui);
-            if icon
-                .menu(ui, label)
-                .when_some(shortcut, |item, key| item.shortcut(key))
-                .clicked()
-            {
+            if binding.menu(ui, icon).clicked() {
                 action = Some(cmd);
             }
         }
         ui.menu_separator();
-        let reveal = Binding::Reveal.key(ui);
-        if Icon::FOLDER_OPEN
-            .menu(ui, "在系统资源管理器中显示")
-            .when_some(reveal, |item, key| item.shortcut(key))
+        if Binding::Reveal
+            .menu(ui, Icon::FOLDER_OPEN)
             .disabled(document.path.is_none())
             .clicked()
         {
@@ -316,12 +298,7 @@ impl Editor {
 fn headings(ui: &mut Ui<'_>) -> Option<Mark> {
     let mut chosen = None;
     for (_, icon, mark, binding) in HEADING_ITEMS {
-        let shortcut = binding.key(ui);
-        if icon
-            .menu(ui, binding.label())
-            .when_some(shortcut, |item, key| item.shortcut(key))
-            .clicked()
-        {
+        if binding.menu(ui, icon).clicked() {
             chosen = Some(mark);
         }
     }
@@ -367,12 +344,7 @@ fn narrow_marks(ui: &mut Ui<'_>) -> Option<Mark> {
             popup::submenu(ui, "标题", &image, headings).flatten()
         });
         for (icon, label, mark, binding) in EMPHASIS.into_iter().chain(MORE_MARKS) {
-            let shortcut = binding.key(ui);
-            if icon
-                .menu(ui, label)
-                .when_some(shortcut, |item, key| item.shortcut(key))
-                .clicked()
-            {
+            if binding.labeled_menu(ui, icon, label).clicked() {
                 chosen = Some(mark);
             }
         }

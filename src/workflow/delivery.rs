@@ -28,17 +28,17 @@ pub(crate) enum Format {
 }
 
 impl Format {
-    pub(crate) const COMMANDS: [(Self, Binding); 3] = [
-        (Self::Pdf, Binding::ExportPdf),
-        (Self::Html(Html::Standard), Binding::ExportHtml),
-        (Self::Html(Html::Offline), Binding::ExportOffline),
+    pub(crate) const ALL: [Self; 3] = [
+        Self::Pdf,
+        Self::Html(Html::Standard),
+        Self::Html(Html::Offline),
     ];
 
-    pub(crate) fn label(self) -> &'static str {
+    pub(crate) fn binding(self) -> Binding {
         match self {
-            Self::Pdf => "导出为 PDF",
-            Self::Html(Html::Standard) => "导出为 HTML",
-            Self::Html(Html::Offline) => "导出为离线 HTML",
+            Self::Pdf => Binding::ExportPdf,
+            Self::Html(Html::Standard) => Binding::ExportHtml,
+            Self::Html(Html::Offline) => Binding::ExportOffline,
         }
     }
 

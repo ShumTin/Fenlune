@@ -116,14 +116,13 @@ mod tests {
 
     use crate::app::Fenlune;
     use crate::style;
-    use crate::tests::{change_body_size, draft, select_view};
+    use crate::tests::{SettledInput, change_body_size, draft, select_view};
 
     fn code_draft(source: &str) -> Harness<Fenlune> {
         let setup = Setup::new().theme(style::light()).fonts(style::fonts());
         let mut h = Harness::with(setup, Fenlune::with_draft());
         h.resize(440, 600);
-        h.type_text(source);
-        h.settle();
+        h.type_and_settle(source);
         h
     }
 
@@ -148,8 +147,7 @@ mod tests {
             };
             let area = check(&h);
             let x = fonts.measure(Font::mono(size), "iiiiii");
-            h.click_at((area.x + x, area.y + 5.));
-            h.settle();
+            h.click_at_and_settle((area.x + x, area.y + 5.));
             let field = h.get(Role::MultilineTextInput, "当前段落").rect();
             let caret = h.output().ime_area.unwrap();
             assert!((caret.x - field.x - x).abs() < 1., "{size}: {caret:?}");
@@ -229,15 +227,12 @@ mod tests {
         let raw = "春夏秋冬".repeat(32);
         let mut h = draft(&raw);
         h.resize(440, 600);
-        h.shortcut(Shortcut::command(Key::Home));
-        h.settle();
+        h.shortcut_and_settle(Shortcut::command(Key::Home));
         h.shortcut(Shortcut::new(Key::Down).shift());
         let first = h.key(Key::Copy).clipboard.unwrap();
-        h.key(Key::Left);
-        h.settle();
+        h.key_and_settle(Key::Left);
         let before = h.snapshot().pixels.to_vec();
-        h.key(Key::End);
-        h.settle();
+        h.key_and_settle(Key::End);
         let caret = h.output().ime_area.unwrap();
         let after = h.snapshot();
         let changed = (caret.y as usize..caret.bottom() as usize)

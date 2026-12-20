@@ -8,7 +8,7 @@ use cpui_test::{Harness, Role, Setup};
 use crate::app::Fenlune;
 use crate::editor::View;
 use crate::style::{self, LineSpacing};
-use crate::tests::draft;
+use crate::tests::{SettledInput, draft};
 
 fn scoped(text: &str, selection: Range<usize>, view: View) -> Harness<Fenlune> {
     let mut h = draft(text);
@@ -16,13 +16,11 @@ fn scoped(text: &str, selection: Range<usize>, view: View) -> Harness<Fenlune> {
     editor.view = view;
     editor.reveal(selection);
     h.settle();
-    h.shortcut(Shortcut::command('h'));
-    h.settle();
+    h.shortcut_and_settle(Shortcut::command('h'));
     let scope = h.get(Role::Button, "仅在选区");
     assert_eq!(scope.node.toggled(), Some(Toggled::False));
     assert_eq!(scope.rect().w, scope.rect().h);
-    h.click(Role::Button, "仅在选区");
-    h.settle();
+    h.click_and_settle(Role::Button, "仅在选区");
     assert_eq!(
         h.get(Role::Button, "仅在选区").node.toggled(),
         Some(Toggled::True)
@@ -37,9 +35,8 @@ fn locked_rows_cover_blank_lines_and_spacing_without_covering_adjacent_text() {
     let start = raw.find("选月").unwrap();
     let end = raw.find("至此").unwrap();
     for (theme, shade) in [(style::light(), 0xeaeaea), (style::dark(), 0x313131)] {
-        for view in [View::Live, View::Source, View::Split] {
-            let mut app = Fenlune::with_draft();
-            app.tabs.current_mut().editor.view = view;
+        for view in View::EDITABLE {
+            let mut app = Fenlune::with_draft_in(view);
             app.tabs.editing.layout.spacing = LineSpacing::Loose;
             let setup = Setup::new()
                 .size(1024, 640)
@@ -49,17 +46,14 @@ fn locked_rows_cover_blank_lines_and_spacing_without_covering_adjacent_text() {
             h.type_text(raw);
             h.app.tabs.current_mut().editor.reveal(end..start);
             h.settle();
-            h.shortcut(Shortcut::command('h'));
-            h.settle();
-            h.click(Role::Button, "仅在选区");
-            h.settle();
+            h.shortcut_and_settle(Shortcut::command('h'));
+            h.click_and_settle(Role::Button, "仅在选区");
             let name = if view == View::Live {
                 "当前段落"
             } else {
                 "Markdown 源码"
             };
-            h.type_text("月光");
-            h.settle();
+            h.type_and_settle("月光");
             h.get(Role::Label, "1/2");
             let field = h.get(Role::MultilineTextInput, name).rect();
             let x = (field.right() - 24.) as usize;
@@ -81,23 +75,19 @@ fn locked_rows_cover_blank_lines_and_spacing_without_covering_adjacent_text() {
                 rows.len(),
                 "{view:?} 行间有空隙"
             );
-            h.click(Role::Button, "下一个");
-            h.settle();
+            h.click_and_settle(Role::Button, "下一个");
             h.get(Role::Label, "2/2");
             assert_eq!(band(&h), rows);
             h.click(Role::TextInput, "替换为");
-            h.type_text("星光");
-            h.settle();
+            h.type_and_settle("星光");
             assert_eq!(band(&h), rows);
-            h.click(Role::Button, "全部替换");
-            h.settle();
+            h.click_and_settle(Role::Button, "全部替换");
             assert_eq!(band(&h), rows);
             assert_eq!(
-                h.app.tabs.current().document.source,
+                h.app.source(),
                 "月光在前\n只选星光\n中间一行\n\n==标记==\n\n星光至此\n月光在后"
             );
-            h.click(Role::Button, "仅在选区");
-            h.settle();
+            h.click_and_settle(Role::Button, "仅在选区");
             assert!(band(&h).is_empty());
         }
     }
@@ -107,10 +97,9 @@ fn locked_rows_cover_blank_lines_and_spacing_without_covering_adjacent_text() {
 fn navigation_in_a_long_locked_paragraph_reveals_only_the_requested_match() {
     let raw = "月光\n".repeat(120);
     let step = "月光\n".len();
-    for view in [View::Live, View::Source, View::Split] {
+    for view in View::EDITABLE {
         let mut h = scoped(&raw, 16 * step..80 * step, view);
-        h.type_text("月光");
-        h.settle();
+        h.type_and_settle("月光");
         h.get(Role::Label, "1/64");
         let visible = |h: &Harness<Fenlune>| {
             h.snapshot()
@@ -130,20 +119,17 @@ fn navigation_in_a_long_locked_paragraph_reveals_only_the_requested_match() {
         h.scroll_at((field.x + 32., 290.), 0., 720.);
         h.settle();
         assert!(!visible(&h), "{view:?} 应允许手动滚离命中");
-        h.click(Role::Button, "上一个");
-        h.settle();
+        h.click_and_settle(Role::Button, "上一个");
         h.get(Role::Label, "64/64");
         assert!(visible(&h), "{view:?} 最后一处命中未进入视口");
         h.resize(580, 350);
         h.settle();
         assert!(visible(&h), "{view:?} 缩小窗口后丢失当前命中");
-        h.click(Role::Button, "下一个");
-        h.settle();
+        h.click_and_settle(Role::Button, "下一个");
         h.get(Role::Label, "1/64");
         assert!(visible(&h));
-        h.key(Key::Escape);
-        h.settle();
-        assert_eq!(h.app.tabs.current().document.source, raw);
+        h.key_and_settle(Key::Escape);
+        assert_eq!(h.app.source(), raw);
         assert!(!h.app.tabs.current().editor.search.selection_only);
     }
 }
@@ -152,10 +138,8 @@ fn navigation_in_a_long_locked_paragraph_reveals_only_the_requested_match() {
 fn dragging_in_the_document_after_opening_replace_enables_the_scope() {
     let raw = "月在前\n\n月中月\n\n月在后";
     let mut h = draft(raw);
-    h.shortcut(Shortcut::command('h'));
-    h.settle();
-    h.type_text("月");
-    h.settle();
+    h.shortcut_and_settle(Shortcut::command('h'));
+    h.type_and_settle("月");
     h.get(Role::Label, "1/4");
     assert!(h.get(Role::Button, "仅在选区").node.is_disabled());
     h.hover(Role::Button, "仅在选区");
@@ -174,54 +158,42 @@ fn dragging_in_the_document_after_opening_replace_enables_the_scope() {
     h.settle();
     assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("月中月"));
     assert!(!h.get(Role::Button, "仅在选区").node.is_disabled());
-    h.click(Role::Button, "仅在选区");
-    h.settle();
+    h.click_and_settle(Role::Button, "仅在选区");
     h.get(Role::Label, "1/2");
     h.click(Role::Button, "下一个");
     h.get(Role::Label, "2/2");
     h.click(Role::TextInput, "替换为");
     h.type_text("星星");
-    h.click(Role::Button, "全部替换");
-    h.settle();
-    assert_eq!(
-        h.app.tabs.current().document.source,
-        "月在前\n\n星星中星星\n\n月在后"
-    );
-    h.key(Key::Undo);
-    h.settle();
-    assert_eq!(h.app.tabs.current().document.source, raw);
+    h.click_and_settle(Role::Button, "全部替换");
+    assert_eq!(h.app.source(), "月在前\n\n星星中星星\n\n月在后");
+    h.key_and_settle(Key::Undo);
+    assert_eq!(h.app.source(), raw);
 }
 
 #[test]
 fn finding_and_switching_to_replace_does_not_turn_a_hit_into_a_manual_selection() {
     let mut h = draft("甲乙甲乙");
-    h.shortcut(Shortcut::command('f'));
-    h.settle();
+    h.shortcut_and_settle(Shortcut::command('f'));
     h.type_text("甲");
-    h.click(Role::Button, "下一个");
-    h.settle();
+    h.click_and_settle(Role::Button, "下一个");
     h.get(Role::Label, "2/2");
     assert!(h.get(Role::Button, "仅在选区").node.is_disabled());
-    h.shortcut(Shortcut::command('h'));
-    h.settle();
+    h.shortcut_and_settle(Shortcut::command('h'));
     h.get(Role::Label, "2/2");
     assert!(h.get(Role::Button, "仅在选区").node.is_disabled());
-    h.key(Key::Backspace);
-    h.settle();
+    h.key_and_settle(Key::Backspace);
     h.get(Role::Label, "0/0");
     assert!(h.get(Role::Button, "仅在选区").node.is_disabled());
 }
 
 #[test]
 fn shift_selection_while_find_is_open_can_be_reselected_or_cleared() {
-    for view in [View::Live, View::Source, View::Split] {
+    for view in View::EDITABLE {
         let mut h = draft("甲乙甲乙");
         h.app.tabs.current_mut().editor.view = view;
         h.settle();
-        h.shortcut(Shortcut::command('f'));
-        h.settle();
-        h.type_text("甲");
-        h.settle();
+        h.shortcut_and_settle(Shortcut::command('f'));
+        h.type_and_settle("甲");
         let name = if view == View::Live {
             "当前段落"
         } else {
@@ -239,23 +211,20 @@ fn shift_selection_while_find_is_open_can_be_reselected_or_cleared() {
             !h.get(Role::Button, "仅在选区").node.is_disabled(),
             "{view:?}"
         );
-        h.key(Key::Left);
-        h.settle();
+        h.key_and_settle(Key::Left);
         assert!(
             h.get(Role::Button, "仅在选区").node.is_disabled(),
             "{view:?}"
         );
         h.key(Key::Home);
-        h.shortcut(Shortcut::new(Key::Right).shift());
-        h.settle();
-        h.click(Role::Button, "仅在选区");
-        h.settle();
+        h.shortcut_and_settle(Shortcut::new(Key::Right).shift());
+        h.click_and_settle(Role::Button, "仅在选区");
         h.get(Role::Label, "1/1");
         assert_eq!(
             h.app.tabs.current().editor.search.current(),
             Some(0.."甲".len())
         );
-        assert_eq!(h.app.tabs.current().document.source, "甲乙甲乙");
+        assert_eq!(h.app.source(), "甲乙甲乙");
     }
 }
 
@@ -266,17 +235,14 @@ fn locked_selection_stays_put_across_navigation_case_changes_and_replace_all() {
     let start = source.find(block).unwrap();
     let end = start + block.len();
     let replacement = "**更新** 更新 更新\n\n| 更新 | 数字 |\n|---|---|\n| 更新 | 2 |";
-    for view in [View::Live, View::Source, View::Split] {
+    for view in View::EDITABLE {
         for selection in [start..end, end..start] {
             let mut h = scoped(&source, selection, view);
-            h.type_text("k");
-            h.settle();
+            h.type_and_settle("k");
             h.get(Role::Label, "1/2");
-            h.click(Role::Button, "区分大小写");
-            h.settle();
+            h.click_and_settle(Role::Button, "区分大小写");
             h.get(Role::Label, "1/5");
-            h.click(Role::Button, "上一个");
-            h.settle();
+            h.click_and_settle(Role::Button, "上一个");
             h.get(Role::Label, "5/5");
             assert_eq!(
                 h.app.tabs.current().editor.search.selection,
@@ -284,8 +250,7 @@ fn locked_selection_stays_put_across_navigation_case_changes_and_replace_all() {
             );
             h.click(Role::TextInput, "替换为");
             h.type_text("更新");
-            h.click(Role::Button, "全部替换");
-            h.settle();
+            h.click_and_settle(Role::Button, "全部替换");
             let tab = h.app.tabs.current();
             assert_eq!(tab.document.source, source.replace(block, replacement));
             assert!(tab.editor.search.selection_only);
@@ -294,8 +259,7 @@ fn locked_selection_stays_put_across_navigation_case_changes_and_replace_all() {
                 Some(start..start + replacement.len())
             );
             h.get(Role::Label, "0/0");
-            h.key(Key::Undo);
-            h.settle();
+            h.key_and_settle(Key::Undo);
             let tab = h.app.tabs.current();
             assert_eq!(tab.document.source, source);
             assert!(tab.editor.search.selection.is_none());
@@ -311,12 +275,10 @@ fn deleting_the_entire_scope_cannot_replace_the_next_match_outside_it() {
     let mut h = scoped(source, "月月月".len().."月".len(), View::Source);
     h.click(Role::TextInput, "查找内容");
     h.key(Key::SelectAll);
-    h.type_text("月");
-    h.settle();
+    h.type_and_settle("月");
     h.get(Role::Label, "1/2");
     for count in [1, 0] {
-        h.click(Role::Button, "替换");
-        h.settle();
+        h.click_and_settle(Role::Button, "替换");
         let tab = h.app.tabs.current();
         assert_eq!(tab.document.source, "月".repeat(2 + count));
         assert!(tab.editor.search.selection_only);
@@ -324,58 +286,42 @@ fn deleting_the_entire_scope_cannot_replace_the_next_match_outside_it() {
     }
     h.get(Role::Label, "0/0");
     assert!(h.get(Role::Button, "全部替换").node.is_disabled());
-    h.click(Role::Button, "仅在选区");
-    h.settle();
+    h.click_and_settle(Role::Button, "仅在选区");
     h.get(Role::Label, "1/2");
-    assert_eq!(h.app.tabs.current().document.source, "月月");
+    assert_eq!(h.app.source(), "月月");
 }
 
 #[test]
 fn matches_must_fit_in_the_original_selection_even_if_they_overlap_its_edges() {
     let raw = "ababa\naba";
     let mut h = scoped(raw, 2..8, View::Source);
-    h.type_text("aba");
-    h.settle();
+    h.type_and_settle("aba");
     h.get(Role::Label, "1/1");
     assert_eq!(h.app.tabs.current().editor.search.current(), Some(2..5));
-    h.click(Role::Button, "关闭查找");
-    h.settle();
-    h.type_text("新");
-    h.settle();
-    assert_eq!(h.app.tabs.current().document.source, "ab新\naba");
-    h.key(Key::Undo);
-    h.settle();
-    assert_eq!(h.app.tabs.current().document.source, raw);
+    h.click_and_settle(Role::Button, "关闭查找");
+    h.type_and_settle("新");
+    assert_eq!(h.app.source(), "ab新\naba");
+    h.key_and_settle(Key::Undo);
+    assert_eq!(h.app.source(), raw);
 }
 
 #[test]
 fn case_insensitive_single_replace_expands_source_range_and_skips_inserted_match() {
     let text = "前 STRASSE Straße straße 后";
     let mut h = draft(text);
-    h.shortcut(Shortcut::command('h'));
-    h.settle();
+    h.shortcut_and_settle(Shortcut::command('h'));
     assert!(h.get(Role::Button, "仅在选区").node.is_disabled());
-    h.type_text("straße");
-    h.settle();
+    h.type_and_settle("straße");
     h.get(Role::Label, "1/1");
-    h.click(Role::Button, "区分大小写");
-    h.settle();
+    h.click_and_settle(Role::Button, "区分大小写");
     h.get(Role::Label, "1/3");
     h.click(Role::TextInput, "替换为");
     h.type_text("新Straße");
-    h.click(Role::Button, "替换");
-    h.settle();
+    h.click_and_settle(Role::Button, "替换");
     h.get(Role::Label, "2/3");
-    assert_eq!(
-        h.app.tabs.current().document.source,
-        "前 新Straße Straße straße 后"
-    );
-    h.click(Role::Button, "替换");
-    h.settle();
-    assert_eq!(
-        h.app.tabs.current().document.source,
-        "前 新Straße 新Straße straße 后"
-    );
+    assert_eq!(h.app.source(), "前 新Straße Straße straße 后");
+    h.click_and_settle(Role::Button, "替换");
+    assert_eq!(h.app.source(), "前 新Straße 新Straße straße 后");
 }
 
 #[test]
@@ -385,12 +331,9 @@ fn long_match_counts_leave_space_for_the_search_and_replacement_fields() {
     h.resize(440, 300);
     h.ctx.set_text_scale(TextScale::Fixed(2.));
     h.settle();
-    h.shortcut(Shortcut::command('h'));
-    h.settle();
-    h.type_text("文");
-    h.settle();
-    h.click(Role::Button, "上一个");
-    h.settle();
+    h.shortcut_and_settle(Shortcut::command('h'));
+    h.type_and_settle("文");
+    h.click_and_settle(Role::Button, "上一个");
     let query = h.get(Role::TextInput, "查找内容").rect();
     let replacement = h.get(Role::TextInput, "替换为").rect();
     let count = h.get(Role::Label, "12345/12345").rect();
@@ -421,5 +364,5 @@ fn long_match_counts_leave_space_for_the_search_and_replacement_fields() {
             && all.right() <= 440.,
         "{replacement:?} {one:?} {all:?}"
     );
-    assert_eq!(h.app.tabs.current().document.source, raw);
+    assert_eq!(h.app.source(), raw);
 }

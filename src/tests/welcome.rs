@@ -8,7 +8,7 @@ use crate::app::Fenlune;
 use crate::style;
 use crate::workflow::Flow;
 
-use super::{choose_path, draft};
+use super::{SettledInput, draft};
 
 fn welcome_folder_button(h: &Harness<Fenlune>) -> Element {
     let column = h.get(Role::Button, "打开文件").rect();
@@ -36,8 +36,7 @@ fn startup_and_plus_show_the_same_actions_until_a_file_is_created() {
     assert!(h.find(Role::Heading, "Fenlune").is_none());
     assert_eq!(h.app.tabs.pages.len(), 1);
     assert_eq!(h.app.tabs.current().name(), "未命名");
-    h.click(Role::Button, "新建标签页");
-    h.settle();
+    h.click_and_settle(Role::Button, "新建标签页");
     assert_eq!(h.app.tabs.pages.len(), 2);
     h.get(Role::Tab, "新标签页");
     assert!(h.find(Role::Link, "新标签页").is_none());
@@ -46,11 +45,11 @@ fn startup_and_plus_show_the_same_actions_until_a_file_is_created() {
     h.type_text("乙稿");
     assert_eq!(h.app.tabs.pages.len(), 2);
     assert_eq!(h.app.tabs.current().name(), "未命名 2");
-    assert_eq!(h.app.tabs.current().document.source, "乙稿");
+    assert_eq!(h.app.source(), "乙稿");
     h.shortcut(Shortcut::command(Key::Tab));
-    assert_eq!(h.app.tabs.current().document.source, "甲稿");
+    assert_eq!(h.app.source(), "甲稿");
     h.key(Key::Undo);
-    assert!(h.app.tabs.current().document.source.is_empty());
+    assert!(h.app.source().is_empty());
     assert!(h.find(Role::Button, "新建文件").is_none());
 }
 
@@ -58,17 +57,15 @@ fn startup_and_plus_show_the_same_actions_until_a_file_is_created() {
 fn a_new_tab_never_takes_input_from_the_background_document() {
     let mut h = draft("月光草稿");
     h.shortcut(Shortcut::new(Key::Left).shift());
-    h.shortcut(Shortcut::command('t').shift());
-    h.settle();
+    h.shortcut_and_settle(Shortcut::command('t').shift());
     h.get(Role::Tab, "新标签页");
     h.type_text("不应写入");
-    h.shortcut(Shortcut::command('w'));
-    h.settle();
+    h.shortcut_and_settle(Shortcut::command('w'));
     assert_eq!(h.app.tabs.pages.len(), 1);
-    assert_eq!(h.app.tabs.current().document.source, "月光草稿");
+    assert_eq!(h.app.source(), "月光草稿");
     assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("稿"));
     h.type_text("下");
-    assert_eq!(h.app.tabs.current().document.source, "月光草下");
+    assert_eq!(h.app.source(), "月光草下");
 }
 
 #[test]
@@ -79,21 +76,16 @@ fn open_reuses_only_the_selected_start_tab_after_the_file_loads() {
     let mut h = Harness::new(Fenlune::start(None));
     h.shortcut(Shortcut::command('n'));
     h.type_text("旧稿");
-    h.click(Role::Button, "新建标签页");
-    h.settle();
+    h.click_and_settle(Role::Button, "新建标签页");
     h.click(Role::Button, "打开文件");
-    choose_path(&mut h, vec![]);
-    h.settle();
+    h.pick_and_settle(vec![]);
     h.click(Role::Button, "打开文件");
-    choose_path(&mut h, vec![dir.path().join("不存在.md")]);
-    h.settle();
-    h.click(Role::Button, "知道了");
-    h.settle();
+    h.pick_and_settle(vec![dir.path().join("不存在.md")]);
+    h.click_and_settle(Role::Button, "知道了");
     h.click(Role::Button, "打开文件");
-    choose_path(&mut h, vec![path]);
-    h.settle();
+    h.pick_and_settle(vec![path]);
     assert_eq!(h.app.tabs.pages.len(), 2);
-    assert_eq!(h.app.tabs.current().document.source, "文章");
+    assert_eq!(h.app.source(), "文章");
     assert_eq!(h.app.tabs.pages[0].document.source, "旧稿");
     assert!(h.find(Role::Tab, "新标签页").is_none());
 }
@@ -105,14 +97,12 @@ fn folder_picker_keeps_the_start_tab_until_a_document_is_chosen() {
     let mut h = Harness::new(Fenlune::start(None));
     h.resize(960, 600);
     h.click_at(welcome_folder_button(&h).center());
-    choose_path(&mut h, vec![dir.path().to_owned()]);
-    h.settle();
+    h.pick_and_settle(vec![dir.path().to_owned()]);
     h.get(Role::Button, "新建文件");
     assert!(h.find(Role::Link, "新标签页").is_none());
-    h.click(Role::Link, "清单.md");
-    h.settle();
+    h.click_and_settle(Role::Link, "清单.md");
     assert_eq!(h.app.tabs.pages.len(), 1);
-    assert_eq!(h.app.tabs.current().document.source, "资料");
+    assert_eq!(h.app.source(), "资料");
 }
 
 #[test]

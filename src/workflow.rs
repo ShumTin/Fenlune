@@ -167,8 +167,8 @@ pub(crate) fn shortcut(ui: &Ui<'_>) -> Option<Command> {
             return Some(command);
         }
     }
-    for (format, binding) in ExportFormat::COMMANDS {
-        if binding.pressed(ui) {
+    for format in ExportFormat::ALL {
+        if format.binding().pressed(ui) {
             return Some(Command::Export(format));
         }
     }
@@ -189,10 +189,8 @@ pub(crate) fn file_menu(ui: &mut Ui<'_>, tab: &TabInfo<'_>) -> Option<Command> {
             if action == Command::Settings {
                 ui.menu_separator();
             }
-            let shortcut = binding.key(ui);
-            if icon
-                .menu(ui, label)
-                .when_some(shortcut, |item, key| item.shortcut(key))
+            if binding
+                .labeled_menu(ui, icon, label)
                 .disabled(!action.enabled(tab))
                 .clicked()
             {
@@ -491,7 +489,7 @@ impl Fenlune {
                 })
                 .filter("图片", IMAGE_TYPES),
             Picker::Export(_, format) => FileDialog::save_file()
-                .title(format.label())
+                .title(format.binding().label())
                 .file_name(format!("{}.{}", tab.title(), format.extension()))
                 .filter(format.name(), &[format.extension()]),
             Picker::Save(_) => match tab.document.recovery_origin() {

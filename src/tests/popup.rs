@@ -7,14 +7,14 @@ use tempfile::tempdir;
 
 use crate::app::Fenlune;
 use crate::style;
+use crate::tests::SettledInput;
 use crate::workflow::Flow;
 
 fn editor(theme: Theme) -> Harness<Fenlune> {
     let setup = Setup::new().size(960, 540).theme(theme).motion(true);
     let mut h = Harness::with(setup, Fenlune::with_draft());
     h.ctx.set_locale(style::locale());
-    h.type_text("冬夜观星");
-    h.settle();
+    h.type_and_settle("冬夜观星");
     h
 }
 
@@ -88,7 +88,7 @@ fn modal_and_context_menu_fade_as_a_whole_and_release_input_on_escape() {
         h.shortcut(Shortcut::command('k'));
         check_fade(&mut h, Role::Dialog);
         assert!(matches!(h.app.flow, Flow::Idle));
-        assert_eq!(h.app.tabs.current().document.source, "冬夜观星");
+        assert_eq!(h.app.source(), "冬夜观星");
     }
 }
 
@@ -101,18 +101,16 @@ fn an_interrupted_link_prompt_never_replays_input_or_commits_on_cancel() {
     h.key(Key::Escape);
     h.advance(Duration::from_millis(20));
     h.shortcut(Shortcut::command('k'));
-    h.type_text("新文字");
-    h.settle();
+    h.type_and_settle("新文字");
     assert_eq!(
         h.get(Role::TextInput, "链接文字").node.value(),
         Some("新文字")
     );
     h.click(Role::Button, "取消");
     h.frame();
-    h.type_text("。");
-    h.settle();
+    h.type_and_settle("。");
     assert!(h.all(Role::Dialog).is_empty());
-    assert_eq!(h.app.tabs.current().document.source, "冬夜观星。");
+    assert_eq!(h.app.source(), "冬夜观星。");
 }
 
 #[test]
@@ -134,8 +132,7 @@ fn opening_a_dialog_from_a_context_menu_keeps_only_the_new_target() {
     assert!(h.all(Role::Menu).is_empty());
     let input = h.get(Role::TextInput, "新文件名");
     assert_eq!(h.focused().unwrap().id, input.id);
-    h.key(Key::Escape);
-    h.settle();
+    h.key_and_settle(Key::Escape);
     h.secondary_click(Role::Link, "星图.md");
     h.advance(Duration::from_millis(53));
     h.click(Role::MenuItem, "删除");
@@ -172,7 +169,7 @@ fn repeated_right_click_reanchors_the_menu_and_discards_the_old_image() {
     h.click_at((field.x + 12., field.y + 8.));
     assert!(h.all(Role::Menu).is_empty());
     h.settle();
-    assert_eq!(h.app.tabs.current().document.source, "冬夜观星");
+    assert_eq!(h.app.source(), "冬夜观星");
 }
 
 #[test]
@@ -182,8 +179,7 @@ fn submenu_releases_the_parent_on_escape_and_a_new_action_runs_once() {
     h.secondary_click_at((field.x + 16., field.y + 6.));
     h.settle();
     let parent = h.only(Role::Menu).rect();
-    h.click(Role::MenuItem, "段落");
-    h.settle();
+    h.click_and_settle(Role::MenuItem, "段落");
     let child = submenu_rect(&h, parent);
     let full = pixels(&h, child);
     h.key(Key::Escape);
@@ -193,12 +189,11 @@ fn submenu_releases_the_parent_on_escape_and_a_new_action_runs_once() {
     assert!(detail(&part) > 0 && detail(&part) < detail(&full));
     h.click(Role::MenuItem, "段落");
     h.advance(Duration::from_millis(40));
-    h.click(Role::MenuItem, "3级标题");
-    h.settle();
+    h.click_and_settle(Role::MenuItem, "3级标题");
     assert!(h.all(Role::Menu).is_empty());
-    assert_eq!(h.app.tabs.current().document.source, "### 冬夜观星");
+    assert_eq!(h.app.source(), "### 冬夜观星");
     h.key(Key::Undo);
-    assert_eq!(h.app.tabs.current().document.source, "冬夜观星");
+    assert_eq!(h.app.source(), "冬夜观星");
 }
 
 #[test]
@@ -211,8 +206,7 @@ fn a_submenu_fades_above_the_parent_even_when_they_overlap() {
     h.secondary_click_at((field.x + 95., field.y + 10.));
     h.settle();
     let parent = h.only(Role::Menu).rect();
-    h.click(Role::MenuItem, "插入");
-    h.settle();
+    h.click_and_settle(Role::MenuItem, "插入");
     let child = submenu_rect(&h, parent);
     let overlap = parent.intersect(child).inset(4., 4.);
     assert!(overlap.w > 0. && overlap.h > 0.);
@@ -236,8 +230,7 @@ fn disabling_motion_shows_the_final_panel_immediately_and_skips_exit() {
         let setup = Setup::new().size(960, 540).theme(theme);
         let mut still = Harness::with(setup, Fenlune::with_draft());
         still.ctx.set_locale(style::locale());
-        still.type_text("冬夜观星");
-        still.settle();
+        still.type_and_settle("冬夜观星");
         let mut moving = editor(theme);
         for role in [Role::Menu, Role::Dialog] {
             for h in [&mut moving, &mut still] {
@@ -254,8 +247,7 @@ fn disabling_motion_shows_the_final_panel_immediately_and_skips_exit() {
             let full = pixels(&moving, inner);
             let instant = pixels(&still, inner);
             assert!(difference(&full, &instant) < full.len() as u64, "{role:?}");
-            moving.key(Key::Escape);
-            moving.settle();
+            moving.key_and_settle(Key::Escape);
             still.key(Key::Escape);
             let closed = pixels(&still, inner);
             assert!(
@@ -279,10 +271,8 @@ fn history_slides_back_without_holding_the_editor_focus() {
     let mut h = Harness::with(setup, Fenlune::start(Some(path.clone())));
     h.settle();
     h.key(Key::End);
-    h.click(Role::Button, "文件");
-    h.settle();
-    h.click(Role::MenuItem, "历史版本");
-    h.settle();
+    h.click_and_settle(Role::Button, "文件");
+    h.click_and_settle(Role::MenuItem, "历史版本");
     let rect = h.get(Role::Dialog, "历史版本").rect();
     let full = pixels(&h, rect);
     h.key(Key::Escape);
@@ -290,13 +280,12 @@ fn history_slides_back_without_holding_the_editor_focus() {
     let part = pixels(&h, rect);
     assert!(matches!(h.app.flow, Flow::Idle));
     assert!(h.find(Role::Button, "关闭历史版本").is_none());
-    h.type_text("。");
-    h.settle();
+    h.type_and_settle("。");
     let rest = pixels(&h, rect);
     let total = difference(&full, &rest);
     assert!(difference(&part, &full) > total / 10);
     assert!(difference(&part, &rest) > total / 10);
-    assert_eq!(h.app.tabs.current().document.source, "原文。");
+    assert_eq!(h.app.source(), "原文。");
     assert_eq!(fs::read_to_string(path).unwrap(), "原文");
 }
 
@@ -306,8 +295,7 @@ fn settings_help_does_not_replace_the_main_windows_dialog_snapshot() {
     let mut main = editor(style::light());
     main.app.restore_local(root.path());
     main.shortcut(Shortcut::command('k'));
-    main.type_text("星图");
-    main.settle();
+    main.type_and_settle("星图");
     let rect = main.only(Role::Dialog).rect();
     let full = pixels(&main, rect);
 
@@ -322,12 +310,9 @@ fn settings_help_does_not_replace_the_main_windows_dialog_snapshot() {
     std::mem::swap(&mut main.app, &mut settings.app);
     settings.settle();
     settings.shortcut(Shortcut::command('f'));
-    settings.type_text("快照");
-    settings.settle();
-    settings.click(Role::Button, "历史版本 · 保留方式");
-    settings.settle();
-    settings.click(Role::Button, "了解保留方式");
-    settings.settle();
+    settings.type_and_settle("快照");
+    settings.click_and_settle(Role::Button, "历史版本 · 保留方式");
+    settings.click_and_settle(Role::Button, "了解保留方式");
     let center = settings.only(Role::Dialog).center();
     settings.scroll_at(center, 0., 1300.);
     settings.settle();
@@ -341,5 +326,5 @@ fn settings_help_does_not_replace_the_main_windows_dialog_snapshot() {
     main.settle();
     let rest = pixels(&main, rect);
     assert!(difference(&full, &first) < difference(&full, &rest) / 10);
-    assert_eq!(main.app.tabs.current().document.source, "冬夜观星");
+    assert_eq!(main.app.source(), "冬夜观星");
 }

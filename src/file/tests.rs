@@ -108,32 +108,24 @@ fn save_as_replaces_only_the_chosen_file_and_switches_conflict_baseline() {
 }
 
 #[test]
-fn moving_the_parent_directory_is_a_conflict_too() {
-    let dir = tempdir().unwrap();
-    let folder = dir.path().join("original");
-    fs::create_dir(&folder).unwrap();
-    let path = folder.join("draft.md");
-    fs::write(&path, "文本").unwrap();
-    let mut doc = Document::open(&path).unwrap();
-    doc.source.push('。');
-    fs::rename(&folder, dir.path().join("moved")).unwrap();
-    assert!(doc.save(&path).unwrap_err().is_conflict());
-    assert!(!path.exists());
-    assert!(doc.dirty());
-}
+fn moving_a_document_or_its_parent_never_recreates_the_original_on_save() {
+    for (from, moved) in [("原目录/文稿.md", "新位置"), ("原目录", "新位置/文稿.md")]
+    {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir(root.join("原目录")).unwrap();
+        let path = root.join("原目录/文稿.md");
+        fs::write(&path, "旧稿").unwrap();
+        let mut doc = Document::open(&path).unwrap();
+        doc.source.push_str("，新内容");
+        fs::rename(root.join(from), root.join("新位置")).unwrap();
 
-#[test]
-fn missing_original_is_not_silently_recreated() {
-    let dir = tempdir().unwrap();
-    let path = dir.path().join("draft.md");
-    fs::write(&path, "old").unwrap();
-    let mut doc = Document::open(&path).unwrap();
-    fs::rename(&path, dir.path().join("moved.md")).unwrap();
-    doc.source.push_str(" new");
-    assert!(doc.save(&path).unwrap_err().is_conflict());
-    assert!(!path.exists());
-    assert_eq!(doc.source, "old new");
-    assert!(doc.dirty());
+        assert!(doc.save(&path).unwrap_err().is_conflict(), "{from}");
+        assert!(!path.exists() && !root.join(from).exists());
+        assert_eq!(fs::read_to_string(root.join(moved)).unwrap(), "旧稿");
+        assert_eq!(doc.source, "旧稿，新内容");
+        assert!(doc.dirty());
+    }
 }
 
 #[test]

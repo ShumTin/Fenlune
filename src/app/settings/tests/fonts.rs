@@ -3,16 +3,16 @@ use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use cpui::{App, Color, Font, Key, Shortcut, TextScale, Ui};
+use cpui::{App, Color, Font, Key, Shortcut, Ui};
 use cpui_test::{Harness, Role, Setup};
 use tempfile::tempdir;
 
 use crate::app::Fenlune;
 use crate::style::{Families, body_font};
-use crate::tests::{draft, select_view};
+use crate::tests::{SettledInput, draft, select_view};
 
 use super::super::Preferences;
-use super::{Look, MIN, panel};
+use super::{Look, MIN, minimum_window, panel, search_settings};
 
 #[derive(Default)]
 struct FontRows(Preferences);
@@ -75,8 +75,7 @@ fn choose(h: &mut Harness<Fenlune>, name: &str, value: &str) {
 }
 
 fn choose_by_search(h: &mut Harness<Fenlune>, name: &str, query: &str, value: &str) {
-    h.click(Role::Button, name);
-    h.settle();
+    h.click_and_settle(Role::Button, name);
     h.click(Role::TextInput, "搜索本机字体");
     h.type_text(query);
     let until = Instant::now() + Duration::from_secs(15);
@@ -84,8 +83,7 @@ fn choose_by_search(h: &mut Harness<Fenlune>, name: &str, query: &str, value: &s
         thread::sleep(Duration::from_millis(5));
         h.settle();
     }
-    h.click(Role::Button, value);
-    h.settle();
+    h.click_and_settle(Role::Button, value);
     assert!(h.find(Role::TextInput, "搜索本机字体").is_none());
 }
 
@@ -142,7 +140,7 @@ fn body_and_interface_fonts_reposition_the_caret_only_when_inherited() {
     assert_eq!(caret_x(&mut h), wide);
     h.app.preferences.look.fonts.body.clear();
     assert!(caret_x(&mut h) < wide - 40.);
-    assert_eq!(h.app.tabs.current().document.source, source);
+    assert_eq!(h.app.source(), source);
 }
 
 #[test]
@@ -157,7 +155,7 @@ fn right_to_left_body_keeps_the_logical_end_on_the_left_after_switching_fonts() 
         let start = caret_x(&mut h);
         assert!(start > end + 10., "{family} {start} {end}");
     }
-    assert_eq!(h.app.tabs.current().document.source, text);
+    assert_eq!(h.app.source(), text);
 }
 
 #[test]
@@ -185,7 +183,7 @@ fn a_live_paragraph_rewraps_after_font_and_window_changes_without_moving_the_sel
     h.settle();
     assert_eq!(height(&h), narrow_letters);
     assert_eq!(h.app.tabs.current().editor.selection(), selection);
-    assert_eq!(h.app.tabs.current().document.source, text);
+    assert_eq!(h.app.source(), text);
 }
 
 #[test]
@@ -194,8 +192,7 @@ fn interface_font_change_repositions_a_wrapped_line_end_when_body_is_inherited()
     let mut h = draft(&text);
     h.resize(740, 720);
     h.app.preferences.look.fonts.interface = "Arial".into();
-    h.shortcut(Shortcut::command(Key::Home));
-    h.settle();
+    h.shortcut_and_settle(Shortcut::command(Key::Home));
     h.key(Key::End);
     let first = h.settle().ime_area.unwrap();
     let selection = h.app.tabs.current().editor.selection();
@@ -206,7 +203,7 @@ fn interface_font_change_repositions_a_wrapped_line_end_when_body_is_inherited()
     let moved = h.settle().ime_area.unwrap();
     assert!(moved.y > first.y + first.h / 2., "{first:?} → {moved:?}");
     assert_eq!(h.app.tabs.current().editor.selection(), selection);
-    assert_eq!(h.app.tabs.current().document.source, text);
+    assert_eq!(h.app.source(), text);
 }
 
 #[test]
@@ -224,7 +221,7 @@ fn source_caret_tracks_the_mono_family_and_tab_stops_without_rewriting_text() {
     assert_eq!(caret_x(&mut h), wide);
     h.app.preferences.look.fonts.mono = "Courier New".into();
     assert!((caret_x(&mut h) - wide).abs() > 5.);
-    assert_eq!(h.app.tabs.current().document.source, source);
+    assert_eq!(h.app.source(), source);
 }
 
 #[test]
@@ -246,16 +243,13 @@ fn separate_families_round_trip_and_can_be_reset_together_or_individually() {
             mono: mono.into()
         }
     );
-    h.click(Role::Button, "选择正文字体");
-    h.settle();
-    h.click(Role::Button, "跟随界面字体");
-    h.settle();
+    h.click_and_settle(Role::Button, "选择正文字体");
+    h.click_and_settle(Role::Button, "跟随界面字体");
     let saved = settings(root);
     assert_eq!(saved.body, "");
     assert_eq!(saved.mono, mono);
     assert_eq!(saved.interface, interface);
-    h.click(Role::Button, "恢复外观默认值");
-    h.settle();
+    h.click_and_settle(Role::Button, "恢复外观默认值");
     assert_eq!(settings(root), Families::default());
     assert_eq!(crate::app::config::saved(root)["other"], 42);
 }
@@ -282,12 +276,10 @@ fn font_search_stays_in_place_when_the_list_empties_during_opening() {
     h.get(Role::Label, "没有匹配的本机字体");
     assert_eq!(geometry(&h), opening);
     h.key(Key::SelectAll);
-    h.key(Key::Backspace);
-    h.settle();
+    h.key_and_settle(Key::Backspace);
     assert!(h.find(Role::Label, "没有匹配的本机字体").is_none());
     assert_eq!(geometry(&h), opening);
-    h.key(Key::Escape);
-    h.settle();
+    h.key_and_settle(Key::Escape);
     assert!(!dir.path().join("settings.json").exists());
 }
 
@@ -296,10 +288,8 @@ fn picker_can_close_without_saving_and_failed_save_keeps_previous_value() {
     let dir = tempdir().unwrap();
     let root = dir.path();
     let mut h = panel(root);
-    h.click(Role::Button, "选择界面字体");
-    h.settle();
-    h.key(Key::Escape);
-    h.settle();
+    h.click_and_settle(Role::Button, "选择界面字体");
+    h.key_and_settle(Key::Escape);
     assert!(h.find(Role::TextInput, "搜索本机字体").is_none());
     assert!(!root.join("settings.json").exists());
     fs::create_dir(root.join("settings.json")).unwrap();
@@ -317,18 +307,12 @@ fn picker_and_sliders_remain_reachable_at_minimum_window_size() {
     );
     assert!(settings(root).interface.is_empty());
     let mut h = panel(root);
-    h.resize(MIN.0, MIN.1);
-    h.ctx.set_text_scale(TextScale::Fixed(2.));
-    h.settle();
+    minimum_window(&mut h, 2.);
     for title in ["正文字体", "等宽字体", "界面字体", "正文字号"] {
-        h.shortcut(Shortcut::command('f'));
-        h.type_text(title);
-        h.settle();
-        h.click(Role::Button, title);
-        h.settle();
+        search_settings(&mut h, title);
+        h.click_and_settle(Role::Button, title);
         if title.ends_with("字体") {
-            h.click(Role::Button, &format!("选择{title}"));
-            h.settle();
+            h.click_and_settle(Role::Button, &format!("选择{title}"));
             let input = h.get(Role::TextInput, "搜索本机字体").rect();
             assert!(
                 input.y >= 0. && input.right() <= MIN.0 && input.bottom() < MIN.1,

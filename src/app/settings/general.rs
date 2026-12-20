@@ -383,12 +383,8 @@ impl Panel {
             });
         });
         if open && let Some(dir) = path {
-            match Reveal::folder(ui.waker(), dir.to_owned()) {
-                Ok(task) => self.opening = Some(task),
-                Err(message) => {
-                    ui.toast(message).warning();
-                }
-            }
+            let task = Reveal::folder(ui.waker(), dir.to_owned());
+            self.track_opening(ui, task);
         }
     }
 }

@@ -8,7 +8,7 @@ use tempfile::tempdir;
 use crate::app::Fenlune;
 use crate::launch;
 use crate::sidebar::EntryKind;
-use crate::tests::folder_link;
+use crate::tests::{SettledInput, folder_link};
 
 fn start(data: &Path) -> Fenlune {
     launch(None, Some(data.to_owned()))
@@ -88,13 +88,12 @@ fn moving_branch_clips_children_and_keeps_actions_bound_to_the_right_file() {
     assert_eq!(below(&h), moving);
     h.advance(Duration::from_millis(18));
     assert!(below(&h).1 > moving.1);
-    h.click_at(below(&h));
-    h.settle();
+    h.click_at_and_settle(below(&h));
     assert_eq!(
         h.app.tabs.current().document.path.as_deref(),
         Some(sibling.as_path())
     );
-    assert_eq!(h.app.tabs.current().document.source, "相邻文稿");
+    assert_eq!(h.app.source(), "相邻文稿");
     assert!(h.app.sidebar.fold.is_none());
 }
 
@@ -224,8 +223,7 @@ fn startup_defers_profile_until_after_first_frame_and_skips_hidden_group() {
     let mut app = start(temp.path());
     app.sidebar.add_folder(root.clone()).unwrap();
     let mut h = window(app);
-    h.click(Role::Button, "文件夹");
-    h.settle();
+    h.click_and_settle(Role::Button, "文件夹");
     drop(h);
 
     let app = start(temp.path());
@@ -260,24 +258,21 @@ fn closing_a_root_only_forgets_that_tree_even_with_a_dirty_tab() {
     app.sidebar.add_folder(other.clone()).unwrap();
     app.open(note.clone());
     let mut h = window(app);
-    h.type_text("编辑");
-    h.settle();
-    let before = h.app.tabs.current().document.source.clone();
+    h.type_and_settle("编辑");
+    let before = h.app.source().to_owned();
     assert!(h.app.tabs.current().document.dirty());
     h.secondary_click(Role::Link, "子目录");
     h.settle();
     assert_eq!(h.all(Role::MenuItem).len(), 1);
     h.get(Role::MenuItem, "新建文件");
     assert!(h.find(Role::MenuItem, "关闭文件夹").is_none());
-    h.key(cpui::Key::Escape);
-    h.settle();
+    h.key_and_settle(cpui::Key::Escape);
     h.secondary_click(Role::Link, "文章");
     h.settle();
     assert_eq!(h.all(Role::MenuItem).len(), 2);
     h.get(Role::MenuItem, "新建文件");
-    h.click(Role::MenuItem, "关闭文件夹");
-    h.settle();
-    assert_eq!(h.app.tabs.current().document.source, before);
+    h.click_and_settle(Role::MenuItem, "关闭文件夹");
+    assert_eq!(h.app.source(), before);
     assert!(h.app.tabs.current().document.dirty());
     assert_eq!(fs::read_to_string(&note).unwrap(), "保留");
     assert!(root.join("子目录").is_dir());

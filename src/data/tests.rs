@@ -10,7 +10,7 @@ use tempfile::tempdir;
 use crate::app::{Edition, Fenlune};
 use crate::document::images::{self, Location};
 use crate::file::trash::{DeleteMethod, SelectedFile};
-use crate::tests::choose_path;
+use crate::tests::{SettledInput, choose_path};
 use crate::{launch_with_data, window_options};
 
 use super::{DataRoot, windows};
@@ -130,10 +130,8 @@ fn settings(app: Fenlune) -> Harness<Fenlune> {
 
 fn search(h: &mut Harness<Fenlune>, name: &str) {
     h.shortcut(Shortcut::command('f'));
-    h.type_text(name);
-    h.settle();
-    h.key(Key::Enter);
-    h.settle();
+    h.type_and_settle(name);
+    h.key_and_settle(Key::Enter);
 }
 
 #[test]
@@ -184,14 +182,12 @@ fn a_locked_installed_config_keeps_the_saved_value_without_writing_to_portable_s
         .open(&config)
         .unwrap();
     let mut h = settings(launch_with_data(None, resolve(Some(&exe), &exe, &local)));
-    h.click(Role::RadioButton, "浅色");
-    h.settle();
+    h.click_and_settle(Role::RadioButton, "浅色");
     assert_eq!(h.app.appearance(), Appearance::Dark);
     assert_eq!(fs::read(&config).unwrap(), original);
     assert!(!local.exists());
     drop(locked);
-    h.click(Role::RadioButton, "浅色");
-    h.settle();
+    h.click_and_settle(Role::RadioButton, "浅色");
     assert_eq!(h.app.appearance(), Appearance::Light);
     let updated = crate::app::config::saved(config.parent().unwrap());
     assert_eq!(updated["other"], "yes");
@@ -236,11 +232,9 @@ fn concurrent_editions_display_save_and_reset_their_own_directories() {
             );
         }
         h.shortcut(Shortcut::command('f'));
-        h.type_text("应用数据目录");
-        h.settle();
+        h.type_and_settle("应用数据目录");
         h.get(Role::Label, "没有找到匹配的设置或快捷键");
-        h.key(Key::Escape);
-        h.settle();
+        h.key_and_settle(Key::Escape);
     }
     search(&mut a, "统一目录");
     a.click(Role::Button, "选择文件夹…");
@@ -256,8 +250,7 @@ fn concurrent_editions_display_save_and_reset_their_own_directories() {
     assert_eq!(again.app.appearance(), Appearance::Dark);
     assert_eq!(again.app.tabs.images.shared(), Some(custom.as_path()));
     assert_eq!(again.app.tabs.trash.directory.as_ref(), Some(&bin));
-    again.click(Role::Button, "恢复外观默认值");
-    again.settle();
+    again.click_and_settle(Role::Button, "恢复外观默认值");
     let appearance_reset = start(&exe);
     assert_eq!(
         appearance_reset.tabs.images.shared(),
@@ -265,10 +258,8 @@ fn concurrent_editions_display_save_and_reset_their_own_directories() {
     );
     assert_eq!(appearance_reset.tabs.trash.directory.as_ref(), Some(&bin));
     for page in ["图片与截图", "文件管理"] {
-        again.click(Role::Button, page);
-        again.settle();
-        again.click(Role::Button, &format!("恢复{page}默认值"));
-        again.settle();
+        again.click_and_settle(Role::Button, page);
+        again.click_and_settle(Role::Button, &format!("恢复{page}默认值"));
     }
     let reset = start(&exe);
     assert_eq!(reset.appearance(), Appearance::System);
@@ -338,12 +329,10 @@ fn saved_state_images_and_trash_index_survive_restart_without_crossing_roots() {
         h.frame();
         assert!(h.output().close_window);
         let mut panel = settings(launch_with_data(None, resolve(Some(&exe), running, &local)));
-        panel.click(Role::Button, "快捷键");
-        panel.settle();
+        panel.click_and_settle(Role::Button, "快捷键");
         panel.click(Role::Button, "修改新建文稿快捷键");
         panel.key(*key);
-        panel.click_at((255., 52.));
-        panel.settle();
+        panel.click_at_and_settle((255., 52.));
         assert!(crate::app::config::saved(root)["shortcuts"]["new"].is_string());
         for obsolete in [
             "shortcuts.ini",
@@ -377,8 +366,7 @@ fn saved_state_images_and_trash_index_survive_restart_without_crossing_roots() {
         assert_eq!(fs::read(&items[0].path).unwrap(), name.as_bytes());
         let mut h = Harness::new(app);
         h.settle();
-        h.key(*key);
-        h.settle();
+        h.key_and_settle(*key);
         assert!(!h.app.tabs.current().is_start());
     }
 }
@@ -402,11 +390,9 @@ fn blocked_or_uncertain_data_root_keeps_the_document_editable_and_both_roots_unt
         assert!(app.tabs.images.paste(None, screenshot()).is_err());
         let mut h = Harness::new(app);
         h.settle();
-        h.type_text("新增");
-        h.settle();
+        h.type_and_settle("新增");
         h.get(Role::Label, "草稿备份失败，请手动保存");
-        h.shortcut(Shortcut::command('s'));
-        h.settle();
+        h.shortcut_and_settle(Shortcut::command('s'));
         assert_eq!(fs::read_to_string(&path).unwrap(), "新增正文");
         assert!(!local.exists());
         assert_eq!(fs::read_to_string(&occupied).unwrap(), "同名文件");

@@ -5,7 +5,7 @@ use cpui_test::{Element, Harness, Role};
 use tempfile::tempdir;
 
 use crate::app::Fenlune;
-use crate::tests::{folder_link, select_view};
+use crate::tests::{SettledInput, folder_link, select_view};
 use crate::workflow::Flow;
 
 use super::sidebar;
@@ -15,20 +15,17 @@ fn reach(h: &mut Harness<Fenlune>, link: &Element) {
         if h.focused().is_some_and(|item| item.id == link.id) {
             return;
         }
-        h.key(Key::Tab);
-        h.settle();
+        h.key_and_settle(Key::Tab);
     }
     panic!("无法用 Tab 选中 {:?}", link.name());
 }
 
 fn open_actions(h: &mut Harness<Fenlune>) {
-    h.shortcut(Shortcut::new(Key::F10).shift());
-    h.settle();
+    h.shortcut_and_settle(Shortcut::new(Key::F10).shift());
 }
 
 fn key(h: &mut Harness<Fenlune>, value: Key) {
-    h.key(value);
-    h.settle();
+    h.key_and_settle(value);
 }
 
 #[test]
@@ -44,8 +41,7 @@ fn recent_actions_keep_the_original_focus_and_block_other_commands() {
     open_actions(&mut h);
     assert_eq!(h.focused().unwrap().name(), Some("打开"));
     h.get(Role::MenuItem, "从最近打开移除");
-    h.shortcut(Shortcut::command('n'));
-    h.settle();
+    h.shortcut_and_settle(Shortcut::command('n'));
     assert!(h.app.tabs.current().is_start());
     h.get(Role::MenuItem, "重命名");
     key(&mut h, Key::Escape);
@@ -127,14 +123,13 @@ fn floating_sidebar_keeps_keyboard_input_out_of_the_covered_document() {
         }
         h.resize(440, 300);
         h.settle();
-        h.shortcut(Shortcut::command(Key::End));
-        h.settle();
+        h.shortcut_and_settle(Shortcut::command(Key::End));
         h.click(Role::Button, "切换侧栏");
         h.move_to((360., 204.));
         h.settle();
         let link = h.get(Role::Link, "小窗.md");
         key(&mut h, Key::Tab);
-        assert_eq!(h.app.tabs.current().document.source, "正文", "{view:?}");
+        assert_eq!(h.app.source(), "正文", "{view:?}");
         reach(&mut h, &link);
         key(&mut h, Key::F2);
         assert_eq!(h.focused().unwrap().name(), Some("新文件名"));
@@ -142,9 +137,8 @@ fn floating_sidebar_keeps_keyboard_input_out_of_the_covered_document() {
         assert_eq!(h.focused().unwrap().id, link.id);
         key(&mut h, Key::Escape);
         assert!(h.find(Role::Link, "小窗.md").is_none());
-        h.type_text("继续");
-        h.settle();
-        assert_eq!(h.app.tabs.current().document.source, "正文继续", "{view:?}");
+        h.type_and_settle("继续");
+        assert_eq!(h.app.source(), "正文继续", "{view:?}");
         assert_eq!(fs::read_to_string(&path).unwrap(), "正文");
     }
 }
@@ -161,8 +155,7 @@ fn keyboard_in_a_narrow_sidebar_returns_to_the_same_link() {
     h.resize(440, 300);
     h.ctx.set_text_scale(TextScale::Fixed(2.));
     h.settle();
-    h.click(Role::Button, "切换侧栏");
-    h.settle();
+    h.click_and_settle(Role::Button, "切换侧栏");
     let link = h.get(Role::Link, name);
     reach(&mut h, &link);
     open_actions(&mut h);
@@ -187,7 +180,7 @@ fn mouse_cancel_returns_to_text() {
     super::menu(&mut h, "稿件.md", "重命名");
     key(&mut h, Key::Escape);
     h.type_text("继续");
-    assert_eq!(h.app.tabs.current().document.source, "原文继续");
+    assert_eq!(h.app.source(), "原文继续");
 }
 
 #[test]
@@ -237,22 +230,19 @@ fn f2_only_edits_the_focused_occurrence_and_esc_restores_its_focus() {
     let mut h = sidebar(app);
     let link = folder_link(&h, "同一篇.md");
     reach(&mut h, &link);
-    h.shortcut(Shortcut::new(Key::F2));
-    h.settle();
+    h.shortcut_and_settle(Shortcut::new(Key::F2));
     let input = h.get(Role::TextInput, "新文件名");
     assert!((input.rect().y - link.rect().y).abs() < 3.);
     assert_eq!(h.focused().unwrap().id, input.id);
     assert!(h.get(Role::Link, "同一篇.md").rect().y < input.rect().y);
-    h.shortcut(Shortcut::command('n'));
-    h.settle();
+    h.shortcut_and_settle(Shortcut::command('n'));
     assert_eq!(h.app.tabs.pages.len(), 1);
     h.type_text("仅测试");
     key(&mut h, Key::Escape);
     assert_eq!(h.focused().unwrap().id, link.id);
     assert!(path.is_file());
     assert!(!dir.path().join("仅测试.md").exists());
-    h.shortcut(Shortcut::new(Key::F2));
-    h.settle();
+    h.shortcut_and_settle(Shortcut::new(Key::F2));
     assert!(h.compose("xinmingcheng").ime);
     assert!(path.is_file());
     h.type_text("新名称");
@@ -276,7 +266,7 @@ fn editing_and_composition_cannot_open_the_file_menu() {
     h.compose("yue");
     open_actions(&mut h);
     assert!(matches!(h.app.flow, Flow::Idle));
-    assert_eq!(h.app.tabs.current().document.source, "原文");
+    assert_eq!(h.app.source(), "原文");
     assert_eq!(fs::read_to_string(note).unwrap(), "原文");
 }
 
@@ -310,8 +300,7 @@ fn escape_in_a_delete_confirmation_preserves_the_search() {
     let path = dir.path().join("保留文稿.md");
     fs::write(&path, "保留内容").unwrap();
     let mut h = sidebar(Fenlune::start(Some(path.clone())));
-    h.shortcut(Shortcut::command('f'));
-    h.settle();
+    h.shortcut_and_settle(Shortcut::command('f'));
     super::menu(&mut h, "保留文稿.md", "删除");
     h.get(Role::Dialog, "删除文件");
     key(&mut h, Key::Escape);
@@ -327,11 +316,9 @@ fn escape_in_a_floating_sidebar_dismisses_innermost_control_first() {
     fs::write(&path, "正文").unwrap();
     let mut h = sidebar(Fenlune::start(Some(path.clone())));
     h.resize(520, 620);
-    h.shortcut(Shortcut::command('f'));
-    h.settle();
+    h.shortcut_and_settle(Shortcut::command('f'));
     h.type_text("正文");
-    h.click(Role::Button, "切换侧栏");
-    h.settle();
+    h.click_and_settle(Role::Button, "切换侧栏");
     super::menu(&mut h, "窄窗.md", "重命名");
     h.type_text("保留原件");
     key(&mut h, Key::Escape);
@@ -357,8 +344,7 @@ fn editing_a_sidebar_name_keeps_view_shortcuts_out_of_the_document() {
     let view = h.app.tabs.current().editor.view;
     super::menu(&mut h, "保留视图.md", "重命名");
     h.type_text("编辑中");
-    h.shortcut(Shortcut::command('e'));
-    h.settle();
+    h.shortcut_and_settle(Shortcut::command('e'));
     assert_eq!(h.app.tabs.current().editor.view, view);
     assert_eq!(h.focused().unwrap().name(), Some("新文件名"));
     key(&mut h, Key::Escape);

@@ -6,6 +6,7 @@ use cpui_test::{Harness, Role};
 use tempfile::tempdir;
 
 use crate::app::Fenlune;
+use crate::tests::{SettledInput, prompt_on_quit};
 use crate::workflow::Flow;
 use crate::{launch, window_options};
 
@@ -93,20 +94,16 @@ fn closing_tabs_and_cancelling_exit_leave_the_saved_window_alone() {
     h.ctx.set_window_position(Some((10., 30.)));
     h.resize(700, 500);
     h.shortcut(Shortcut::command('n'));
-    h.click(Role::Button, "所有文稿");
-    h.settle();
-    h.click(Role::MenuItem, "全部关闭");
-    h.settle();
+    h.click_and_settle(Role::Button, "所有文稿");
+    h.click_and_settle(Role::MenuItem, "全部关闭");
     assert_eq!(fs::read(&file).unwrap(), saved);
     h.shortcut(Shortcut::command('n'));
     h.type_text("未保存的修改");
-    assert!(!h.app.close_requested(Window::MAIN));
-    h.settle();
+    prompt_on_quit(&mut h);
     h.click(Role::Button, "取消");
     assert!(!h.output().close_window);
     assert_eq!(fs::read(&file).unwrap(), saved);
-    assert!(!h.app.close_requested(Window::MAIN));
-    h.settle();
+    prompt_on_quit(&mut h);
     h.click(Role::Button, "不保存");
     assert!(h.output().close_window);
     drop(h);
@@ -152,10 +149,8 @@ fn window_storage_lost_during_editing_reports_the_path_and_allows_cancel_or_exit
     h.shortcut(Shortcut::command('n'));
     h.type_text("未保存的正文");
     for action in ["取消", "继续退出"] {
-        assert!(!h.app.close_requested(Window::MAIN));
-        h.settle();
-        h.click(Role::Button, "不保存");
-        h.settle();
+        prompt_on_quit(&mut h);
+        h.click_and_settle(Role::Button, "不保存");
         assert!(!h.output().close_window);
         let Flow::WindowSaveFailed(message) = &h.app.flow else {
             panic!("没有提示窗口位置写入失败");
@@ -165,7 +160,7 @@ fn window_storage_lost_during_editing_reports_the_path_and_allows_cancel_or_exit
         assert_eq!(output.close_window, action == "继续退出");
         if action == "取消" {
             h.settle();
-            assert_eq!(h.app.tabs.current().document.source, "未保存的正文");
+            assert_eq!(h.app.source(), "未保存的正文");
             assert!(h.app.tabs.current().document.dirty());
             assert!(h.app.recovery.is_some());
         }

@@ -304,15 +304,13 @@ impl<'a> Position<'a> {
     pub fn menu(&self, ui: &mut Ui<'_>, source: &str, selection: &Range<usize>) -> Option<Edit> {
         let mut choice = None;
         for (action, binding, icon) in TableAction::ROWS {
-            let shortcut = binding.key(ui);
             let label = if action == TableAction::Below {
                 "下方插入行"
             } else {
                 binding.label()
             };
-            let button = icon
-                .menu(ui, label)
-                .when_some(shortcut, |item, key| item.shortcut(key))
+            let button = binding
+                .labeled_menu(ui, icon, label)
                 .disabled(!self.enabled(action))
                 .response();
             // 只在弹出时露出整组行列操作，之后可自由滚动到剪贴板和格式。
