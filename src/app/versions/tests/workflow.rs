@@ -155,10 +155,12 @@ fn selecting_an_older_empty_snapshot_works_while_disabled_and_undo_returns_to_cl
     h.settle();
     assert!(h.app.tabs.current().document.source.is_empty());
     assert!(h.app.tabs.current().document.dirty());
+    assert!(h.app.tabs.current().info().dirty);
     h.key(Key::Undo);
     h.settle();
     assert_eq!(h.app.tabs.current().document.source, "磁盘原稿");
     assert!(!h.app.tabs.current().document.dirty());
+    assert!(!h.app.tabs.current().info().dirty);
     h.key(Key::Redo);
     h.shortcut(Shortcut::command('s'));
     h.settle();

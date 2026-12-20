@@ -813,7 +813,8 @@ fn prose<'a>(
     let mut strike = 0;
     let mut destinations = Vec::new();
     let mut link: Option<Arc<str>> = None;
-    let mut runs: Vec<Run> = Vec::new();
+    // 普通标题、列表项和纯文本段落通常只有一段，避免每段都预留四份空间。
+    let mut runs: Vec<Run> = Vec::with_capacity(1);
     let mut previous_end = range.start;
     let in_cell = matches!(first, Event::Start(Tag::TableCell));
     let first = std::iter::once((first, range.clone()));

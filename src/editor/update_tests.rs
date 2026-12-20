@@ -54,6 +54,7 @@ fn check_index(tab: &Tab, expected: &str, at: usize) {
 fn check(h: &Harness<Writing>, expected: &str, selection: Range<usize>) {
     let tab = h.app.app.tabs.current();
     assert!(tab.document.source == expected, "正文和预期编辑结果不一致");
+    assert_eq!(tab.info().dirty, tab.document.dirty());
     assert_eq!(h.app.selection, selection);
     assert_eq!(
         tab.characters,
@@ -67,6 +68,36 @@ fn check(h: &Harness<Writing>, expected: &str, selection: Range<usize>) {
         reader.assert_same_as_full(expected);
         if tab.editor.view == View::Live {
             live::assert_rows(&tab.editor.live_rows, expected, reader);
+        }
+    }
+}
+
+#[test]
+fn appending_after_spaces_or_a_soft_break_preserves_the_source_and_live_rows() {
+    for (before, after) in [
+        ("# 标题\n\n正文 ", ""),
+        ("- 列表\n\n正文  ", "\n\n## 下一节\n\n[链接](a.md)"),
+        ("# 标题\n\n**第一行**\n", ""),
+        ("正文  \n第二行\n", ""),
+    ] {
+        let raw = &format!("{before}{after}");
+        let end = before.len();
+        for view in [View::Live, View::Split] {
+            let mut h = editor(raw, view);
+            h.app.app.tabs.current_mut().editor.jump(end);
+            h.settle();
+            check(&h, raw, end..end);
+            h.type_text("月🌙");
+            h.settle();
+            let expected = format!("{before}月🌙{after}");
+            let after = end + "月🌙".len();
+            check(&h, &expected, after..after);
+            h.key(Key::Undo);
+            h.settle();
+            check(&h, raw, end..end);
+            h.key(Key::Redo);
+            h.settle();
+            check(&h, &expected, after..after);
         }
     }
 }

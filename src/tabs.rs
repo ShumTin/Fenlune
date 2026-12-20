@@ -60,6 +60,8 @@ pub(crate) struct Tab {
     pub document: Document,
     pub editor: Editor,
     pub revision: u64,
+    // 只用于界面标记，关闭、保存和恢复保护仍以文稿实际内容为准。
+    pub dirty_indicator: bool,
     draft: Option<String>,
     pub characters: usize,
     lines: Vec<usize>,
@@ -69,6 +71,7 @@ impl Tab {
     fn new(id: u64, document: Document) -> Self {
         let mut tab = Self {
             id,
+            dirty_indicator: document.dirty(),
             document,
             editor: Editor::default(),
             revision: 0,
@@ -109,13 +112,18 @@ impl Tab {
             id: self.id,
             name: self.name(),
             path: self.document.path.as_deref(),
-            dirty: self.document.dirty(),
+            dirty: self.dirty_indicator,
             start: self.is_start(),
         }
     }
 
-    pub fn edited(&mut self) {
+    fn record_edit(&mut self) {
         self.revision += 1;
+        self.dirty_indicator = self.document.dirty();
+    }
+
+    pub fn edited(&mut self) {
+        self.record_edit();
         self.index_text();
     }
 
@@ -129,7 +137,7 @@ impl Tab {
             self.edited();
             return;
         };
-        self.revision += 1;
+        self.record_edit();
         // 行内修改没有增删换行符，行首处插入时本行的起点也不动。
         if inserted.len() != removed_bytes {
             let first = self.lines.partition_point(|&start| start <= inserted.start);
@@ -172,6 +180,7 @@ pub(crate) struct Tabs {
     pub trash: TrashSettings,
     pub editing: EditorSettings,
     active: u64,
+    pub previous: Option<u64>,
     serial: u64,
 }
 
@@ -183,6 +192,7 @@ impl Default for Tabs {
             trash: TrashSettings::default(),
             editing: EditorSettings::default(),
             active: 1,
+            previous: None,
             serial: 1,
         }
     }
@@ -211,8 +221,15 @@ impl Tabs {
 
     pub fn activate(&mut self, id: u64) {
         if let Some(tab) = self.pages.iter_mut().find(|tab| tab.id == id) {
-            self.active = id;
             tab.editor.activate();
+            self.select(id);
+        }
+    }
+
+    fn select(&mut self, id: u64) {
+        if self.active != id {
+            self.previous = Some(self.active);
+            self.active = id;
         }
     }
 
@@ -252,7 +269,7 @@ impl Tabs {
     pub fn new_tab(&mut self) {
         self.serial += 1;
         self.pages.push(Tab::new(self.serial, Document::default()));
-        self.active = self.serial;
+        self.select(self.serial);
     }
 
     pub fn new_draft(&mut self) {
@@ -466,6 +483,7 @@ impl Tabs {
             tab.edited();
         } else {
             tab.document.save_to(save)?;
+            tab.dirty_indicator = false;
         }
         tab.editor.saved();
         Ok(changed.then(|| path.clone()))

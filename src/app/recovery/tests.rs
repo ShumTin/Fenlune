@@ -140,6 +140,7 @@ fn recovering_relative_images_keeps_the_original_base_without_reopening_it_for_w
     }
     h.settle();
     assert_eq!(h.get(Role::Image, "示例").rect().w, 40.);
+    assert!(h.app.tabs.current().info().dirty);
     let dst = root.join("新目录");
     fs::create_dir(&dst).unwrap();
     let copy = dst.join("副本.md");
@@ -152,6 +153,7 @@ fn recovering_relative_images_keeps_the_original_base_without_reopening_it_for_w
     );
     assert_eq!(fs::read_to_string(&note).unwrap(), original);
     assert_eq!(fs::read(assets.join("预览.png")).unwrap(), png.png());
+    assert!(!h.app.tabs.current().info().dirty);
 }
 
 fn wait_for_writer(h: &mut Harness<Fenlune>) {

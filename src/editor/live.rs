@@ -267,7 +267,7 @@ fn collect_rows(rows: &mut Vec<Row>, source: &str, reader: &Reader) {
     }
 }
 
-// 局部解析只接受结构不变的单行。保留空行和分块，移动后续行与独立排版的列表、图片片段。
+// 段内编辑平移后续行和独立排版的片段。末尾空行并入正文时，原来的空行没有排版块，需重建行索引。
 pub(super) fn shift_rows(rows: &mut Vec<Row>, inserted: &Range<usize>, removed: usize) {
     if rows.is_empty() {
         return;

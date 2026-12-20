@@ -313,7 +313,7 @@ impl Fenlune {
                     self.settings(ui);
                 }
                 let tab = self.tabs.current();
-                if tab.document.dirty() {
+                if tab.dirty_indicator {
                     ui.row().gap(6).items_center().children(|ui| {
                         ui.column().w(7).h(7).rounded_full().bg(colors.dirty);
                         if let Some(recovery) = self.recovery.as_ref().filter(|r| r.failed(tab.id))
@@ -416,6 +416,8 @@ impl Fenlune {
                                         self.navigation.edited(tab, &change);
                                         tab.apply_edit(change);
                                     }
+                                } else if self.tabs.previous == Some(tab.id) {
+                                    tab.editor.keep_layout(ui);
                                 } else {
                                     tab.editor.inactive(ui);
                                 }
@@ -668,7 +670,7 @@ impl Fenlune {
             }
         }
         let tab = self.tabs.current();
-        let mark = if tab.document.dirty() { "● " } else { "" };
+        let mark = if tab.dirty_indicator { "● " } else { "" };
         ui.set_title(format_args!("{mark}{}", tab.name()));
     }
 }

@@ -249,6 +249,47 @@ fn cancelling_the_second_save_on_quit_preserves_every_tab_and_the_first_write() 
 }
 
 #[test]
+fn unsaved_indicator_tracks_equal_length_edits_and_the_latest_save() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("笔记.md");
+    fs::write(&path, "甲").unwrap();
+    let mut h = Harness::new(Fenlune::start(Some(path.clone())));
+    h.settle();
+    h.get(Role::Label, "已保存");
+    assert!(!h.app.tabs.current().info().dirty);
+    h.shortcut(Shortcut::command('a'));
+    h.type_text("乙");
+    h.settle();
+    assert_eq!(h.app.tabs.current().document.source, "乙");
+    assert!(h.app.tabs.current().info().dirty);
+    h.get(Role::Label, "未保存");
+
+    h.key(Key::Undo);
+    h.settle();
+    assert_eq!(h.app.tabs.current().document.source, "甲");
+    assert!(!h.app.tabs.current().info().dirty);
+    h.get(Role::Label, "已保存");
+    h.key(Key::Redo);
+    h.settle();
+    assert!(h.app.tabs.current().info().dirty);
+    h.shortcut(Shortcut::command('s'));
+    h.settle();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "乙");
+    assert!(!h.app.tabs.current().info().dirty);
+    h.get(Role::Label, "已保存");
+
+    h.key(Key::Undo);
+    h.settle();
+    assert_eq!(h.app.tabs.current().document.source, "甲");
+    assert!(h.app.tabs.current().info().dirty);
+    h.get(Role::Label, "未保存");
+    h.key(Key::Redo);
+    h.settle();
+    assert!(!h.app.tabs.current().info().dirty);
+    h.get(Role::Label, "已保存");
+}
+
+#[test]
 fn save_all_handles_separate_mixed_endings_and_stops_at_an_external_conflict() {
     let dir = tempdir().unwrap();
     let a = dir.path().join("甲.md");
@@ -274,6 +315,8 @@ fn save_all_handles_separate_mixed_endings_and_stops_at_an_external_conflict() {
     assert_eq!(fs::read_to_string(&a).unwrap(), "甲一\n\n");
     assert_eq!(fs::read_to_string(&b).unwrap(), "外部修改");
     assert!(matches!(h.app.flow, Flow::Conflict(..)));
+    assert!(!h.app.tabs.pages[0].info().dirty);
+    assert!(h.app.tabs.current().info().dirty);
     h.click(Role::Button, "取消");
     assert!(h.app.tabs.current().document.dirty());
     assert_eq!(h.app.tabs.current().document.source, "乙二\n");

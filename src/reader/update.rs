@@ -13,12 +13,16 @@ impl Reader {
         let Some(text) = source.get(inserted.clone()) else {
             return false;
         };
-        // 中文标点和表情本身不会引入 Markdown 定界符，空白和 ASCII 符号仍走完整解析。
+        let index = self.block_at(inserted.start);
+        let block = &mut self.blocks[index];
+        let append_space = text == " " && removed == 0 && inserted.start == block.range.end;
+        // 中文标点和表情不会引入 Markdown 定界符。空格仅在段尾尝试局部重解析。
         if text.is_empty() && removed == 0
-            || !text.chars().all(|ch| {
-                ch.is_ascii_alphanumeric()
-                    || !ch.is_ascii() && !ch.is_whitespace() && !ch.is_control()
-            })
+            || !append_space
+                && !text.chars().all(|ch| {
+                    ch.is_ascii_alphanumeric()
+                        || !ch.is_ascii() && !ch.is_whitespace() && !ch.is_control()
+                })
         {
             return false;
         }
@@ -31,9 +35,8 @@ impl Reader {
         {
             return false;
         }
-        let index = self.block_at(inserted.start);
-        let block = &mut self.blocks[index];
-        if block.accepts_edit(source, &inserted, removed) {
+        // 解析器会略去段尾空白，不能把空格直接拼进可见文字片段。
+        if !append_space && block.accepts_edit(source, &inserted, removed) {
             let Body::Prose(_, runs) = &mut block.body else {
                 return false;
             };
@@ -57,36 +60,50 @@ impl Reader {
 }
 
 impl Block {
-    // 紧邻强调标记时，标点和汉字可能改变配对。仅对空行隔开的完整单行正文重新解析。
+    // 紧邻强调标记时，标点和汉字可能改变配对。只有空行隔开的完整正文才能独立重解析。
     fn reparse_paragraph(
         &self,
         source: &str,
         inserted: &Range<usize>,
         removed: usize,
     ) -> Option<Self> {
-        if self.inline.is_empty() && removed == 0
-            || !matches!(self.body, Body::Prose(None, _))
+        if !matches!(self.body, Body::Prose(None, _))
             || self.depth != 0
             || self.quotes != 0
             || inserted.start < self.range.start
-            || inserted.start.checked_add(removed)? > self.range.end
         {
             return None;
         }
+        // 单次换行后的第一个字可能并入上一段。若产生新块，交给全文解析。
+        let appending = removed == 0
+            && !self.range.is_empty()
+            && matches!(source.get(self.range.end..inserted.start), Some("" | "\n"));
         let start = self.range.start;
-        let end = self.range.end - removed + inserted.len();
-        let line = source.get(start..end)?;
+        let end = if appending {
+            inserted.end
+        } else if (removed > 0 || !self.inline.is_empty())
+            && inserted.start.checked_add(removed)? <= self.range.end
+        {
+            self.range.end - removed + inserted.len()
+        } else {
+            return None;
+        };
+        let paragraph = source.get(start..end)?;
         let after = &source[end..];
-        if line.contains(['\n', '\r'])
+        // 跨行只允许在文末续写。图片独立分行，不能复用原来的行索引。
+        let multiline = paragraph.contains('\n');
+        if paragraph.contains('\r')
+            || multiline && (!appending || !after.is_empty() || !self.pictures.is_empty())
             || start > 0 && !source[..start].ends_with("\n\n")
             || !matches!(after, "" | "\n") && !after.starts_with("\n\n")
         {
             return None;
         }
-        let mut parsed = Reader::parse_blocks(line)?;
+        let mut parsed = Reader::parse_blocks(paragraph)?;
         let mut block = parsed.pop()?;
         if !parsed.is_empty()
-            || block.range != (0..line.len())
+            || block.range != (0..paragraph.len())
+            || multiline && !block.pictures.is_empty()
             || !matches!(block.body, Body::Prose(None, _))
             || block.depth != 0
             || block.quotes != 0

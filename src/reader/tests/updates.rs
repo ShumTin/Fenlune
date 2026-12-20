@@ -41,9 +41,72 @@ fn compare_insert(source: &str, at: usize, text: &str) -> bool {
 }
 
 #[test]
+fn appending_a_space_and_the_next_word_only_reparses_an_isolated_paragraph() {
+    for line in [
+        "普通正文",
+        "Hello.",
+        "月🌙 ",
+        "正文\t",
+        "正文  ",
+        "中 **重点**",
+    ] {
+        for suffix in ["", "\n", "\n\n# 后文\n\n- [x] [链接](notes.md)"] {
+            let mut left = format!("- 前一项\n\n{line}");
+            for text in [" ", "月", "🌙", " ", "a"] {
+                assert!(
+                    compare_insert(&format!("{left}{suffix}"), left.len(), text),
+                    "{left:?} {text:?} {suffix:?}"
+                );
+                left.push_str(text);
+            }
+        }
+    }
+    for (left, right) in [
+        ("# 标题", ""),
+        ("- 列表", ""),
+        ("> 引用", ""),
+        ("    代码", ""),
+        ("首行\n次行", "\n\n后文"),
+        ("正文", "\n下一行"),
+        ("正文", "\n\n[x]: notes.md"),
+        ("- 列表\n\n", " 正文"),
+        ("正文", "中间"),
+    ] {
+        assert!(!compare_insert(&format!("{left}{right}"), left.len(), " "));
+    }
+}
+
+#[test]
+fn continuing_a_final_paragraph_includes_the_soft_break_without_changing_other_blocks() {
+    for tail in [
+        "最后一段\n",
+        "前文  \n后文",
+        "**未闭合\n第二行 ",
+        "甲\n乙\n",
+    ] {
+        let mut raw = format!("# 开篇\n\n- 项目\n\n{tail}");
+        for text in ["月", " ", "a", "🌙"] {
+            assert!(compare_insert(&raw, raw.len(), text), "{raw:?}");
+            raw.push_str(text);
+        }
+    }
+    for raw in [
+        "正文\n\n",
+        "- 列表\n",
+        "> 引用\n",
+        "~~~\n代码\n",
+        "![图](a.png)\n正文",
+        "[引用]: site\n\n正文\n",
+    ] {
+        assert!(!compare_insert(raw, raw.len(), "字"), "{raw:?}");
+    }
+}
+
+#[test]
 fn punctuation_and_formatting_use_the_local_update_when_isolated() {
     for (left, insert, right) in [
         ("秋夜里", "，", "微风拂过。"),
+        ("*未闭合", "字", ""),
         ("# 日记", "。", "\n\n正文"),
         ("甲", "乙", " **格式**"),
         (

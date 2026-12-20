@@ -6,7 +6,7 @@ Fenlune 是一款面向 Windows x64 的本地 Markdown 编辑器，使用 Rust �
 
 ## 安装与文件关联
 
-**alpha.73 提供两种 Windows x64 本地预览版，均未签名。** 每个版本只需下载一个 EXE 文件。
+**alpha.74 提供两种 Windows x64 本地预览版，均未签名。** 每个版本只需下载一个 EXE 文件。
 
 | 选择 | 使用方法 |
 | --- | --- |

@@ -60,6 +60,7 @@ mod update_tests;
 
 const BLOCK_PADDING: f32 = 8.;
 const PAGE_PADDING_X: f32 = 24.;
+const PREVIOUS_BUFFER_LIMIT: usize = 2 * 1024 * 1024;
 
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -87,6 +88,20 @@ impl View {
 
     fn shows_source(self) -> bool {
         matches!(self, Self::Source | Self::Split)
+    }
+
+    // 不同视图和后台页的标题结构不同，全文输入框须保留同一份选区、滚动位置和折行结果。
+    fn source_stack(
+        self,
+        ui: &mut Ui<'_>,
+        build: impl FnOnce(&mut Ui<'_>) -> Response,
+    ) -> Response {
+        ui.key("source-text", |ui| {
+            ui.stack()
+                .fill()
+                .when(self.shows_source(), |stack| stack.overflow_hidden())
+                .children(build)
+        })
     }
 }
 
@@ -116,6 +131,14 @@ enum PendingEdit {
 }
 
 #[derive(Default)]
+enum Reflow {
+    #[default]
+    Stable,
+    KeepScroll,
+    CheckCaret,
+}
+
+#[derive(Default)]
 pub(crate) struct Editor {
     pub view: View,
     pub settings: EditorSettings,
@@ -139,8 +162,10 @@ pub(crate) struct Editor {
     jump_to: Option<Range<usize>>,
     core: EditorCore,
     pending_edit: Option<PendingEdit>,
-    // 只给当前标签保留输入控件的工作副本，文稿正文由内核提交。
+    // 仅当前页和最近离开的一页可保留工作副本，文稿正文只由内核提交。
     input_text: Option<String>,
+    inactive_width: f32,
+    reflow: Reflow,
 }
 
 impl Editor {
@@ -187,6 +212,7 @@ impl Editor {
         self.activate();
         self.jump_to = Some(selection);
         self.scroll = None;
+        self.reflow = Reflow::Stable;
         self.page_scroll = None;
     }
 
@@ -361,18 +387,73 @@ impl Editor {
         self.reveal(start..end);
     }
 
-    pub fn inactive(&mut self, ui: &Ui<'_>) {
+    fn leave(&mut self, ui: &Ui<'_>) {
         let Some(input) = self.input.take() else {
             return;
         };
+        self.inactive_width = input.rect().w;
+        self.reflow = Reflow::Stable;
         if self.view.shows_source() {
             self.scroll = Some(ui.scroll_offset(&input));
+            // 用户主动滚离光标时，切回来仍停在阅读的位置。
+            if let Some(selection) = ui.text_selection(&input)
+                && input.rect().intersect(selection.caret_rect).h <= 0.
+            {
+                self.reflow = Reflow::KeepScroll;
+            }
         }
-        // 选区和撤销栈属于文稿。后台标签无需创建屏外控件或继续持有全文副本。
-        self.input_text = None;
         self.active = None;
         self.drag = None;
         self.core.end_composition();
+    }
+
+    pub fn inactive(&mut self, ui: &Ui<'_>) {
+        self.leave(ui);
+        self.input_text = None;
+    }
+
+    // CPUI 在帧末释放未声明的输入框折行结果。只给上一页保留同宽的只读控件，
+    // 不绘制预览或接收按键。按正文长度限额，避免输入一次导致容量翻倍就丢弃折行结果。
+    pub fn keep_layout(&mut self, ui: &mut Ui<'_>) {
+        self.leave(ui);
+        let Some(mut buffer) = self
+            .input_text
+            .take()
+            .filter(|s| s.len() <= PREVIOUS_BUFFER_LIMIT)
+        else {
+            return;
+        };
+        if buffer.capacity() > PREVIOUS_BUFFER_LIMIT {
+            buffer.shrink_to_fit();
+        }
+        // 沿用离开时的实际栏宽，拖动窗口和开关侧栏时不重排后台正文。
+        let width = self.inactive_width + 2. * PAGE_PADDING_X;
+        let input = ui
+            .row()
+            .absolute()
+            .w(width)
+            .h_fill()
+            .offset(-width, 0)
+            .overflow_hidden()
+            .disabled(true)
+            .children(|ui| {
+                ui.column().fill().children(|ui| {
+                    source_area(ui, self.inactive_width, None, |ui| {
+                        self.view.source_stack(ui, |ui| {
+                            hidden_input(
+                                ui.textarea(&mut buffer)
+                                    .mono()
+                                    .unframed()
+                                    .h_fill()
+                                    .read_only(),
+                            )
+                        })
+                    })
+                })
+            });
+        if !input.changed() {
+            self.input_text = Some(buffer);
+        }
     }
 
     fn commit_pending(&mut self, ui: &mut Ui<'_>, source: &mut String) -> Option<TextUpdate> {
@@ -485,15 +566,14 @@ impl Editor {
             self.active = None;
         }
         let caret = self.caret();
-        let mut input_text = self.input_text.take().unwrap_or_else(|| source.clone());
         // 分栏时源码与阅读列表平分空间，其他视图仍复用相同的全文输入框。
         ui.row().fill().overflow_hidden().children(|ui| {
             let mut theme = ui.theme();
             if self.view.shows_source() && self.search.current().is_some() {
                 theme.selection = selection_tint(theme);
             }
-            let input = ui.with_theme(theme, |ui| {
-                self.source_field(ui, &mut input_text, title, metrics.slide_width)
+            let (input, input_text) = ui.with_theme(theme, |ui| {
+                self.source_field(ui, source, title, metrics.slide_width)
             });
             history::observe(&mut self.core, ui, &input);
             let opening = self.input.is_none() && !source.is_empty();
@@ -610,11 +690,18 @@ impl Editor {
         })
     }
 
-    fn follow_reflow(&self, ui: &mut Ui<'_>, input: &Response) {
+    fn follow_reflow(&mut self, ui: &mut Ui<'_>, input: &Response) {
         let Some(previous) = self.input else { return };
         let area = input.rect();
         let old = previous.rect();
-        if area.w == old.w && area.h == old.h {
+        let pending = std::mem::take(&mut self.reflow);
+        if matches!(pending, Reflow::KeepScroll) {
+            return;
+        }
+        if area.w != old.w || area.h != old.h {
+            // 恢复滚动偏移和按新栏宽折行可能晚于首次布局，再核对一次最终光标。
+            self.reflow = Reflow::CheckCaret;
+        } else if !matches!(pending, Reflow::CheckCaret) {
             return;
         }
         // 分栏或缩放会改变折行位置，CPUI 仅在移动光标或输入时自动追踪。
@@ -716,13 +803,17 @@ impl Editor {
     fn source_field(
         &mut self,
         ui: &mut Ui<'_>,
-        source: &mut String,
+        text: &str,
         title: &mut title::FileTitle,
         slide_width: Option<f32>,
-    ) -> Response {
+    ) -> (Response, String) {
+        // 初次打开和工作副本已释放的标签都没有可复用的折行。先测栏宽，
+        // 由同帧的选区恢复触发第二次布局，避免先按无限宽排整篇正文。
+        let measure = self.input.is_none() && self.input_text.is_none() && !text.is_empty();
+        let mut source = self.input_text.take().unwrap_or_else(|| text.to_owned());
         let width = ui.window_size().0;
         let limit = self.settings.layout.width.limit(ui);
-        // 全文输入框在宽度变化时要重新折行。滑动期间沿用侧栏展开时的栏宽，分栏中线和预览仍跟随窗口。
+        // 滑动期间沿用侧栏展开时的栏宽，避免全文输入框随动画逐帧折行。
         let pane_width = slide_width.map(|w| match self.view {
             View::Split => (w - 1.) / 2.,
             _ => w,
@@ -740,38 +831,34 @@ impl Editor {
                     View::Split => title.show_reading(ui, limit),
                     View::Live | View::Read => {}
                 }
-                // 标题在不同视图创建的容器数量不同，全文输入框仍须保留同一份选区和滚动位置。
-                ui.key("source-text", |ui| {
-                    let stack = ui.stack().fill();
-                    let stack = if self.view.shows_source() {
-                        stack.overflow_hidden()
+                self.view.source_stack(ui, |ui| {
+                    if self.view.shows_source()
+                        && let Some(input) = self.input
+                    {
+                        self.search.source_background(ui, &source, &input);
+                    }
+                    let len = source.len();
+                    let colors = Palette::get(ui);
+                    let mut empty = String::new();
+                    let field = if measure {
+                        ui.textarea(&mut empty).read_only()
                     } else {
-                        stack
+                        ui.textarea(&mut source)
                     };
-                    stack.children(|ui| {
-                        if self.view.shows_source()
-                            && let Some(input) = self.input
-                        {
-                            self.search.source_background(ui, source, &input);
-                        }
-                        let len = source.len();
-                        let colors = Palette::get(ui);
-                        let mut field = ui.textarea(source).mono().unframed().h_fill();
-                        match self.view {
-                            View::Source | View::Split => {
-                                for hit in self.search.highlights(0..len, colors) {
-                                    field = field.highlight(hit.range, hit.color);
-                                }
-                                let input =
-                                    field.aria_label("Markdown 源码").autofocus().response();
-                                let font = Font::mono(ui.theme().font_size);
-                                selection::input(ui, &input, source, font);
-                                input
+                    let mut field = field.mono().unframed().h_fill();
+                    match self.view {
+                        View::Source | View::Split => {
+                            for hit in self.search.highlights(0..len, colors) {
+                                field = field.highlight(hit.range, hit.color);
                             }
-                            View::Read => hidden_input(field.read_only()),
-                            View::Live => hidden_input(field),
+                            let input = field.aria_label("Markdown 源码").autofocus().response();
+                            let font = Font::mono(ui.theme().font_size);
+                            selection::input(ui, &input, &source, font);
+                            input
                         }
-                    })
+                        View::Read => hidden_input(field.read_only()),
+                        View::Live => hidden_input(field),
+                    }
                 })
             })
         });
@@ -800,7 +887,7 @@ impl Editor {
             };
             ui.select_text(&input, anchor..offset);
         }
-        input
+        (input, source)
     }
 }
 

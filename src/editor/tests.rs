@@ -376,6 +376,180 @@ fn saving_mid_sentence_keeps_the_saved_revision_reachable_by_undo() {
 }
 
 #[test]
+fn switching_three_sources_keeps_only_the_previous_layout_and_each_selection() {
+    let mut app = Fenlune::with_draft();
+    app.tabs.current_mut().editor.view = View::Source;
+    let mut h = Harness::new(app);
+    h.resize(960, 680);
+    h.type_text("甲稿🌙");
+    h.shortcut(Shortcut::new(Key::Left).shift());
+    let first = h.app.tabs.current().id;
+    for text in ["乙稿", "丙稿"] {
+        h.shortcut(Shortcut::command('n'));
+        select_view(&mut h, "源码视图");
+        h.type_text(text);
+        h.settle();
+        assert_eq!(h.all(Role::MultilineTextInput).len(), 1);
+        assert_eq!(
+            h.app
+                .tabs
+                .pages
+                .iter()
+                .filter(|tab| tab.editor.input_text.is_some())
+                .count(),
+            2
+        );
+    }
+    let tabs = &h.app.tabs.pages;
+    assert!(tabs[0].editor.input_text.is_none());
+    assert_eq!(tabs[1].editor.input_text.as_deref(), Some("乙稿"));
+    let third = tabs[2].id;
+    h.app.tabs.activate(first);
+    h.settle();
+    assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("🌙"));
+    h.compose("yue");
+    h.type_text("月");
+    assert_eq!(h.app.tabs.current().document.source, "甲稿月");
+    assert_eq!(h.app.tabs.get(third).unwrap().document.source, "丙稿");
+    h.app.tabs.activate(third);
+    h.settle();
+    h.type_text("。");
+    assert_eq!(h.app.tabs.current().document.source, "丙稿。");
+    h.app.tabs.activate(first);
+    h.settle();
+    h.key(Key::Undo);
+    assert_eq!(h.app.tabs.current().document.source, "甲稿🌙");
+    assert_eq!(h.app.tabs.get(third).unwrap().document.source, "丙稿。");
+}
+
+#[test]
+fn returning_to_a_long_source_after_resizing_keeps_the_selection_in_view() {
+    let path = tempdir().unwrap();
+    let file = path.path().join("山路.md");
+    let lines = format!("{}\n", "林间有一条蜿蜒的小径，前方是湖面。".repeat(7)).repeat(90);
+    let text = format!("{lines}山顶🌙");
+    fs::write(&file, &text).unwrap();
+    for view in [View::Source, View::Split] {
+        let mut app = Fenlune::start(Some(file.clone()));
+        let first = app.tabs.current().id;
+        app.tabs.current_mut().editor.view = view;
+        let mut h = Harness::new(app);
+        h.resize(1080, 680);
+        h.settle();
+        h.shortcut(Shortcut::command(Key::End));
+        h.shortcut(Shortcut::new(Key::Left).shift());
+        h.settle();
+        let width = h.app.tabs.current().editor.input.unwrap().rect().w;
+        h.shortcut(Shortcut::command('n'));
+        h.type_text("校对");
+        let other = h.app.tabs.current().id;
+        h.resize(820, 570);
+        h.settle();
+        assert_eq!(h.app.tabs.get(first).unwrap().editor.inactive_width, width);
+        assert_eq!(h.all(Role::MultilineTextInput).len(), 1);
+        h.app.tabs.activate(first);
+        h.settle();
+        let field = h.app.tabs.current().editor.input.unwrap().rect();
+        assert!(field.w < width, "{view:?}: {width} -> {field:?}");
+        let caret = h.output().ime_area.unwrap();
+        assert!(
+            caret.y >= field.y && caret.y < field.bottom(),
+            "{view:?}: {field:?}, {caret:?}"
+        );
+        assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("🌙"));
+        h.type_text("晚霞");
+        assert_eq!(
+            h.app.tabs.current().document.source,
+            format!("{lines}山顶晚霞")
+        );
+        h.key(Key::Undo);
+        assert!(h.app.tabs.current().document.source == text);
+        assert!(!h.app.tabs.current().document.dirty());
+        assert_eq!(h.app.tabs.get(other).unwrap().document.source, "校对");
+    }
+}
+
+#[test]
+fn returning_to_a_source_keeps_the_viewport_scrolled_away_from_the_caret() {
+    let mut app = Fenlune::with_draft();
+    app.tabs.current_mut().editor.view = View::Source;
+    let first = app.tabs.current().id;
+    let mut h = Harness::new(app);
+    h.resize(960, 680);
+    h.type_text(&"抬头望见星星。\n".repeat(200));
+    h.shortcut(Shortcut::command(Key::Home));
+    h.settle();
+    assert!(h.output().ime_area.is_some());
+    let area = h.app.tabs.current().editor.input.unwrap().rect();
+    h.scroll_at((area.x + area.w / 2., area.y + area.h / 2.), 0., 1200.);
+    h.settle();
+    assert!(h.output().ime_area.is_none());
+    h.shortcut(Shortcut::command('n'));
+    h.type_text("随手记");
+    let second = h.app.tabs.current().id;
+    h.settle();
+    let saved = h.app.tabs.get(first).unwrap().editor.scroll.unwrap();
+    assert!(saved > area.h);
+    h.app.tabs.activate(first);
+    h.settle();
+    assert!(h.output().ime_area.is_none());
+    h.app.tabs.activate(second);
+    h.settle();
+    let offset = h.app.tabs.get(first).unwrap().editor.scroll.unwrap();
+    assert!((offset - saved).abs() < 1., "{saved} -> {offset}");
+}
+
+#[test]
+fn leaving_a_shortened_document_keeps_the_layout_without_the_spare_capacity() {
+    let mut h = Harness::new(Fenlune::with_draft());
+    h.type_text("保留正文");
+    let first = h.app.tabs.current().id;
+    // 模拟清除大段内容后仍持有的大容量工作副本，无须在单测中排版数兆字节。
+    let buffer = h.app.tabs.current_mut().editor.input_text.as_mut().unwrap();
+    buffer.reserve_exact(super::PREVIOUS_BUFFER_LIMIT);
+    h.shortcut(Shortcut::command('n'));
+    h.settle();
+    let previous = h
+        .app
+        .tabs
+        .get(first)
+        .unwrap()
+        .editor
+        .input_text
+        .as_ref()
+        .unwrap();
+    assert_eq!(previous, "保留正文");
+    assert!(previous.capacity() <= super::PREVIOUS_BUFFER_LIMIT);
+    h.shortcut(Shortcut::command(Key::Tab));
+    h.settle();
+    h.type_text("。");
+    assert_eq!(h.app.tabs.current().document.source, "保留正文。");
+    h.key(Key::Undo);
+    assert_eq!(h.app.tabs.current().document.source, "保留正文");
+}
+
+#[test]
+fn switching_away_from_a_large_source_releases_the_working_copy_only() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("长稿.md");
+    let line = "远处山间的云雾逐渐散去，阳光照在湖边。\n";
+    let text = line.repeat(super::PREVIOUS_BUFFER_LIMIT / line.len() + 1);
+    fs::write(&path, &text).unwrap();
+    let mut app = Fenlune::with_draft();
+    app.tabs.open(&path, View::Source).unwrap();
+    let first = app.tabs.current().id;
+    let mut h = Harness::new(app);
+    h.frame();
+    assert!(h.app.tabs.current().editor.input_text.is_some());
+    h.app.tabs.new_draft();
+    h.frame();
+    let previous = h.app.tabs.get(first).unwrap();
+    assert!(previous.editor.input_text.is_none());
+    assert!(!previous.document.dirty());
+    assert!(previous.document.source == text);
+}
+
+#[test]
 fn switching_long_documents_preserves_the_source_caret_and_the_reading_viewport() {
     let mut h = Harness::new(Fenlune::with_draft());
     select_view(&mut h, "源码视图");
@@ -411,6 +585,23 @@ fn switching_long_documents_preserves_the_source_caret_and_the_reading_viewport(
         assert_eq!(new_row, row);
         assert!((new_offset - offset).abs() < 1., "{offset} -> {new_offset}");
     }
+    let first = h.app.tabs.pages[0].id;
+    let reading = h.app.tabs.current().id;
+    // 插入第三页，使源码页失去全文输入框。恢复时不能被测宽用的空值卷回文首。
+    h.shortcut(Shortcut::command('n'));
+    h.type_text("临时页");
+    h.settle();
+    assert!(h.app.tabs.get(first).unwrap().editor.input_text.is_none());
+    h.app.tabs.activate(first);
+    h.settle();
+    assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("🌙"));
+    let y = h.output().ime_area.unwrap().y;
+    assert!((source_y - y).abs() < 1., "{source_y} -> {y}");
+    h.app.tabs.activate(reading);
+    h.settle();
+    let (new_row, new_offset) = h.app.tabs.current().editor.page_scroll.unwrap();
+    assert_eq!(new_row, row);
+    assert!((new_offset - offset).abs() < 1., "{offset} -> {new_offset}");
 }
 
 #[test]
