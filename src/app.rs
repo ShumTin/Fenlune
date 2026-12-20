@@ -179,11 +179,16 @@ impl Fenlune {
     }
 
     pub(crate) fn sidebar_action(&mut self, ui: &mut Ui<'_>, action: SideAction) {
-        if !matches!(action, SideAction::Menu(_)) {
+        if !matches!(action, SideAction::Menu(_) | SideAction::Rename(..)) {
             self.floating = false;
         }
         match action {
             SideAction::Menu(entry) => self.flow = Flow::SidebarMenu(entry),
+            SideAction::Rename(entry, focus) => {
+                if let Err(err) = self.sidebar.begin_rename(entry, focus) {
+                    self.flow = Flow::Notice(format!("无法重命名文件。\n{err}"));
+                }
+            }
             SideAction::Open(path) => self.open(path),
             SideAction::File(path, command) => {
                 self.file_action(ui, path, command, workflow::FileReturn::Editor)
@@ -571,6 +576,7 @@ impl Fenlune {
         let narrow = ui.window_size().0 < NARROW;
         self.floating &= narrow;
         let docked = self.docked(ui);
+        let renaming = self.sidebar.prepare_rename();
         let previous = self.tabs.current().editor.view;
         // 即时段落在本轮提交文字，CPUI 在同帧下一轮才把修改写进全文。
         // 先让输入控件接收文字，避免切换、保存或关闭读到旧内容。
@@ -642,6 +648,7 @@ impl Fenlune {
                 .disabled(blocked)
                 .children(|ui| self.sidebar_width.horizontal(ui, limits));
         }
+        self.sidebar.finish_rename(ui, &mut self.tabs);
         let image = self.tabs.current_mut().editor.image_action.take();
         let link = self.tabs.current_mut().editor.open_link.take();
         if !blocked && let Some(action) = image {
@@ -653,7 +660,7 @@ impl Fenlune {
                 .or_else(|| title.map(DocumentAction::Title))
                 .or_else(|| side.map(DocumentAction::Sidebar))
                 .or_else(|| link.map(DocumentAction::OpenLink))
-                .or_else(|| self.keyboard(ui));
+                .or_else(|| if renaming { None } else { self.keyboard(ui) });
             // 先处理旧标签的名称，再切页或用新名称打开保存对话框。
             if self.title.state != TitleState::Editing || action.is_some() {
                 self.finish_title(ui);
@@ -785,7 +792,11 @@ impl Fenlune {
         }
         // 原图可以铺满窗口。先截住退出键，避免同时收起下面的查找栏或图片标记。
         let escape = viewing && ui.take_key(Key::Escape);
-        ui.column().fill().children(|ui| self.workspace(ui));
+        ui.column().fill().children(|ui| {
+            self.workspace(ui);
+            #[cfg(windows)]
+            self.default_reminder(ui);
+        });
         self.images.finish_frame();
         if let Flow::Preview(preview) = &mut self.flow
             && (escape || ui.key("image-preview", |ui| preview.show(ui)))
@@ -798,12 +809,16 @@ impl Fenlune {
             self.flow = Flow::Link(link);
         }
         // 等当前弹窗和输入法组词结束，避免后台错误覆盖用户正在处理的操作。
-        if !self.blocked()
+        if (!self.blocked() || matches!(self.flow, Flow::Trash(_)))
             && let Some(result) = self.reveal.as_ref().and_then(|task| task.poll(ui))
         {
             self.reveal = None;
             if let Err(message) = result {
-                self.flow = Flow::Notice(message);
+                if matches!(self.flow, Flow::Trash(_)) {
+                    ui.toast(message).warning();
+                } else {
+                    self.flow = Flow::Notice(message);
+                }
             }
         }
         if !self.blocked() {

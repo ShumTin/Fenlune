@@ -54,7 +54,8 @@ fn recent_actions_keep_the_original_focus_and_block_other_commands() {
     key(&mut h, Key::Down);
     assert_eq!(h.focused().unwrap().name(), Some("重命名"));
     key(&mut h, Key::Enter);
-    h.get(Role::Dialog, "重命名文件");
+    assert!(h.find(Role::Dialog, "重命名文件").is_none());
+    h.get(Role::TextInput, "新文件名");
     h.type_text("取消");
     key(&mut h, Key::Escape);
     assert_eq!(h.focused().unwrap().id, link.id);
@@ -189,6 +190,45 @@ fn same_named_folder_and_recent_files_keep_their_own_commands_and_paths() {
     assert_eq!(fs::read_to_string(&first).unwrap(), "最近一篇");
     assert_eq!(h.app.sidebar.recent.paths, [first]);
     assert!(h.app.tabs.current().is_start());
+}
+
+#[test]
+fn f2_only_edits_the_focused_occurrence_and_esc_restores_its_focus() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("同一篇.md");
+    fs::write(&path, "稿件").unwrap();
+    let mut app = Fenlune::start(None);
+    app.sidebar.opened(&path);
+    app.sidebar.add_folder(dir.path().to_owned()).unwrap();
+    let mut h = sidebar(app);
+    let link = folder_link(&h, "同一篇.md");
+    reach(&mut h, &link);
+    h.shortcut(Shortcut::new(Key::F2));
+    h.settle();
+    let input = h.get(Role::TextInput, "新文件名");
+    assert!((input.rect().y - link.rect().y).abs() < 3.);
+    assert_eq!(h.focused().unwrap().id, input.id);
+    assert!(h.get(Role::Link, "同一篇.md").rect().y < input.rect().y);
+    h.shortcut(Shortcut::command('n'));
+    h.settle();
+    assert_eq!(h.app.tabs.pages.len(), 1);
+    h.type_text("仅测试");
+    key(&mut h, Key::Escape);
+    assert_eq!(h.focused().unwrap().id, link.id);
+    assert!(path.is_file());
+    assert!(!dir.path().join("仅测试.md").exists());
+    h.shortcut(Shortcut::new(Key::F2));
+    h.settle();
+    assert!(h.compose("xinmingcheng").ime);
+    assert!(path.is_file());
+    h.type_text("新名称");
+    key(&mut h, Key::Enter);
+    assert_eq!(h.focused().unwrap().id, folder_link(&h, "新名称.md").id);
+    assert!(h.app.tabs.current().is_start());
+    assert_eq!(
+        fs::read_to_string(dir.path().join("新名称.md")).unwrap(),
+        "稿件"
+    );
 }
 
 #[test]

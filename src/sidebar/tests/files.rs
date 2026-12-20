@@ -38,7 +38,10 @@ fn wait_for_files(h: &mut Harness<Fenlune>) {
         assert!(Instant::now() < deadline, "文件操作未结束");
         h.frame();
     }
-    h.settle();
+    // 文件选择器请求只在进入 Picking 的这一帧输出。
+    if !matches!(h.app.flow, Flow::Picking(_)) {
+        h.settle();
+    }
 }
 
 #[test]
@@ -214,7 +217,8 @@ fn rename_in_folder_preserves_suffix_and_does_not_open_or_remember_the_file() {
         h.type_text(invalid);
         h.key(Key::Enter);
         h.settle();
-        h.get(Role::Dialog, "重命名文件");
+        assert!(h.find(Role::Dialog, "重命名文件").is_none());
+        h.get(Role::TextInput, "新文件名");
         assert_eq!(fs::read(&path).unwrap(), bytes);
         assert_eq!(
             fs::read_to_string(dir.join("冲突.MARKDOWN")).unwrap(),
@@ -223,13 +227,44 @@ fn rename_in_folder_preserves_suffix_and_does_not_open_or_remember_the_file() {
     }
     h.key(Key::SelectAll);
     h.type_text("后记.markdown");
-    h.click(Role::Button, "重命名");
+    h.key(Key::Enter);
     h.settle();
     folder_link(&h, "后记.MARKDOWN");
     assert_eq!(fs::read(dir.join("后记.MARKDOWN")).unwrap(), bytes);
     assert!(!path.exists());
     assert!(h.app.tabs.current().is_start());
     assert!(h.app.sidebar.recent.paths.is_empty());
+}
+
+#[test]
+fn clicking_away_commits_a_valid_name_and_never_renames_a_replaced_file() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("原件.mdown");
+    let new = dir.path().join("行内改名.mdown");
+    let other = dir.path().join("另一篇.md");
+    fs::write(&path, "原始内容").unwrap();
+    fs::write(&other, "第二篇").unwrap();
+    let mut app = Fenlune::start(Some(path.clone()));
+    app.sidebar.opened(&other);
+    let mut h = sidebar(app);
+    menu(&mut h, "原件.mdown", "重命名");
+    h.type_text("行内改名");
+    h.click(Role::Link, "另一篇.md");
+    h.settle();
+    assert_eq!(h.app.tabs.current().document.path.as_ref(), Some(&other));
+    assert_eq!(fs::read_to_string(&new).unwrap(), "原始内容");
+    assert!(!path.exists());
+    menu(&mut h, "行内改名.mdown", "重命名");
+    fs::write(&new, "外部修改").unwrap();
+    h.type_text("不应改名");
+    h.key(Key::Enter);
+    h.settle();
+    h.get(Role::TextInput, "新文件名");
+    assert_eq!(fs::read_to_string(&new).unwrap(), "外部修改");
+    assert!(!dir.path().join("不应改名.mdown").exists());
+    h.key(Key::Escape);
+    h.settle();
+    assert_eq!(h.app.tabs.current().document.source, "第二篇");
 }
 
 #[test]
@@ -419,12 +454,9 @@ fn narrow_file_dialog_actions_stay_inside_the_viewport_in_both_themes() {
             app.tabs.trash.method = DeleteMethod::Fenlune;
             let mut h = Harness::with(setup, app);
             h.ctx.set_text_scale(TextScale::Fixed(scale));
-            for (action, title, confirm) in [
-                ("重命名", "重命名文件", "重命名"),
-                ("删除", "删除文件", "删除"),
-            ] {
-                h.click(Role::Button, "切换侧栏");
-                h.settle();
+            h.click(Role::Button, "切换侧栏");
+            h.settle();
+            for action in ["重命名", "删除"] {
                 h.secondary_click(Role::Link, label);
                 h.settle();
                 if h.get(Role::MenuItem, action).rect().bottom() > 298. {
@@ -433,13 +465,26 @@ fn narrow_file_dialog_actions_stay_inside_the_viewport_in_both_themes() {
                 }
                 h.click(Role::MenuItem, action);
                 h.settle();
-                let rect = h.get(Role::Dialog, title).rect();
+                if action == "重命名" {
+                    let input = h.get(Role::TextInput, "新文件名").rect();
+                    assert!(
+                        input.x >= 0. && input.right() <= 210. && input.bottom() < 300.,
+                        "{scale} {input:?}"
+                    );
+                    h.type_text("放弃");
+                    h.key(Key::Escape);
+                    h.settle();
+                    assert!(h.find(Role::TextInput, "新文件名").is_none());
+                    assert!(h.find(Role::Link, label).is_some());
+                    continue;
+                }
+                let rect = h.get(Role::Dialog, "删除文件").rect();
                 assert!(
                     rect.x >= 0. && rect.y >= 0. && rect.right() <= 440. && rect.bottom() <= 300.,
                     "{rect:?}"
                 );
                 let cancel = h.get(Role::Button, "取消").rect();
-                let submit = h.get(Role::Button, confirm).rect();
+                let submit = h.get(Role::Button, "删除").rect();
                 assert!(
                     cancel.x >= rect.x
                         && cancel.right() < submit.x

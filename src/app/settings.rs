@@ -25,6 +25,8 @@ mod about;
 mod association;
 #[cfg(windows)]
 mod caption;
+#[cfg(windows)]
+mod default_app;
 mod fonts;
 mod general;
 mod history;
@@ -145,6 +147,8 @@ enum Target {
     #[cfg(windows)]
     Association,
     #[cfg(windows)]
+    DefaultApp,
+    #[cfg(windows)]
     CheckUpdate,
     #[cfg(windows)]
     Update,
@@ -175,7 +179,7 @@ impl Target {
             | Self::ContinueLists => Page::Editor,
             Self::Binding(..) => Page::Keys,
             #[cfg(windows)]
-            Self::Association => Page::Files,
+            Self::Association | Self::DefaultApp => Page::Files,
             #[cfg(windows)]
             Self::CheckUpdate | Self::Update | Self::Project => Page::About,
             Self::About | Self::Framework | Self::Icons | Self::License => Page::About,
@@ -206,6 +210,8 @@ struct Panel {
     opening: Option<workflow::Reveal>,
     #[cfg(windows)]
     association: Option<Result<fenlune::integration::Status, String>>,
+    #[cfg(windows)]
+    default_app: default_app::DefaultApp,
     #[cfg(windows)]
     updates: updates::Updates,
     #[cfg(windows)]
@@ -249,6 +255,7 @@ impl Preferences {
         #[cfg(windows)]
         {
             self.panel.updates.automatic = automatic;
+            self.panel.default_app.muted = data.hide_default_prompt;
         }
         #[cfg(not(windows))]
         let _ = automatic;
@@ -264,6 +271,11 @@ impl Preferences {
         self.panel = Panel {
             #[cfg(windows)]
             updates: std::mem::take(&mut self.panel.updates),
+            #[cfg(windows)]
+            default_app: {
+                self.panel.default_app.visiting = false;
+                std::mem::take(&mut self.panel.default_app)
+            },
             ..Panel::default()
         };
     }
@@ -380,6 +392,10 @@ impl Preferences {
     pub(super) fn show(&mut self, ui: &mut Ui<'_>, tabs: &mut Tabs, edition: Edition) {
         if let Some(result) = self.panel.opening.as_ref().and_then(|task| task.poll(ui)) {
             self.panel.opening = None;
+            #[cfg(windows)]
+            if self.panel.page == Page::Files {
+                self.panel.association = None;
+            }
             if let Err(message) = result {
                 ui.toast(message).warning();
             }
@@ -415,7 +431,11 @@ impl Preferences {
             Some(Page::Appearance) => draft.look = Look::default(),
             Some(Page::Editor) => draft.editing = EditorSettings::default(),
             Some(Page::Keys) => self.panel.key_click = Some(KeyClick::Reset),
-            Some(Page::Files) => draft.reset_trash(ui, self.root.as_deref()),
+            Some(Page::Files) => {
+                draft.reset_trash(ui, self.root.as_deref());
+                #[cfg(windows)]
+                self.save_default_reminder(ui, false);
+            }
             Some(Page::Images) => {
                 draft.images = self
                     .root
@@ -576,6 +596,7 @@ impl Panel {
             }
         } else {
             self.association = None;
+            self.default_app.visiting = false;
         }
         reset
     }
@@ -598,7 +619,13 @@ impl Panel {
                 Page::Appearance => draft.look != Look::default(),
                 Page::Editor => draft.editing != EditorSettings::default(),
                 Page::Keys => keys::modified(ui),
-                Page::Files => draft.trash != root.map(TrashSettings::defaults).unwrap_or_default(),
+                Page::Files => {
+                    let changed =
+                        draft.trash != root.map(TrashSettings::defaults).unwrap_or_default();
+                    #[cfg(windows)]
+                    let changed = changed || self.default_app.muted;
+                    changed
+                }
                 Page::Images => draft.images != root.map(Settings::defaults).unwrap_or_default(),
                 Page::History => draft.history != versions::Settings::default(),
                 Page::About => false,
@@ -842,8 +869,14 @@ impl Panel {
             #[cfg(windows)]
             (
                 "Markdown 文件关联",
-                ".md markdown 文档图标 打开方式 默认应用 重新登记 取消登记 windows",
+                ".md markdown 文档图标 打开方式 右键菜单 重新登记 取消登记 windows",
                 Target::Association,
+            ),
+            #[cfg(windows)]
+            (
+                "默认应用",
+                ".md 默认程序 默认编辑器 设为默认 启动提醒 不再询问 windows",
+                Target::DefaultApp,
             ),
             (
                 "删除方式",
@@ -884,7 +917,7 @@ impl Panel {
             (lifetime, "最长保留时间 快照期限 天数", Target::Lifetime),
             (
                 "关于 Fenlune",
-                "当前版本 复制版本号 运行平台 安装版 便携版 windows version",
+                "当前版本 复制版本号 运行平台 windows version",
                 Target::About,
             ),
             #[cfg(windows)]

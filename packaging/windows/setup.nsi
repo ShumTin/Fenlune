@@ -36,16 +36,16 @@ VIAddVersionKey "LegalCopyright" "Fenlune"
 !define MUI_PAGE_CUSTOMFUNCTION_PRE ChooseLocation
 !define MUI_DIRECTORYPAGE_TEXT_TOP "请选择当前用户可以写入的本机安装目录。Fenlune 会在该目录下的 data 文件夹中保存设置、图片和恢复草稿。"
 !insertmacro MUI_PAGE_DIRECTORY
-!define MUI_COMPONENTSPAGE_TEXT_TOP "选择快捷方式和 Markdown 打开方式。登记后仍需在 Windows 中确认默认应用。"
+!define MUI_COMPONENTSPAGE_TEXT_TOP "选择快捷方式和 Markdown 文件菜单。安装不会更改默认应用。"
 !insertmacro MUI_PAGE_COMPONENTS
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_TITLE "Fenlune 已安装"
-!define MUI_FINISHPAGE_TEXT "安装版的数据保存在安装目录下的 data 文件夹。$\r$\n$\r$\n在「设置 → 文件管理」登记 .md 打开方式，再到 Windows 选择默认应用。"
+!define MUI_FINISHPAGE_TEXT "安装版的数据保存在安装目录下的 data 文件夹。$\r$\n$\r$\n打开 Fenlune 后，可在「设置 → 文件管理」查看 .md 的默认应用状态。"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\Fenlune.exe"
 !define MUI_FINISHPAGE_RUN_NOTCHECKED
 !define MUI_FINISHPAGE_RUN_TEXT "启动 Fenlune"
 !insertmacro MUI_PAGE_FINISH
-!define MUI_UNCONFIRMPAGE_TEXT_TOP "卸载此位置的 Fenlune，移除本次安装的程序、许可文件、快捷方式和打开方式登记。已修改的许可文件、data、个人文稿、图片和便携版数据都会保留。请先退出安装版。"
+!define MUI_UNCONFIRMPAGE_TEXT_TOP "卸载此位置的 Fenlune，移除本次安装的程序、许可文件、快捷方式、右键菜单和打开方式登记。已修改的许可文件、data、个人文稿、图片和便携版数据都会保留。请先退出安装版。"
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !define MUI_FINISHPAGE_TITLE "Fenlune 已卸载"
@@ -118,7 +118,7 @@ Section /o "桌面快捷方式" Desktop
   !insertmacro Link "desktop.lnk"
 SectionEnd
 
-Section /o "添加到 .md 的打开方式" Association
+Section "Markdown 右键菜单和打开方式" Association
   StrCpy $Markdown "register"
 SectionEnd
 
@@ -131,7 +131,7 @@ SectionEnd
   !insertmacro MUI_DESCRIPTION_TEXT ${Core} "安装当前用户使用的 Fenlune。设置和恢复草稿保存在安装目录的 data 文件夹里。"
   !insertmacro MUI_DESCRIPTION_TEXT ${Start} "在当前用户的开始菜单添加 Fenlune。"
   !insertmacro MUI_DESCRIPTION_TEXT ${Desktop} "在当前用户的桌面添加 Fenlune。"
-  !insertmacro MUI_DESCRIPTION_TEXT ${Association} "让 Fenlune 安装版出现在 Markdown 文稿的打开方式里。默认应用由你在 Windows 设置中选择。"
+  !insertmacro MUI_DESCRIPTION_TEXT ${Association} "为 .md、.markdown 和 .mdown 添加「通过Fenlune打开」及打开方式。Windows 11 可在「显示更多选项」中找到该命令。"
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
 Function .onInit
@@ -165,8 +165,8 @@ Function .onInit
       !insertmacro SelectSection ${Desktop}
     ${EndIf}
     ReadRegStr $0 HKCU "${CLASS}" "FenluneExecutable"
-    ${If} $0 == $Previous
-      !insertmacro SelectSection ${Association}
+    ${If} $0 != $Previous
+      !insertmacro UnselectSection ${Association}
     ${EndIf}
   ${EndIf}
 FunctionEnd

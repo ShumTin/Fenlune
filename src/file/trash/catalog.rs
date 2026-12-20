@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, Metadata};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -152,6 +153,7 @@ impl Catalog {
 pub(crate) struct TrashItem {
     pub path: PathBuf,
     pub original: Option<PathBuf>,
+    directory: Arc<Path>,
     stamp: Option<Stamp>,
     removed: u128,
 }
@@ -162,7 +164,11 @@ impl TrashItem {
         if !meta.is_file() || Stamp::read(&meta) != self.stamp {
             return Err(FileError::Conflict);
         }
-        SelectedFile::read(self.path.clone())
+        let file = SelectedFile::read(self.path.clone())?;
+        if file.snapshot.target.parent() != Some(&self.directory) {
+            return Err(FileError::Conflict);
+        }
+        Ok(file)
     }
 }
 
@@ -185,6 +191,8 @@ impl TrashSettings {
             .as_deref()
             .and_then(|path| Catalog::read(path).ok());
 
+        // 目录链接改变指向时，单篇、批量和等待另选位置的操作都不能误用新目录。
+        let directory: Arc<Path> = fs::canonicalize(folder).map_err(|e| e.to_string())?.into();
         let mut items = Vec::new();
         for entry in fs::read_dir(folder).map_err(|e| format!("无法读取回收站。{e}"))? {
             let entry = entry.map_err(|e| e.to_string())?;
@@ -212,6 +220,7 @@ impl TrashSettings {
             }
             items.push(TrashItem {
                 path,
+                directory: directory.clone(),
                 original: origin.map(|entry| entry.original_path.clone()),
                 stamp,
                 removed: origin.map_or(0, |entry| entry.removed_ns),
@@ -230,11 +239,25 @@ impl TrashSettings {
     }
 
     pub fn forget(&self, path: &Path) -> Result<(), FileError> {
+        self.forget_many([path])
+    }
+
+    pub fn forget_many<'a>(
+        &self,
+        paths: impl IntoIterator<Item = &'a Path>,
+    ) -> Result<(), FileError> {
         let Some(index) = self.index.as_deref() else {
             return Ok(());
         };
         let mut catalog = Catalog::read(index)?;
-        if catalog.entries.remove(path).is_some() {
+        let before = catalog.entries.len();
+        for path in paths {
+            // 同一位置可能已重新移入另一篇文稿，保留它的记录。
+            if matches!(path.try_exists(), Ok(false)) {
+                catalog.entries.remove(path);
+            }
+        }
+        if catalog.entries.len() != before {
             catalog.save(index)?;
         }
         Ok(())

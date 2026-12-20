@@ -3,9 +3,8 @@ use fenlune::Edition;
 use fenlune::integration::{Association, Status};
 
 use crate::style::popup;
-use crate::workflow::Reveal;
 
-use super::{Panel, Target, group, heading};
+use super::{Panel, Target, divider, group, heading};
 
 pub(super) const PROMPT: &str = "markdown-association";
 
@@ -28,24 +27,19 @@ fn change(edition: Edition, expected: &Status) -> Result<(), String> {
 }
 
 fn description(edition: Edition, state: &Result<Status, String>) -> (String, &'static str) {
-    let name = edition.label();
+    let subject = match edition {
+        Edition::Installed => " Markdown 的右键菜单和打开方式",
+        Edition::Portable => " .md 文件的打开方式",
+    };
     match state {
-        Ok(Status::Available) => (
-            format!("将{name}加入 .md 的打开方式。默认应用由你在 Windows 中选择。"),
-            "登记打开方式…",
-        ),
-        Ok(Status::Registered) => (
-            format!(
-                "{name}已登记。要双击打开 .md 并显示文档图标，请在 Windows 中将它设为默认应用。"
-            ),
-            "取消登记…",
-        ),
+        Ok(Status::Available) => (format!("将 Fenlune 加入{subject}。"), "登记打开方式…"),
+        Ok(Status::Registered) => (format!("Fenlune 已加入{subject}。"), "取消登记…"),
         Ok(Status::Other(_)) => (
-            format!("{name}登记在其他位置。移动程序后可重新登记。"),
+            "已登记其他位置的 Fenlune，可改用当前程序。".into(),
             "重新登记…",
         ),
-        Ok(Status::Incomplete) => ("部分登记信息缺失，可重新登记此版本。".into(), "修复登记…"),
-        Err(err) => (format!("无法核对 .md 打开方式。{err}"), "重试"),
+        Ok(Status::Incomplete) => ("部分登记信息缺失，可重新登记。".into(), "修复登记…"),
+        Err(err) => (format!("无法核对打开方式。{err}"), "重试"),
     }
 }
 
@@ -67,28 +61,14 @@ impl Panel {
         };
         let state = self.association.get_or_insert_with(|| read(edition));
         let (hint, action) = description(edition, state);
-        let registered = matches!(state, Ok(Status::Registered));
-        let opening = self.opening.is_some();
-        let mut defaults = false;
         let mut clicked = false;
         group(ui, |ui| {
+            self.default_row(ui, edition);
+            divider(ui);
             self.setting(ui, Target::Association, title, &hint, |ui| {
-                ui.row().gap(7).flex_wrap().children(|ui| {
-                    if registered {
-                        defaults = ui.button("默认应用…").outline().disabled(opening).clicked();
-                    }
-                    clicked = ui.button(action).outline().clicked();
-                });
+                clicked = ui.button(action).outline().clicked();
             });
         });
-        if defaults {
-            match Reveal::defaults(ui.waker(), edition) {
-                Ok(task) => self.opening = Some(task),
-                Err(message) => {
-                    ui.toast(message).warning();
-                }
-            }
-        }
         if clicked {
             if self.association.as_ref().is_some_and(Result::is_err) {
                 self.association = None;
@@ -107,28 +87,27 @@ impl Panel {
             ui.close_dialog(PROMPT);
             return;
         };
-        let name = edition.label();
+        let scope = match edition {
+            Edition::Installed => " .md、.markdown、.mdown 的右键菜单和打开方式",
+            Edition::Portable => " .md 的打开方式",
+        };
         let (title, message, confirm) = match state {
             Status::Registered => (
                 "取消 Markdown 文件关联？",
-                format!(
-                    "将{name}从当前用户的 .md 打开方式中移除。不会删除文稿或更改其他程序的登记。"
-                ),
+                format!("将 Fenlune 从{scope}中移除。不会删除文稿或更改其他程序的登记。"),
                 "确认取消登记",
             ),
             Status::Other(old) => (
                 "改用当前程序打开 Markdown？",
                 format!(
-                    "将{name}的打开方式改为当前程序。原位置为 {}。不会移动文稿或设置。",
+                    "将 Fenlune 的打开方式改为当前程序。原位置为 {}。不会移动文稿或设置。",
                     old.display()
                 ),
                 "重新登记",
             ),
             _ => (
                 "登记 Markdown 打开方式？",
-                format!(
-                    "将{name}添加到当前用户的 .md 打开方式。登记后可在 Windows 中选择默认应用。"
-                ),
+                format!("将 Fenlune 添加到{scope}。默认应用由你在 Windows 中选择。"),
                 "确认登记",
             ),
         };
@@ -154,6 +133,7 @@ impl Panel {
                     ui.toast("文件关联未更改").description(err).warning();
                 }
                 self.association = None;
+                self.default_app.refresh(ui);
                 ui.request_repaint();
             }
         }

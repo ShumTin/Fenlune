@@ -5,7 +5,16 @@ pub(crate) mod images;
 
 pub(crate) struct SavePath {
     pub path: PathBuf,
-    copy: Option<file::Destination>,
+    destination: Option<file::Destination>,
+}
+
+impl SavePath {
+    pub(crate) fn overwrite(path: PathBuf, disk: Snapshot) -> Self {
+        Self {
+            path,
+            destination: Some(file::Destination::existing(disk)),
+        }
+    }
 }
 
 pub(crate) struct Document {
@@ -114,7 +123,7 @@ impl Document {
 
     pub fn prepare_save(&self, path: &Path) -> Result<SavePath, FileError> {
         let path = absolute(path)?;
-        let copy = if self.path.as_ref() == Some(&path) {
+        let destination = if self.path.as_ref() == Some(&path) {
             None
         } else {
             let target = file::resolve(&path)?;
@@ -124,7 +133,7 @@ impl Document {
                 Some(file::Destination::capture(target)?)
             }
         };
-        Ok(SavePath { path, copy })
+        Ok(SavePath { path, destination })
     }
 
     #[cfg(test)]
@@ -133,14 +142,14 @@ impl Document {
     }
 
     pub fn will_write(&self, save: &SavePath) -> bool {
-        save.copy.is_some() || self.dirty()
+        save.destination.is_some() || self.dirty()
     }
 
     // 混合换行由界面在调用前确认，成功保存后才更新文档基线。
     pub fn save_to(&mut self, save: &SavePath) -> Result<(), FileError> {
         let path = &save.path;
-        let disk = if let Some(copy) = &save.copy {
-            copy.write(path, self.format.encode(&self.source))?
+        let disk = if let Some(destination) = &save.destination {
+            destination.write(path, self.format.encode(&self.source))?
         } else {
             if !path.try_exists()? {
                 return Err(FileError::Conflict);

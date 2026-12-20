@@ -130,7 +130,17 @@ fn opening_a_dialog_from_a_context_menu_keeps_only_the_new_target() {
     h.advance(Duration::from_millis(53));
     h.click(Role::MenuItem, "重命名");
     h.advance(Duration::from_millis(30));
-    h.get(Role::Dialog, "重命名文件");
+    assert!(h.all(Role::Dialog).is_empty());
+    assert!(h.all(Role::Menu).is_empty());
+    let input = h.get(Role::TextInput, "新文件名");
+    assert_eq!(h.focused().unwrap().id, input.id);
+    h.key(Key::Escape);
+    h.settle();
+    h.secondary_click(Role::Link, "星图.md");
+    h.advance(Duration::from_millis(53));
+    h.click(Role::MenuItem, "删除");
+    h.advance(Duration::from_millis(30));
+    h.get(Role::Dialog, "删除文件");
     assert!(h.all(Role::Menu).is_empty());
     h.key(Key::Escape);
     h.resize(440, 320);

@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use tempfile::NamedTempFile;
 
-use super::{Destination, FileError, commit, resolve, stage};
+use super::{Destination, commit, resolve, stage};
 
 #[derive(Clone, Default)]
 pub(crate) struct Control(Arc<AtomicBool>);
@@ -88,7 +88,7 @@ impl StagedExport {
             destination.original.as_ref(),
         )
         .map_err(|e| match e {
-            FileError::Conflict => conflict.into(),
+            error if error.is_conflict() => conflict.into(),
             _ => e.to_string(),
         })
     }

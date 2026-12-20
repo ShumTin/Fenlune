@@ -1,6 +1,5 @@
 use std::ops::Range;
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use cpui::{FileDialog, FileDialogOutcome, Ui};
 
@@ -85,7 +84,6 @@ pub(crate) enum Flow {
     DiscardDrafts(Vec<String>),
     WindowSaveFailed(String),
     SidebarMenu(Entry),
-    Rename(files::Rename),
     Delete(files::Deletion),
     Trash(files::TrashDialog),
     FileTask(files::Pending),
@@ -96,7 +94,6 @@ pub(crate) enum Flow {
     Notice(String),
 }
 
-#[derive(Clone)]
 pub(crate) enum Picker {
     Open,
     Folder,
@@ -106,7 +103,7 @@ pub(crate) enum Picker {
         placement: ImagePlacement,
     },
     Save(Save),
-    Restore(Arc<files::Restore>),
+    Restore(Box<files::Restore>),
     Export(u64, ExportFormat),
 }
 
@@ -448,22 +445,27 @@ impl Fenlune {
     }
 
     pub(crate) fn receive_path(&mut self, ui: &mut Ui<'_>) {
-        let (request, result) = match &self.flow {
+        let result = match &self.flow {
             #[cfg(windows)]
-            Flow::SystemDialog(request, picker) => (request, dialog::show(ui, picker)),
-            Flow::Picking(request) => {
+            Flow::SystemDialog(_, picker) => dialog::show(ui, picker),
+            Flow::Picking(_) => {
                 let Some(result) = chosen_path(ui, PICKER) else {
                     return;
                 };
-                (request, result)
+                result
             }
             _ => return,
         };
-        let request = request.clone();
-        self.flow = Flow::Idle;
+        // 文件选择器完成后移交唯一的恢复请求，不复制文稿快照或待处理队列。
+        let request = match std::mem::take(&mut self.flow) {
+            Flow::Picking(request) => request,
+            #[cfg(windows)]
+            Flow::SystemDialog(request, _) => request,
+            _ => unreachable!(),
+        };
         match (request, result) {
             (Picker::Open, Ok(Some(path))) => self.open(path),
-            (Picker::Restore(request), Ok(Some(path))) => self.restore_to(ui, request, path),
+            (Picker::Restore(request), Ok(Some(path))) => self.restore_to(ui, *request, path),
             (Picker::Restore(_), Ok(None)) => self.open_trash(ui),
             (
                 Picker::Image {
@@ -588,7 +590,19 @@ impl Fenlune {
                 if matches!(task.after, After::CloseAll(_)) && self.tabs.pages.len() > 1 {
                     copy.after = After::Stay;
                 }
-                self.flow = Flow::Conflict(files::Conflict::new(path, copy));
+                // 另存目标或链接指向已变时，不把它当作原文稿覆盖。
+                let overwrite = match err {
+                    FileError::Changed(disk)
+                        if self.tabs.get(task.id).is_some_and(|tab| {
+                            tab.document.path.as_ref() == Some(&path)
+                                && tab.document.target() == Some(&disk.target)
+                        }) && disk.is_text() =>
+                    {
+                        Some(disk)
+                    }
+                    _ => None,
+                };
+                self.flow = Flow::Conflict(files::Conflict::new(path, copy, overwrite));
             }
             FileError::AlreadyOpen => self.flow = Flow::Notice(FileError::AlreadyOpen.to_string()),
             err => self.flow = Flow::Notice(format!("保存失败，当前内容已保留。\n{err}")),

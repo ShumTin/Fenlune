@@ -13,6 +13,8 @@ use crate::workflow::{Flow, Picker};
 
 use super::{menu, sidebar, wait_for_files};
 
+mod batch;
+
 fn bin(h: &mut Harness<Fenlune>) {
     h.click(Role::Button, "Fenlune 回收站");
     wait_for_files(h);

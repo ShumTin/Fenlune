@@ -195,7 +195,7 @@ impl Outline {
                             selected: Some(i) == current,
                             dirty: false,
                         };
-                        if item.show(ui).is_some() {
+                        if item.show(ui, None).is_some() {
                             jump = Some(i);
                         }
                     });

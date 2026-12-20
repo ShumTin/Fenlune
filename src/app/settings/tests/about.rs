@@ -35,11 +35,11 @@ fn searching_for_copy_prefers_the_command_while_copy_version_finds_the_product()
 #[test]
 fn about_centers_the_product_and_copies_only_the_running_version() {
     let root = tempdir().unwrap();
-    for (scale, edition, label) in [
-        (1., Edition::Portable, "便携版"),
-        (1.25, Edition::Installed, "安装版"),
-        (1.5, Edition::Portable, "便携版"),
-        (2., Edition::Installed, "安装版"),
+    for (scale, edition) in [
+        (1., Edition::Portable),
+        (1.25, Edition::Installed),
+        (1.5, Edition::Portable),
+        (2., Edition::Installed),
     ] {
         let mut h = panel_at_scale(root.path(), scale);
         h.app.edition = edition;
@@ -58,10 +58,11 @@ fn about_centers_the_product_and_copies_only_the_running_version() {
         assert!(title.rect().bottom() <= version.rect().y);
         assert!(version.rect().right() < copy.rect().x);
         assert!(bottom.rect().bottom() < SIZE.1);
-        assert!(h.all(Role::Label).iter().any(|entry| {
-            entry
-                .name()
-                .is_some_and(|name| name.starts_with(label) && name.contains(" · "))
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        h.get(Role::Label, "Windows x64");
+        assert!(h.all(Role::Label).iter().all(|entry| {
+            let name = entry.name().unwrap_or_default();
+            !name.contains("安装版") && !name.contains("便携版")
         }));
         assert!(h.find(Role::Label, "Markdown 文件关联").is_none());
         let output = h.click(Role::Button, "复制版本号");

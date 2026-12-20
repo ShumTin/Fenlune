@@ -367,13 +367,12 @@ impl Binding {
     }
 }
 
-// 只有焦点在文件行、用户没有把这组按键指定给其他命令时，才打开侧栏菜单。
-pub(crate) fn sidebar_menu_pressed(ui: &Ui<'_>) -> bool {
-    let menu = Shortcut::new(Key::F10).shift();
-    ui.shortcut_pressed(menu)
+// 文件行的临时快捷键让位于用户自行指定的命令。
+pub(crate) fn sidebar_pressed(ui: &Ui<'_>, key: Shortcut) -> bool {
+    ui.shortcut_pressed(key)
         && !Binding::all()
             .iter()
-            .any(|action| action.key(ui) == Some(menu))
+            .any(|action| action.key(ui) == Some(key))
 }
 
 fn keymap(entries: &[(Binding, Option<Shortcut>)]) -> Keymap {

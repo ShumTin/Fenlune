@@ -120,6 +120,6 @@ fn main() -> Result<(), cpui::Error> {
     }
     let app = launch_with_data(path, DataRoot::current());
     #[cfg(windows)]
-    let app = app.enable_updates();
+    let app = app.enable_updates().enable_default_prompt();
     cpui::run(window_options(&app), app)
 }

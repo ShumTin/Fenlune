@@ -15,6 +15,8 @@ use crate::Edition;
 use super::registry::{Changes, Entry};
 use super::{Association, Registry, Status, read_record};
 
+mod markdown;
+
 // 只在测试进程的私有配置单元里写入样本，不改动当前用户的注册表。
 pub(super) struct Hive(pub(super) HKEY);
 

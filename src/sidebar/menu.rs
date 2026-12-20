@@ -2,7 +2,7 @@ use cpui::{Response, Ui};
 
 use crate::style::{Icon, popup};
 
-use super::{Entry, EntryKind, FileAction, ItemAction, SideAction, Sidebar};
+use super::{Entry, EntryKind, FileAction, ItemAction, RenameFocus, SideAction, Sidebar};
 
 pub(crate) const FILE_MENU: &str = "sidebar-file-menu";
 
@@ -25,6 +25,7 @@ impl Sidebar {
         let choice = choice?;
         ui.close_dialog(FILE_MENU);
         match choice {
+            ItemAction::Rename(_) => Some(SideAction::Rename(entry.clone(), RenameFocus::Row)),
             ItemAction::Open => Some(SideAction::Open(entry.path.clone())),
             ItemAction::File(action) => Some(SideAction::File(entry.path.clone(), action)),
             ItemAction::Create => Some(SideAction::Create(entry.path.clone())),
@@ -85,7 +86,7 @@ impl EntryKind {
 
     fn file_commands(self, ui: &mut Ui<'_>) -> Option<ItemAction> {
         if Icon::PENCIL.menu(ui, "重命名").clicked() {
-            return Some(ItemAction::File(FileAction::Rename));
+            return Some(ItemAction::Rename(RenameFocus::Editor));
         }
         if Icon::COPY.menu(ui, "复制路径").clicked() {
             return Some(ItemAction::File(FileAction::CopyPath));

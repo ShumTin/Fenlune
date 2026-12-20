@@ -43,12 +43,13 @@ pub(crate) enum FileError {
     InvalidName,
     NameTaken,
     Conflict,
+    Changed(Snapshot),
     Io(io::Error),
 }
 
 impl FileError {
     pub fn is_conflict(&self) -> bool {
-        matches!(self, Self::Conflict)
+        matches!(self, Self::Conflict | Self::Changed(_))
     }
 }
 
@@ -65,7 +66,7 @@ impl fmt::Display for FileError {
             Self::AlreadyOpen => f.write_str("目标文件已在另一个标签中打开，请选择其他路径。"),
             Self::InvalidName => f.write_str("请输入有效的文件名，不能包含路径或文件名禁用字符。"),
             Self::NameTaken => f.write_str("该名称已被使用，请换一个名称。"),
-            Self::Conflict => {
+            Self::Conflict | Self::Changed(_) => {
                 f.write_str("原文件已被其他程序修改、移动或删除。为避免覆盖，请另存为其他文件。")
             }
             Self::Io(error) => write!(f, "文件操作失败。{error}"),
@@ -115,7 +116,7 @@ impl Format {
 }
 
 // 磁盘基线保留原始字节，能发现仅有 BOM 或换行方式不同的外部改动。
-#[derive(PartialEq)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct Snapshot {
     pub target: PathBuf,
     bytes: Vec<u8>,
@@ -144,6 +145,10 @@ impl Snapshot {
             self.target = renamed;
         }
         Ok(())
+    }
+
+    pub(crate) fn is_text(&self) -> bool {
+        !self.bytes.contains(&0) && str::from_utf8(&self.bytes).is_ok()
     }
 
     pub fn decode(&self) -> Result<(String, Format), FileError> {
@@ -195,6 +200,11 @@ fn verify(target: &Path, original: &Snapshot) -> Result<(), FileError> {
     }
     match fs::read(target) {
         Ok(bytes) if bytes == original.bytes => Ok(()),
+        // 把冲突时实际读到的版本交给确认框，用户决定后还要逐字节比对。
+        Ok(bytes) => Err(FileError::Changed(Snapshot {
+            target: target.to_owned(),
+            bytes,
+        })),
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error.into()),
         _ => Err(FileError::Conflict),
     }
@@ -218,6 +228,13 @@ pub(crate) struct Destination {
 }
 
 impl Destination {
+    pub(crate) fn existing(snapshot: Snapshot) -> Self {
+        Self {
+            target: snapshot.target.clone(),
+            original: Some(snapshot),
+        }
+    }
+
     pub fn capture(target: PathBuf) -> io::Result<Self> {
         let original = match Snapshot::read(&target) {
             Ok(snapshot) => Some(snapshot),

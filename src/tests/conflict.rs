@@ -80,7 +80,7 @@ fn another_instance_can_save_and_inspection_does_not_adopt_its_baseline() {
     h.key(Key::Redo);
     h.shortcut(Shortcut::command('s'));
     h.settle();
-    h.get(Role::Dialog, "已停止覆盖");
+    h.get(Role::Dialog, "文件已被修改");
     assert_eq!(fs::read(&original).unwrap(), saved);
     inspect(&mut h);
     h.click(Role::Button, "另存为…");
@@ -91,6 +91,72 @@ fn another_instance_can_save_and_inspection_does_not_adopt_its_baseline() {
     );
     assert_eq!(fs::read(&original).unwrap(), saved);
     assert_eq!(h.app.tabs.current().document.path.as_ref(), Some(&copy));
+    assert!(!h.app.tabs.current().document.dirty());
+}
+
+#[test]
+fn overwrite_requires_the_exact_version_confirmed_and_resets_the_baseline() {
+    let root = tempdir().unwrap();
+    let path = root.path().join("保留格式.md");
+    fs::write(&path, "\u{feff}正文\r\n第二行").unwrap();
+    let mut h = editing(&path);
+    fs::write(&path, "外部内容").unwrap();
+    h.shortcut(Shortcut::command('s'));
+    h.settle();
+    h.get(Role::Button, "覆盖");
+    fs::write(&path, "再次修改").unwrap();
+    h.click(Role::Button, "覆盖");
+    h.settle();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "再次修改");
+    assert!(h.app.tabs.current().document.dirty());
+    h.get(Role::Dialog, "文件已被修改");
+    h.click(Role::Button, "覆盖");
+    h.settle();
+    assert!(matches!(h.app.flow, Flow::Idle));
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "\u{feff}正文新\r\n第二行"
+    );
+    assert!(!h.app.tabs.current().document.dirty());
+    h.type_text("续");
+    h.shortcut(Shortcut::command('s'));
+    h.settle();
+    assert_eq!(
+        fs::read_to_string(path).unwrap(),
+        "\u{feff}正文新续\r\n第二行"
+    );
+}
+
+#[test]
+fn overwrite_after_inspection_preserves_later_edits_and_missing_files() {
+    let root = tempdir().unwrap();
+    let path = root.path().join("查看后覆盖.md");
+    fs::write(&path, "原文").unwrap();
+    let mut h = editing(&path);
+    fs::write(&path, "变化").unwrap();
+    h.shortcut(Shortcut::command('s'));
+    inspect(&mut h);
+    assert_eq!(disk_text(&h), "变化");
+    fs::write(&path, "尚未看到的版本").unwrap();
+    h.click(Role::Button, "覆盖");
+    h.settle();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "尚未看到的版本");
+    inspect(&mut h);
+    assert_eq!(disk_text(&h), "尚未看到的版本");
+    fs::rename(&path, root.path().join("已移走.md")).unwrap();
+    h.click(Role::Button, "覆盖");
+    h.settle();
+    assert!(!path.exists());
+    assert!(h.find(Role::Button, "覆盖").is_none());
+    assert!(h.app.tabs.current().document.dirty());
+    h.click(Role::Button, "取消");
+    h.settle();
+    fs::write(&path, "再次修改").unwrap();
+    h.shortcut(Shortcut::command('s'));
+    inspect(&mut h);
+    h.click(Role::Button, "覆盖");
+    h.settle();
+    assert_eq!(fs::read_to_string(path).unwrap(), "原文新");
     assert!(!h.app.tabs.current().document.dirty());
 }
 
@@ -112,6 +178,7 @@ fn missing_or_unreadable_disk_file_still_allows_saving_a_copy() {
             .any(|n| n.name().is_some_and(|s| s.contains("已移动或删除")))
     );
     assert!(!path.exists());
+    assert!(h.find(Role::Button, "覆盖").is_none());
     h.click(Role::Button, "返回");
     fs::write(&path, [0xff, 0xfe]).unwrap();
     inspect(&mut h);
@@ -169,7 +236,7 @@ fn dialog_fits(h: &Harness<Fenlune>, title: &str, first: &str) {
         "{rect:?}"
     );
     let mut end = rect.x;
-    for button in [first, "取消", "另存为…"] {
+    for button in [first, "取消", "覆盖", "另存为…"] {
         let pos = h.get(Role::Button, button).rect();
         assert!(
             pos.x > end && pos.right() < rect.right() && pos.bottom() < rect.bottom(),
@@ -200,7 +267,7 @@ fn long_names_and_read_only_preview_fit_the_smallest_window_and_escape_is_safe()
             fs::write(&path, &content).unwrap();
             h.shortcut(Shortcut::command('s'));
             h.settle();
-            dialog_fits(&h, "已停止覆盖", "查看磁盘内容");
+            dialog_fits(&h, "文件已被修改", "查看磁盘内容");
             inspect(&mut h);
             let field = h.get(Role::MultilineTextInput, "磁盘上的文稿");
             assert!(field.rect().h >= 36.);
@@ -238,6 +305,7 @@ fn new_and_changed_destinations_are_protected_while_waiting_for_normalization() 
         h.click(Role::Button, "统一并保存");
         inspect(&mut h);
         assert_eq!(disk_text(&h), external);
+        assert!(h.find(Role::Button, "覆盖").is_none());
         h.click(Role::Button, "取消");
         h.settle();
         let doc = &h.app.tabs.current().document;

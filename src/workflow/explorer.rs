@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 
 use cpui::{Ui, Waker};
 #[cfg(windows)]
+use fenlune::integration::{Association, Status};
+#[cfg(windows)]
 use windows_sys::Win32::System::Com::{CoInitialize, CoTaskMemFree, CoUninitialize};
 #[cfg(windows)]
 use windows_sys::Win32::UI::Shell::{
@@ -38,6 +40,20 @@ impl Reveal {
     #[cfg(windows)]
     pub(crate) fn defaults(waker: Waker, edition: fenlune::Edition) -> Result<Self, String> {
         Self::start(waker, move || {
+            // 只有用户主动点击设为默认才补齐候选。已有其他副本时须先确认重新登记。
+            let app = Association::current(edition)?;
+            match app.status().map_err(|err| err.to_string())? {
+                Status::Registered => {}
+                Status::Other(_) => {
+                    return Err(
+                        "已登记其他位置的 Fenlune。请先在「设置 → 文件管理」重新登记当前程序。"
+                            .into(),
+                    );
+                }
+                Status::Available | Status::Incomplete => {
+                    app.register().map_err(|err| err.to_string())?
+                }
+            }
             open_target(edition.defaults_uri().as_ref())
                 .map_err(|_| "请在 Windows 设置的「默认应用」中搜索 .md。".into())
         })

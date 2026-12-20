@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use cpui::Ui;
 
 use crate::app::Fenlune;
+use crate::document::SavePath;
 use crate::file::{Format, Snapshot};
 use crate::style::{popup, tooltip};
 use crate::workflow::{Picker, Save};
@@ -15,6 +16,7 @@ const CONFLICT: &str = "save-conflict";
 pub(crate) struct Conflict {
     path: PathBuf,
     task: Save,
+    overwrite: Option<Snapshot>,
     disk: Option<Result<(String, Format), String>>,
 }
 
@@ -22,14 +24,16 @@ enum Action {
     Inspect,
     Back,
     Cancel,
+    Overwrite,
     SaveAs,
 }
 
 impl Conflict {
-    pub(crate) fn new(path: PathBuf, task: Save) -> Self {
+    pub(crate) fn new(path: PathBuf, task: Save, overwrite: Option<Snapshot>) -> Self {
         Self {
             path,
             task,
+            overwrite,
             disk: None,
         }
     }
@@ -40,12 +44,15 @@ impl Conflict {
         }
         let title = if self.disk.is_some() {
             "磁盘内容（只读）"
+        } else if self.overwrite.is_some() {
+            "文件已被修改"
         } else {
             "已停止覆盖"
         };
         let extra = (ui.theme().text_scale - 1.).max(0.);
-        let inspect = if ui.window_size().0 < 490. && extra > 0.6 {
-            "查看磁盘"
+        let compact = ui.window_size().0 < 430. + 235. * extra;
+        let inspect = if compact {
+            "查看"
         } else {
             "查看磁盘内容"
         };
@@ -74,6 +81,10 @@ impl Conflict {
                     other => {
                         let message = match other {
                             Some(Err(reason)) => reason.as_str(),
+                            _ if self.overwrite.is_some() && compact => "覆盖将替换磁盘内容。",
+                            _ if self.overwrite.is_some() => {
+                                "覆盖将用当前稿替换磁盘内容。另存为可保留两个版本。"
+                            }
                             _ if height < 72. && extra > 0.5 => "文件有变动，当前稿已保留。",
                             _ => "文件已被修改、移动或删除。取消后可继续编辑当前稿。",
                         };
@@ -82,44 +93,49 @@ impl Conflict {
                         });
                     }
                 }
-                ui.row().w_fill().gap(8).items_center().children(|ui| {
-                    if self.disk.is_some() {
-                        if ui.button("返回").outline().clicked() {
-                            return Some(Action::Back);
+                ui.row()
+                    .w_fill()
+                    .gap(if compact { 4 } else { 8 })
+                    .items_center()
+                    .children(|ui| {
+                        if self.disk.is_some() {
+                            if ui.button("返回").outline().clicked() {
+                                return Some(Action::Back);
+                            }
+                        } else if ui
+                            .button(inspect)
+                            .ghost()
+                            .aria_label("查看磁盘内容")
+                            .clicked()
+                        {
+                            return Some(Action::Inspect);
                         }
-                    } else if ui
-                        .button(inspect)
-                        .ghost()
-                        .aria_label("查看磁盘内容")
-                        .clicked()
-                    {
-                        return Some(Action::Inspect);
-                    }
-                    ui.spacer();
-                    if ui.button("取消").outline().clicked() {
-                        return Some(Action::Cancel);
-                    }
-                    ui.button("另存为…")
-                        .primary()
-                        .clicked()
-                        .then_some(Action::SaveAs)
-                })
+                        ui.spacer();
+                        if ui.button("取消").outline().clicked() {
+                            return Some(Action::Cancel);
+                        }
+                        if self.overwrite.is_some() && ui.button("覆盖").outline().clicked() {
+                            return Some(Action::Overwrite);
+                        }
+                        ui.button(if compact { "另存为" } else { "另存为…" })
+                            .aria_label("另存为…")
+                            .primary()
+                            .clicked()
+                            .then_some(Action::SaveAs)
+                    })
             })
             .flatten()
     }
 }
 
-fn read_disk(path: &Path) -> Result<(String, Format), String> {
-    let snapshot = Snapshot::read(path).map_err(|err| {
+fn read_disk(path: &Path) -> Result<Snapshot, String> {
+    Snapshot::read(path).map_err(|err| {
         if err.kind() == io::ErrorKind::NotFound {
             "原文件已移动或删除，无法查看。当前稿仍可另存为新文件。".to_owned()
         } else {
             format!("无法读取磁盘文件。\n{err}")
         }
-    })?;
-    snapshot
-        .decode()
-        .map_err(|_| "磁盘文件不是有效的 UTF-8 文本，当前稿已保留。".to_owned())
+    })
 }
 
 impl Fenlune {
@@ -136,16 +152,38 @@ impl Fenlune {
         match action {
             Some(Action::Inspect) => {
                 ui.close_dialog(CONFLICT);
-                let mut request = Conflict::new(conflict.path.clone(), conflict.task);
+                let mut request = Conflict::new(conflict.path.clone(), conflict.task, None);
+                let target = conflict.overwrite.take().map(|disk| disk.target);
                 self.run_file_task(ui, ReturnTo::Editor, move || {
-                    // 快照只用于本次查看，不更新编辑器或下一次保存使用的磁盘基线。
-                    request.disk = Some(read_disk(&request.path));
+                    // 查看后只允许覆盖刚看到的版本，取消不会改变编辑器的磁盘基线。
+                    request.disk = Some(read_disk(&request.path).and_then(|snapshot| {
+                        let text = snapshot.decode().map_err(|_| {
+                            "磁盘文件不是有效的 UTF-8 文本，当前稿已保留。".to_owned()
+                        })?;
+                        if target.as_ref() == Some(&snapshot.target) && snapshot.is_text() {
+                            request.overwrite = Some(snapshot);
+                        }
+                        Ok(text)
+                    }));
                     Ok(FileResult::Inspected(request))
                 });
             }
             Some(Action::Back) => {
                 conflict.disk = None;
                 ui.request_repaint();
+            }
+            Some(Action::Overwrite) => {
+                let Some(disk) = conflict.overwrite.take() else {
+                    return;
+                };
+                let save = SavePath::overwrite(conflict.path.clone(), disk);
+                let task = conflict.task;
+                ui.close_dialog(CONFLICT);
+                self.flow = Flow::Idle;
+                self.write(ui, save, task);
+                if matches!(self.flow, Flow::Conflict(_)) {
+                    ui.toast("磁盘文件再次变动，未覆盖。").warning();
+                }
             }
             Some(Action::SaveAs) => {
                 let task = conflict.task;

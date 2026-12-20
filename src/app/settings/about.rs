@@ -102,22 +102,17 @@ fn logo(ui: &mut Ui<'_>, size: f32) {
     }
 }
 
-fn platform(edition: Option<Edition>) -> String {
-    let system = match (std::env::consts::OS, std::env::consts::ARCH) {
+fn platform() -> String {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
         ("windows", "x86_64") => "Windows x64".to_owned(),
         ("windows", "aarch64") => "Windows ARM64".to_owned(),
         (system, arch) => format!("{system} · {arch}"),
-    };
-    match edition {
-        Some(Edition::Portable) => format!("便携版 · {system}"),
-        Some(Edition::Installed) => format!("安装版 · {system}"),
-        None => system,
     }
 }
 
 impl Panel {
     pub(super) fn about(&mut self, ui: &mut Ui<'_>, data: Option<(&Path, Edition)>) {
-        self.product(ui, data.map(|(_, edition)| edition));
+        self.product(ui);
         #[cfg(windows)]
         {
             self.update_rows(ui, data);
@@ -126,7 +121,7 @@ impl Panel {
         self.links(ui);
     }
 
-    fn product(&mut self, ui: &mut Ui<'_>, edition: Option<Edition>) {
+    fn product(&mut self, ui: &mut Ui<'_>) {
         let colors = Palette::get(ui);
         let highlight = ui.theme().selection;
         let compact = ui.window_size().1 < 500.;
@@ -157,7 +152,7 @@ impl Panel {
                             ui.toast("已复制版本号");
                         }
                     });
-                ui.text(platform(edition))
+                ui.text(platform())
                     .text_size(HINT_SIZE)
                     .text_color(colors.muted);
             });

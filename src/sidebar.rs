@@ -3,7 +3,9 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf, absolute};
 
-use cpui::{Key, Response, Theme, Ui};
+use cpui::{Key, Response, Shortcut, Theme, Ui};
+
+use crate::app::shortcuts::sidebar_pressed;
 
 use crate::chrome::{self, TabInfo};
 use crate::file::is_markdown;
@@ -14,6 +16,8 @@ use self::fold::Fold;
 pub(crate) use self::menu::FILE_MENU;
 use self::outline::Outline;
 use self::recent::Recent;
+use self::rename::Rename;
+pub(crate) use self::rename::RenameFocus;
 use self::session::FolderSession;
 pub(crate) use self::splitter::Splitter;
 
@@ -22,6 +26,7 @@ mod fold;
 mod menu;
 mod outline;
 mod recent;
+mod rename;
 mod session;
 mod splitter;
 #[cfg(test)]
@@ -60,6 +65,7 @@ impl Default for FileGroups {
 
 pub(crate) enum SideAction {
     Menu(Entry),
+    Rename(Entry, RenameFocus),
     Open(PathBuf),
     File(PathBuf, FileAction),
     Trash,
@@ -70,7 +76,6 @@ pub(crate) enum SideAction {
 }
 
 pub(crate) enum FileAction {
-    Rename,
     CopyPath,
     Reveal,
     History,
@@ -96,6 +101,7 @@ enum EntryKind {
 
 enum ItemAction {
     Menu,
+    Rename(RenameFocus),
     Open,
     Create,
     CloseFolder,
@@ -153,6 +159,7 @@ pub(crate) struct Sidebar {
     pub(crate) section: Section,
     groups: FileGroups,
     recent: Recent,
+    rename: Option<Rename>,
     session: FolderSession,
     entries: Vec<Entry>,
     fold: Option<Fold>,
@@ -309,7 +316,13 @@ impl Sidebar {
         ui.column().fill().bg(colors.chrome).children(|ui| {
             self.header(ui);
             ui.column().fill().children(|ui| match self.section {
-                Section::Files => ui.key("files", |ui| self.files(ui, tabs, active)),
+                Section::Files => {
+                    let mut rename = self.rename.take();
+                    let action =
+                        ui.key("files", |ui| self.files(ui, tabs, active, rename.as_mut()));
+                    self.rename = rename;
+                    action
+                }
                 Section::Outline => ui.key(("outline", active), |ui| {
                     self.outline
                         .show(ui, tabs, (active, revision), caret, outline)
@@ -318,7 +331,13 @@ impl Sidebar {
         })
     }
 
-    fn files(&mut self, ui: &mut Ui<'_>, tabs: &[TabInfo<'_>], active: u64) -> Option<SideAction> {
+    fn files(
+        &mut self,
+        ui: &mut Ui<'_>,
+        tabs: &[TabInfo<'_>],
+        active: u64,
+        mut rename: Option<&mut Rename>,
+    ) -> Option<SideAction> {
         self.prepare_folder_state(ui);
         let room = ui.window_size().1.floor() - chrome::HEIGHT - HEADER - FOOTER - 1.;
         let row = file_row_height(ui.theme());
@@ -347,7 +366,7 @@ impl Sidebar {
                     .overflow_hidden()
                     .disabled(!self.groups.recent_open)
                     .pb(6. * recent_share)
-                    .children(|ui| self.recent_files(ui, tabs, active))
+                    .children(|ui| self.recent_files(ui, tabs, active, rename.as_deref_mut()))
             })
         } else {
             None
@@ -385,7 +404,7 @@ impl Sidebar {
                     .h(folder_height)
                     .overflow_hidden()
                     .disabled(!self.groups.folders_open)
-                    .children(|ui| self.folders(ui, tabs, active))
+                    .children(|ui| self.folders(ui, tabs, active, rename))
             } else {
                 None
             };
@@ -413,6 +432,7 @@ impl Sidebar {
         ui: &mut Ui<'_>,
         tabs: &[TabInfo<'_>],
         active: u64,
+        mut rename: Option<&mut Rename>,
     ) -> Option<SideAction> {
         let mut action = None;
         ui.list(self.recent.paths.len())
@@ -420,13 +440,18 @@ impl Sidebar {
             .row_height(FILE_ROW)
             .show(|ui, row| {
                 let path = &self.recent.paths[row];
-                match show_path(ui, path, 0, EntryKind::Recent, tabs, active) {
-                    Some(ItemAction::Menu) => {
-                        action = Some(SideAction::Menu(Entry {
-                            path: path.clone(),
-                            kind: EntryKind::Recent,
-                            depth: 0,
-                        }))
+                let entry = || Entry {
+                    path: path.clone(),
+                    kind: EntryKind::Recent,
+                    depth: 0,
+                };
+                let edit = rename
+                    .as_deref_mut()
+                    .filter(|edit| edit.matches(path, EntryKind::Recent, 0));
+                match show_path(ui, path, 0, EntryKind::Recent, tabs, active, edit) {
+                    Some(ItemAction::Menu) => action = Some(SideAction::Menu(entry())),
+                    Some(ItemAction::Rename(focus)) => {
+                        action = Some(SideAction::Rename(entry(), focus))
                     }
                     Some(ItemAction::Open) => action = Some(SideAction::Open(path.clone())),
                     Some(ItemAction::File(command)) => {
@@ -443,6 +468,7 @@ impl Sidebar {
         ui: &mut Ui<'_>,
         tabs: &[TabInfo<'_>],
         active: u64,
+        mut rename: Option<&mut Rename>,
     ) -> Option<SideAction> {
         // 默认每层缩进 16，窄栏或大字时为深层文件名留出空间。
         let name_width = 4. * ui.theme().font_size;
@@ -451,12 +477,16 @@ impl Sidebar {
         let (index, clicked) = self.tree_rows(ui, |ui, entry| {
             let indent = step * entry.depth.min(TREE_LEVELS);
             ui.key(entry.depth, |ui| {
-                show_path(ui, &entry.path, indent, entry.kind, tabs, active)
+                let edit = rename
+                    .as_deref_mut()
+                    .filter(|edit| edit.matches(&entry.path, entry.kind, entry.depth));
+                show_path(ui, &entry.path, indent, entry.kind, tabs, active, edit)
             })
         })?;
         let entry = &self.entries[index];
         match clicked {
             ItemAction::Menu => Some(SideAction::Menu(entry.clone())),
+            ItemAction::Rename(focus) => Some(SideAction::Rename(entry.clone(), focus)),
             ItemAction::CloseFolder => {
                 self.close_folder(index);
                 ui.request_repaint();
@@ -524,6 +554,7 @@ fn show_path(
     kind: EntryKind,
     tabs: &[TabInfo<'_>],
     active: u64,
+    rename: Option<&mut Rename>,
 ) -> Option<ItemAction> {
     let tab = tabs.iter().find(|tab| tab.path == Some(path));
     let name = path
@@ -539,7 +570,7 @@ fn show_path(
         dirty: tab.is_some_and(|tab| tab.dirty),
     };
     // 列表滚动或重排后，相同行号上的另一个文件不能接管已打开的菜单。
-    ui.key(path, |ui| item.show(ui))
+    ui.key(path, |ui| item.show(ui, rename))
 }
 
 struct Item<'a> {
@@ -552,7 +583,7 @@ struct Item<'a> {
 }
 
 impl Item<'_> {
-    fn show(&self, ui: &mut Ui<'_>) -> Option<ItemAction> {
+    fn show(&self, ui: &mut Ui<'_>, mut rename: Option<&mut Rename>) -> Option<ItemAction> {
         let colors = Palette::get(ui);
         let height = match self.kind {
             Some(_) => file_row_height(ui.theme()),
@@ -585,6 +616,12 @@ impl Item<'_> {
         } else {
             self.indent
         };
+        if let Some(edit) = rename.as_deref_mut()
+            && !edit.returning()
+        {
+            edit.input(ui, theme, padding);
+            return None;
+        }
         let (link, row) = ui
             .row()
             .disabled(composing)
@@ -622,9 +659,17 @@ impl Item<'_> {
                 }
                 ui.with_theme(theme, |ui| self.link(ui))
             });
+        if rename.is_some() {
+            ui.focus(&link);
+        }
         if !composing && let Some(kind) = self.kind {
-            if link.focused() && crate::app::shortcuts::sidebar_menu_pressed(ui) {
-                return Some(ItemAction::Menu);
+            if link.focused() {
+                if sidebar_pressed(ui, Shortcut::new(Key::F10).shift()) {
+                    return Some(ItemAction::Menu);
+                }
+                if !folder && sidebar_pressed(ui, Shortcut::new(Key::F2)) {
+                    return Some(ItemAction::Rename(RenameFocus::Row));
+                }
             }
             if (!folder || self.indent == 0)
                 && let Some(menu) = ui.with_theme(ui.theme().with_font_size(13.), |ui| {

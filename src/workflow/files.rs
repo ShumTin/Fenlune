@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
@@ -5,9 +6,9 @@ use std::thread;
 use cpui::Ui;
 
 use crate::app::Fenlune;
-use crate::file::trash::{DeleteMethod, SelectedFile, TrashSettings};
+use crate::file::trash::{DeleteMethod, SelectedFile, TrashItem, TrashSettings};
 use crate::sidebar::{FILE_MENU, FileAction, SideAction};
-use crate::style::{Icon, Palette, popup, tooltip};
+use crate::style::{Icon, popup, tooltip};
 use crate::tabs::Tabs;
 
 use super::{Choice, Flow};
@@ -19,16 +20,8 @@ pub(crate) use self::conflict::Conflict;
 mod bin;
 mod conflict;
 
-const RENAME: &str = "rename-file";
 const DELETE: &str = "delete-file";
 const PENDING: &str = "file-task";
-
-pub(crate) struct Rename {
-    after: ReturnTo,
-    file: SelectedFile,
-    name: String,
-    error: Option<String>,
-}
 
 struct DeletionResult {
     path: PathBuf,
@@ -55,11 +48,13 @@ pub(crate) struct Deletion {
 enum FileResult {
     Inspected(Conflict),
     Listed(TrashDialog),
+    Batch(bin::Completed),
     Deleted(DeletionResult),
     Restored {
         from: PathBuf,
         to: PathBuf,
         warning: Option<String>,
+        pending: VecDeque<TrashItem>,
     },
 }
 
@@ -81,25 +76,6 @@ impl Fenlune {
             FileAction::Reveal => self.show_in_explorer(ui, path),
             FileAction::History => self.show_history(ui, path),
             FileAction::Forget => self.sidebar.forget(&path),
-            FileAction::Rename => {
-                self.flow = match SelectedFile::read(path) {
-                    Ok(file) => {
-                        let name = file
-                            .path
-                            .file_stem()
-                            .unwrap_or_default()
-                            .to_string_lossy()
-                            .into_owned();
-                        Flow::Rename(Rename {
-                            after,
-                            file,
-                            name,
-                            error: None,
-                        })
-                    }
-                    Err(err) => Flow::Notice(format!("无法重命名文件。\n{err}")),
-                };
-            }
             FileAction::Delete => match SelectedFile::read(path) {
                 Ok(file) => self.request_deletion(ui, file, self.tabs.trash.clone(), after),
                 Err(err) => self.flow = Flow::Notice(format!("无法删除文件。\n{err}")),
@@ -151,13 +127,12 @@ impl Fenlune {
     }
 
     pub(super) fn file_prompt(&mut self, ui: &mut Ui<'_>) -> bool {
-        let (key, choice, after) = match &mut self.flow {
+        let (choice, after) = match &mut self.flow {
             Flow::SidebarMenu(_) => {
                 self.sidebar_menu(ui);
                 return true;
             }
-            Flow::Rename(rename) => (RENAME, rename.prompt(ui), rename.after),
-            Flow::Delete(deletion) => (DELETE, deletion.prompt(ui), deletion.after),
+            Flow::Delete(deletion) => (deletion.prompt(ui), deletion.after),
             Flow::Conflict(_) => {
                 self.conflict_prompt(ui);
                 return true;
@@ -172,29 +147,13 @@ impl Fenlune {
             }
             _ => return false,
         };
-        if ui.dialog_dismissed(key) || matches!(choice, Some(Choice::Cancel)) {
-            ui.close_dialog(key);
+        if ui.dialog_dismissed(DELETE) || matches!(choice, Some(Choice::Cancel)) {
+            ui.close_dialog(DELETE);
             self.finish_file_task(ui, after);
         } else if matches!(choice, Some(Choice::Accept)) {
-            match std::mem::take(&mut self.flow) {
-                Flow::Rename(mut rename) => {
-                    match self.tabs.rename_file(&mut rename.file, &rename.name) {
-                        Ok(to) => {
-                            self.sidebar.renamed(&rename.file.path, &to);
-                            self.tabs.current_mut().editor.activate();
-                            ui.close_dialog(RENAME);
-                        }
-                        Err(err) => {
-                            rename.error = Some(err.to_string());
-                            self.flow = Flow::Rename(rename);
-                        }
-                    }
-                }
-                Flow::Delete(deletion) => {
-                    ui.close_dialog(DELETE);
-                    self.start_deletion(ui, deletion);
-                }
-                _ => unreachable!(),
+            if let Flow::Delete(deletion) = std::mem::take(&mut self.flow) {
+                ui.close_dialog(DELETE);
+                self.start_deletion(ui, deletion);
             }
             ui.request_repaint();
         }
@@ -285,13 +244,22 @@ impl Fenlune {
                         .description(path.display());
                 }
             }
-            Ok(FileResult::Restored { from, to, warning }) => {
+            Ok(FileResult::Batch(completed)) => return completed.apply(self, ui),
+            Ok(FileResult::Restored {
+                from,
+                to,
+                warning,
+                pending,
+            }) => {
                 self.sidebar.renamed(&from, &to);
                 self.sidebar.opened(&to);
                 if let Some(warning) = warning {
                     ui.toast(warning).description(to.display()).warning();
                 } else {
                     ui.toast("已恢复文件").description(to.display());
+                }
+                if !pending.is_empty() {
+                    return self.choose_restore_locations(ui, pending);
                 }
             }
             Err(message) => {
@@ -330,53 +298,6 @@ fn delete_target(tabs: &Tabs, file: &SelectedFile) -> Result<Option<u64>, String
         return Ok(Some(tab.id));
     }
     Ok(None)
-}
-
-impl Rename {
-    fn prompt(&mut self, ui: &mut Ui<'_>) -> Option<Choice> {
-        let opening = !ui.is_dialog_open(RENAME);
-        if opening {
-            ui.open_dialog(RENAME);
-        }
-        let extra = (ui.theme().text_scale - 1.).max(0.);
-        let height = (ui.window_size().1 - 208. - 70. * extra).clamp(42., 155.);
-        popup::dialog(ui, RENAME, "重命名文件")
-            .children(|ui| {
-                let muted = Palette::get(ui).muted;
-                ui.scroll().w_fill().max_h(height).children(|ui| {
-                    if let Some(error) = &self.error {
-                        ui.text(error).text_size(13).w_fill();
-                    } else {
-                        ui.text(self.file.path.display())
-                            .text_size(13)
-                            .text_color(muted)
-                            .w_fill();
-                    }
-                });
-                let name = ui
-                    .text_input(&mut self.name)
-                    .aria_label("新文件名")
-                    .w_fill()
-                    .response();
-                if opening {
-                    ui.focus(&name);
-                    ui.select_text(&name, 0..self.name.len());
-                }
-                if name.changed() {
-                    self.error = None;
-                }
-                ui.row().w_fill().gap(8).children(|ui| {
-                    ui.spacer();
-                    if ui.button("取消").outline().clicked() {
-                        return Some(Choice::Cancel);
-                    }
-                    let valid = !self.name.trim().is_empty() && ui.input().preedit.is_empty();
-                    let clicked = ui.button("重命名").primary().disabled(!valid).clicked();
-                    (valid && (clicked || name.submitted())).then_some(Choice::Accept)
-                })
-            })
-            .flatten()
-    }
 }
 
 impl Deletion {
