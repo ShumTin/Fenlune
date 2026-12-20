@@ -1,5 +1,6 @@
+use std::fs;
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use cpui::{FileDialog, FileDialogOutcome, Ui};
 
@@ -208,6 +209,45 @@ pub(crate) fn chosen_path(ui: &Ui<'_>, key: &str) -> Option<Result<Option<PathBu
         FileDialogOutcome::Cancelled => Ok(None),
         _ => Err(()),
     })
+}
+
+fn copy_name(title: &str, suffix: &str) -> String {
+    // Windows 单个文件名最多 255 个 UTF-16 单元。优先保留副本编号和后缀。
+    let mut length = suffix.encode_utf16().count();
+    let mut name = String::new();
+    for ch in title.chars() {
+        length += ch.len_utf16();
+        if length > 255 {
+            break;
+        }
+        name.push(ch);
+    }
+    name.push_str(suffix);
+    name
+}
+
+fn copy_picker(title: &str, origin: &Path, label: &str) -> FileDialog {
+    let extension = origin
+        .extension()
+        .filter(|_| file::is_markdown(origin))
+        .and_then(|ext| ext.to_str())
+        .unwrap_or("md");
+    let picker = FileDialog::save_file().title("另存为");
+    let name = copy_name(title, &format!("（{label}）.{extension}"));
+    // 原目录可能已经移走。仅向系统对话框提供仍可用的本地目录。
+    let Some(parent) = origin
+        .parent()
+        .filter(|dir| matches!(file::local_entry(dir), Ok(Some(kind)) if kind.is_dir()))
+    else {
+        return picker.file_name(name);
+    };
+    let mut suggested = name;
+    let mut number = 2;
+    while fs::symlink_metadata(parent.join(&suggested)).is_ok() {
+        suggested = copy_name(title, &format!("（{label} {number}）.{extension}"));
+        number += 1;
+    }
+    picker.directory(parent).file_name(suggested)
 }
 
 impl Fenlune {
@@ -454,20 +494,27 @@ impl Fenlune {
                 .title(format.label())
                 .file_name(format!("{}.{}", tab.title(), format.extension()))
                 .filter(format.name(), &[format.extension()]),
-            Picker::Save(_) => {
-                let name = if tab.document.path.is_none() {
-                    format!("{}.md", tab.name())
-                } else {
-                    tab.name().to_owned()
-                };
-                FileDialog::save_file().title("另存为").file_name(name)
-            }
+            Picker::Save(_) => match tab.document.recovery_origin() {
+                Some(origin) => copy_picker(tab.name(), origin, "恢复"),
+                None => {
+                    let name = if tab.document.path.is_none() {
+                        format!("{}.md", tab.name())
+                    } else {
+                        tab.name().to_owned()
+                    };
+                    FileDialog::save_file().title("另存为").file_name(name)
+                }
+            },
         };
         if !matches!(request, Picker::Restore(_))
             && let Some(parent) = tab.document.path.as_ref().and_then(|path| path.parent())
         {
             picker = picker.directory(parent);
         }
+        self.show_picker(ui, request, picker);
+    }
+
+    fn show_picker(&mut self, ui: &mut Ui<'_>, request: Picker, mut picker: FileDialog) {
         if matches!(request, Picker::Open | Picker::Save(_)) {
             picker = picker
                 .filter("Markdown", &["md", "markdown", "mdown"])

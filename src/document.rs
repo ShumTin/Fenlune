@@ -66,7 +66,11 @@ impl Document {
         }
     }
 
-    // 恢复稿仅用原位置解析相对图片地址，保存仍须选择新文件。
+    // 原位置只能用于定位资源和建议另存位置，不能作为可直接覆盖的目标。
+    pub(crate) fn recovery_origin(&self) -> Option<&Path> {
+        self.origin.as_deref()
+    }
+
     pub(crate) fn image_base(&self) -> Option<&Path> {
         self.path.as_deref().or(self.origin.as_deref())
     }

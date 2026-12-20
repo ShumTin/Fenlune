@@ -181,7 +181,9 @@ impl Fenlune {
                 } else {
                     self.collapsed = !self.collapsed;
                 }
-                self.tabs.current_mut().editor.activate();
+                if !self.floating {
+                    self.tabs.current_mut().editor.activate();
+                }
             }
         }
     }
@@ -630,8 +632,10 @@ impl Fenlune {
                         side = self.sidebar_panel(ui, width, shown);
                     }
                     ui.key("writing", |ui| {
+                        // 浮动侧栏挡住正文时，Tab 只在可操作的控件之间移动。
                         ui.column()
                             .fill()
+                            .disabled(self.floating)
                             .children(|ui| self.writing_area(ui, previous, reveal, slide_width));
                     });
                 });
@@ -640,6 +644,7 @@ impl Fenlune {
                     let (_, backdrop) = ui.row().fill().bg(shade).children_with_response(|_| {});
                     if !blocked && backdrop.clicked() {
                         self.floating = false;
+                        self.tabs.current_mut().editor.activate();
                     }
                     ui.row()
                         .absolute()

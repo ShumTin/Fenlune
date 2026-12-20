@@ -95,6 +95,71 @@ fn another_instance_can_save_and_inspection_does_not_adopt_its_baseline() {
 }
 
 #[test]
+fn conflict_suggests_an_unused_sibling_without_changing_normal_save_as() {
+    let root = tempdir().unwrap();
+    let path = root.path().join("随记.二稿.MDOWN");
+    fs::write(&path, "\u{feff}正文\r\n结尾").unwrap();
+    let mut h = editing(&path);
+    h.shortcut(Shortcut::command('s').shift());
+    let dialog = &h.output().file_dialog.as_ref().unwrap().1;
+    assert_eq!(dialog.file_name.as_deref(), Some("随记.二稿.MDOWN"));
+    choose_path(&mut h, vec![]);
+    h.settle();
+    fs::write(&path, "磁盘上的新版").unwrap();
+    h.shortcut(Shortcut::command('s'));
+    h.settle();
+    h.click(Role::Button, "另存为…");
+    let dialog = &h.output().file_dialog.as_ref().unwrap().1;
+    assert_eq!(dialog.directory.as_deref(), Some(root.path()));
+    let first = root.path().join(dialog.file_name.as_deref().unwrap());
+    assert!(!first.exists());
+    choose_path(&mut h, vec![]);
+    h.settle();
+    assert!(h.app.tabs.current().document.dirty());
+    fs::write(&first, "已有副本").unwrap();
+    h.shortcut(Shortcut::command('s'));
+    inspect(&mut h);
+    h.click(Role::Button, "另存为…");
+    let dialog = &h.output().file_dialog.as_ref().unwrap().1;
+    let next = root.path().join(dialog.file_name.as_deref().unwrap());
+    assert!(!next.exists());
+    assert_eq!(next.parent(), path.parent());
+    assert_eq!(next.extension(), path.extension());
+    assert!(
+        next.file_stem()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("随记.二稿")
+    );
+    choose_path(&mut h, vec![next.clone()]);
+    h.settle();
+    assert_eq!(fs::read_to_string(next).unwrap(), "\u{feff}正文新\r\n结尾");
+    assert_eq!(fs::read_to_string(first).unwrap(), "已有副本");
+    assert_eq!(fs::read_to_string(path).unwrap(), "磁盘上的新版");
+}
+
+#[test]
+#[cfg(windows)]
+fn conflict_copy_preserves_the_suffix_with_a_maximum_length_unicode_name() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join(format!("{}.md", "🌙".repeat(126)));
+    fs::write(&path, "原文").unwrap();
+    let mut h = editing(&path);
+    fs::write(&path, "外部").unwrap();
+    h.shortcut(Shortcut::command('s'));
+    h.settle();
+    h.click(Role::Button, "另存为…");
+    let dialog = &h.output().file_dialog.as_ref().unwrap().1;
+    let copy = dir.path().join(dialog.file_name.as_deref().unwrap());
+    assert_ne!(copy, path);
+    assert_eq!(copy.extension(), path.extension());
+    choose_path(&mut h, vec![copy.clone()]);
+    h.settle();
+    assert_eq!(fs::read_to_string(copy).unwrap(), "原文新");
+    assert_eq!(fs::read_to_string(path).unwrap(), "外部");
+}
+
+#[test]
 fn overwrite_requires_the_exact_version_confirmed_and_resets_the_baseline() {
     let root = tempdir().unwrap();
     let path = root.path().join("保留格式.md");
@@ -109,7 +174,7 @@ fn overwrite_requires_the_exact_version_confirmed_and_resets_the_baseline() {
     h.settle();
     assert_eq!(fs::read_to_string(&path).unwrap(), "再次修改");
     assert!(h.app.tabs.current().document.dirty());
-    h.get(Role::Dialog, "文件已被修改");
+    h.get(Role::Dialog, "文件再次变动，未覆盖");
     h.click(Role::Button, "覆盖");
     h.settle();
     assert!(matches!(h.app.flow, Flow::Idle));

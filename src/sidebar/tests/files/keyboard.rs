@@ -5,7 +5,7 @@ use cpui_test::{Element, Harness, Role};
 use tempfile::tempdir;
 
 use crate::app::Fenlune;
-use crate::tests::folder_link;
+use crate::tests::{folder_link, select_view};
 use crate::workflow::Flow;
 
 use super::sidebar;
@@ -113,6 +113,40 @@ fn folders_offer_creation_and_only_roots_offer_closing() {
     let path = h.app.tabs.current().document.path.as_deref().unwrap();
     assert_eq!(path.parent(), Some(sub.as_path()));
     assert_eq!(fs::read(path).unwrap(), b"");
+}
+
+#[test]
+fn floating_sidebar_keeps_keyboard_input_out_of_the_covered_document() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("小窗.md");
+    fs::write(&path, "正文").unwrap();
+    for view in [Some("源码视图"), None, Some("分栏模式")] {
+        let mut h = sidebar(Fenlune::start(Some(path.clone())));
+        if let Some(view) = view {
+            select_view(&mut h, view);
+        }
+        h.resize(440, 300);
+        h.settle();
+        h.shortcut(Shortcut::command(Key::End));
+        h.settle();
+        h.click(Role::Button, "切换侧栏");
+        h.move_to((360., 204.));
+        h.settle();
+        let link = h.get(Role::Link, "小窗.md");
+        key(&mut h, Key::Tab);
+        assert_eq!(h.app.tabs.current().document.source, "正文", "{view:?}");
+        reach(&mut h, &link);
+        key(&mut h, Key::F2);
+        assert_eq!(h.focused().unwrap().name(), Some("新文件名"));
+        key(&mut h, Key::Escape);
+        assert_eq!(h.focused().unwrap().id, link.id);
+        key(&mut h, Key::Escape);
+        assert!(h.find(Role::Link, "小窗.md").is_none());
+        h.type_text("继续");
+        h.settle();
+        assert_eq!(h.app.tabs.current().document.source, "正文继续", "{view:?}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "正文");
+    }
 }
 
 #[test]

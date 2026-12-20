@@ -13,6 +13,7 @@ use tempfile::tempdir;
 
 use crate::app::{Edition, Fenlune};
 use crate::data::DataRoot;
+use crate::document::Document;
 use crate::style;
 use crate::tests::choose_path;
 use crate::workflow::Flow;
@@ -105,6 +106,128 @@ fn each_edition_offers_only_its_own_drafts_even_when_both_are_open() {
     let drafts = store::scan(&directory(root));
     assert_eq!(drafts.len(), 1);
     assert_eq!(drafts[0].draft.source, "便携版的未保存内容");
+}
+
+#[test]
+fn saving_a_recovered_file_suggests_a_separate_copy_next_to_its_source() {
+    for suffix in ["md", "mdown", "MARKDOWN"] {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let folder = root.join("文稿 资料");
+        fs::create_dir(&folder).unwrap();
+        let source = folder.join(format!("夜读.二稿.{suffix}"));
+        let original = "\u{feff}第一行\r\n第二行";
+        fs::write(&source, original).unwrap();
+        let mut h = Harness::new(launch(Some(source.clone()), Some(root.to_owned())));
+        h.settle();
+        h.shortcut(Shortcut::command(Key::End));
+        h.type_text("，月亮🌙");
+        checkpoint(&mut h);
+        drop(h);
+
+        let mut h = start(root);
+        h.click(Role::Button, "恢复");
+        h.settle();
+        h.shortcut(Shortcut::command('s'));
+        let dialog = &h.output().file_dialog.as_ref().unwrap().1;
+        assert_eq!(dialog.directory.as_deref(), Some(folder.as_path()));
+        let copy = folder.join(dialog.file_name.as_deref().unwrap());
+        assert_eq!(copy.parent(), Some(folder.as_path()));
+        assert_eq!(copy.extension(), source.extension());
+        assert!(
+            copy.file_stem()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("夜读.二稿")
+        );
+        assert!(!copy.exists());
+        choose_path(&mut h, vec![]);
+        h.settle();
+        assert!(h.app.tabs.current().document.path.is_none());
+        assert!(h.app.tabs.current().document.dirty());
+        assert!(!copy.exists());
+        fs::write(&copy, "已有副本").unwrap();
+        h.shortcut(Shortcut::command('s'));
+        let dialog = &h.output().file_dialog.as_ref().unwrap().1;
+        let other = folder.join(dialog.file_name.as_deref().unwrap());
+        assert!(!other.exists());
+        choose_path(&mut h, vec![other.clone()]);
+        h.settle();
+        assert_eq!(
+            fs::read_to_string(other).unwrap(),
+            format!("{original}，月亮🌙")
+        );
+        assert_eq!(fs::read_to_string(copy).unwrap(), "已有副本");
+        assert_eq!(fs::read_to_string(source).unwrap(), original);
+    }
+}
+
+#[test]
+fn a_renamed_recovery_keeps_its_new_title_and_image_directory_across_another_exit() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let path = root.join("旧稿.mdown");
+    let original = "![月](assets/插图.png)";
+    fs::write(&path, original).unwrap();
+    let mut h = Harness::new(launch(Some(path.clone()), Some(root.to_owned())));
+    h.settle();
+    h.type_text("前言\n\n");
+    checkpoint(&mut h);
+    drop(h);
+
+    let mut h = start(root);
+    h.click(Role::Button, "恢复");
+    h.settle();
+    h.click(Role::TextInput, "文件名");
+    h.key(Key::SelectAll);
+    h.type_text("改名.二稿");
+    h.key(Key::Enter);
+    checkpoint(&mut h);
+    assert_eq!(h.app.tabs.current().name(), "改名.二稿");
+    drop(h);
+
+    let mut h = start(root);
+    h.click(Role::Button, "恢复");
+    h.settle();
+    let tab = h.app.tabs.current();
+    assert_eq!(tab.name(), "改名.二稿");
+    assert!(tab.document.path.is_none());
+    assert_eq!(tab.document.image_base().and_then(Path::parent), Some(root));
+    assert_eq!(tab.document.source, format!("前言\n\n{original}"));
+    h.shortcut(Shortcut::command('s'));
+    let dialog = &h.output().file_dialog.as_ref().unwrap().1;
+    let copy = root.join(dialog.file_name.as_deref().unwrap());
+    assert_eq!(copy.extension(), path.extension());
+    assert!(
+        copy.file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("改名.二稿")
+    );
+    assert!(!root.join("改名.二稿.mdown").exists());
+    assert_eq!(fs::read_to_string(path).unwrap(), original);
+}
+
+#[test]
+fn recovering_outside_an_available_folder_does_not_recreate_it_or_offer_other_file_types() {
+    let dir = tempdir().unwrap();
+    let missing = dir.path().join("已移动");
+    for (suffix, expected) in [("mdown", "mdown"), ("exe", "md")] {
+        let origin = missing.join(format!("湖心.{suffix}"));
+        let draft = Document::recovered("原始正文".into(), Default::default(), Some(origin));
+        let mut h = start(dir.path());
+        h.app.tabs.recover("湖心", draft, 0);
+        h.settle();
+        h.shortcut(Shortcut::command('s'));
+        let dialog = &h.output().file_dialog.as_ref().unwrap().1;
+        assert!(dialog.directory.is_none());
+        let name = Path::new(dialog.file_name.as_deref().unwrap());
+        assert_eq!(name.extension().unwrap(), expected);
+        choose_path(&mut h, vec![]);
+        h.settle();
+        assert!(!missing.exists());
+        assert_eq!(h.app.tabs.current().document.source, "原始正文");
+    }
 }
 
 #[test]

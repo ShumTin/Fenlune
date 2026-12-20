@@ -7,7 +7,7 @@ use crate::app::Fenlune;
 use crate::document::SavePath;
 use crate::file::{Format, Snapshot};
 use crate::style::{popup, tooltip};
-use crate::workflow::{Picker, Save};
+use crate::workflow::{Picker, Save, copy_picker};
 
 use super::{FileResult, Flow, ReturnTo};
 
@@ -18,6 +18,7 @@ pub(crate) struct Conflict {
     task: Save,
     overwrite: Option<Snapshot>,
     disk: Option<Result<(String, Format), String>>,
+    retry_notice: Option<&'static str>,
 }
 
 enum Action {
@@ -35,6 +36,7 @@ impl Conflict {
             task,
             overwrite,
             disk: None,
+            retry_notice: None,
         }
     }
 
@@ -44,6 +46,8 @@ impl Conflict {
         }
         let title = if self.disk.is_some() {
             "磁盘内容（只读）"
+        } else if let Some(notice) = self.retry_notice {
+            notice
         } else if self.overwrite.is_some() {
             "文件已被修改"
         } else {
@@ -181,15 +185,21 @@ impl Fenlune {
                 ui.close_dialog(CONFLICT);
                 self.flow = Flow::Idle;
                 self.write(ui, save, task);
-                if matches!(self.flow, Flow::Conflict(_)) {
-                    ui.toast("磁盘文件再次变动，未覆盖。").warning();
+                if let Flow::Conflict(next) = &mut self.flow {
+                    // 提示留在弹窗内，避免浮层遮住再次查看时的操作按钮。
+                    next.retry_notice = Some("文件再次变动，未覆盖");
                 }
             }
             Some(Action::SaveAs) => {
                 let task = conflict.task;
+                let title = conflict
+                    .path
+                    .file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy();
+                let picker = copy_picker(&title, &conflict.path, "副本");
                 ui.close_dialog(CONFLICT);
-                self.flow = Flow::Idle;
-                self.pick(ui, Picker::Save(task));
+                self.show_picker(ui, Picker::Save(task), picker);
             }
             _ => {}
         }

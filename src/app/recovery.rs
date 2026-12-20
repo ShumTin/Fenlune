@@ -53,6 +53,19 @@ pub(super) struct Recovery {
     writer: Option<Writer>,
 }
 
+fn draft_label(tab: &Tab) -> String {
+    if let Some(path) = &tab.document.path {
+        return path.display().to_string();
+    }
+    let Some(origin) = tab.document.recovery_origin() else {
+        return tab.name().to_owned();
+    };
+    // 已恢复的草稿改名后只更新副本标签，保留相对图片的基准目录和原后缀。
+    let mut label = origin.with_file_name(tab.name());
+    label.add_extension(origin.extension().unwrap_or_else(|| "md".as_ref()));
+    label.display().to_string()
+}
+
 impl Recovery {
     fn new(dir: Option<PathBuf>) -> Self {
         Self {
@@ -83,13 +96,9 @@ impl Recovery {
             if !matches!(copy.state, State::Pending | State::Failed) {
                 continue;
             }
-            let label = tab
-                .document
-                .image_base()
-                .map_or_else(|| tab.name().to_owned(), |p| p.display().to_string());
             let source = &tab.document.source;
             let draft = Draft {
-                label,
+                label: draft_label(tab),
                 source: source.clone(),
                 caret: source.floor_char_boundary(copy.caret.min(source.len())),
                 format: tab.document.format(),
