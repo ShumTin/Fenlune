@@ -189,3 +189,59 @@ fn title_escapes_or_commits_without_inserting_text_in_any_view() {
         assert_eq!(h.app.tabs.current().document.source, "原文");
     }
 }
+
+#[test]
+fn escape_cancels_the_title_before_closing_find() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("原件.md");
+    fs::write(&path, "只读样本").unwrap();
+    let mut h = Harness::new(Fenlune::start(Some(path.clone())));
+    h.resize(1000, 680);
+    h.shortcut(Shortcut::command('f'));
+    h.settle();
+    h.type_text("查找词");
+    h.settle();
+    edit_name(&mut h, "取消这次改名");
+    h.key(Key::Escape);
+    h.settle();
+    assert_eq!(h.app.tabs.current().document.path.as_ref(), Some(&path));
+    assert_eq!(h.get(Role::TextInput, "文件名").node.value(), Some("原件"));
+    assert_eq!(
+        h.get(Role::TextInput, "查找内容").node.value(),
+        Some("查找词")
+    );
+    h.key(Key::Escape);
+    h.settle();
+    assert!(h.find(Role::TextInput, "查找内容").is_none());
+    assert_eq!(fs::read_to_string(path).unwrap(), "只读样本");
+}
+
+#[test]
+fn editing_the_title_after_a_find_hit_leaves_the_body_untouched() {
+    for mode in ["即时", "源码视图", "分栏模式"] {
+        let mut h = draft("首段\n\n原文");
+        h.resize(1000, 680);
+        if mode != "即时" {
+            select_view(&mut h, mode);
+        }
+        h.shortcut(Shortcut::command('f'));
+        h.settle();
+        h.type_text("原文");
+        h.settle();
+        h.get(Role::Label, "1/1");
+        h.click(Role::TextInput, "文件名");
+        h.settle();
+        assert_eq!(h.focused().unwrap().name(), Some("文件名"), "{mode}");
+        h.key(Key::SelectAll);
+        h.type_text("新标题");
+        h.key(Key::Enter);
+        h.settle();
+        assert_eq!(h.app.tabs.current().name(), "新标题", "{mode}");
+        assert_eq!(
+            h.app.tabs.current().document.source,
+            "首段\n\n原文",
+            "{mode}"
+        );
+        h.get(Role::Label, "1/1");
+    }
+}

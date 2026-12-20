@@ -28,15 +28,22 @@ fn local_drive(path: &Path) -> bool {
     )
 }
 
-// 文稿中的路径未经用户逐一确认。检查和离线输出逐层排除符号链接、联接和远程占位文件。
 pub(crate) fn local_reference(path: &Path) -> io::Result<bool> {
+    match local_entry(path)? {
+        Some(kind) if !kind.is_file() => Err(io::ErrorKind::InvalidData.into()),
+        kind => Ok(kind.is_some()),
+    }
+}
+
+// 拖入路径、文稿检查和离线输出都逐层排除符号链接、联接和远程占位文件。
+pub(crate) fn local_entry(path: &Path) -> io::Result<Option<fs::FileType>> {
     if !local_path(path) {
-        return Ok(false);
+        return Ok(None);
     }
     let full = absolute(path)?;
     #[cfg(windows)]
     if !local_drive(&full) {
-        return Ok(false);
+        return Ok(None);
     }
     let mut current = PathBuf::new();
     for part in full.components() {
@@ -46,17 +53,17 @@ pub(crate) fn local_reference(path: &Path) -> io::Result<bool> {
         }
         let meta = fs::symlink_metadata(&current)?;
         if meta.file_type().is_symlink() {
-            return Ok(false);
+            return Ok(None);
         }
         #[cfg(windows)]
         if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return Ok(false);
+            return Ok(None);
         }
-        if current == full && !meta.is_file() {
-            return Err(io::ErrorKind::InvalidData.into());
+        if current == full {
+            return Ok(Some(meta.file_type()));
         }
     }
-    Ok(full.file_name().is_some())
+    Ok(None)
 }
 
 #[cfg(test)]

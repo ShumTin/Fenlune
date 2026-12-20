@@ -269,3 +269,64 @@ fn reordering_the_recent_list_cannot_retarget_an_open_menu() {
     assert_eq!(fs::read_to_string(first).unwrap(), "保留");
     assert!(h.app.tabs.current().is_start());
 }
+
+#[test]
+fn escape_in_a_delete_confirmation_preserves_the_search() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("保留文稿.md");
+    fs::write(&path, "保留内容").unwrap();
+    let mut h = sidebar(Fenlune::start(Some(path.clone())));
+    h.shortcut(Shortcut::command('f'));
+    h.settle();
+    super::menu(&mut h, "保留文稿.md", "删除");
+    h.get(Role::Dialog, "删除文件");
+    key(&mut h, Key::Escape);
+    assert!(matches!(h.app.flow, Flow::Idle));
+    h.get(Role::TextInput, "查找内容");
+    assert_eq!(fs::read_to_string(path).unwrap(), "保留内容");
+}
+
+#[test]
+fn escape_in_a_floating_sidebar_dismisses_innermost_control_first() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("窄窗.md");
+    fs::write(&path, "正文").unwrap();
+    let mut h = sidebar(Fenlune::start(Some(path.clone())));
+    h.resize(520, 620);
+    h.shortcut(Shortcut::command('f'));
+    h.settle();
+    h.type_text("正文");
+    h.click(Role::Button, "切换侧栏");
+    h.settle();
+    super::menu(&mut h, "窄窗.md", "重命名");
+    h.type_text("保留原件");
+    key(&mut h, Key::Escape);
+    assert!(h.find(Role::TextInput, "新文件名").is_none());
+    h.get(Role::Link, "窄窗.md");
+    key(&mut h, Key::Escape);
+    assert!(h.find(Role::Link, "窄窗.md").is_none());
+    assert_eq!(
+        h.get(Role::TextInput, "查找内容").node.value(),
+        Some("正文")
+    );
+    key(&mut h, Key::Escape);
+    assert!(h.find(Role::TextInput, "查找内容").is_none());
+    assert_eq!(fs::read_to_string(path).unwrap(), "正文");
+}
+
+#[test]
+fn editing_a_sidebar_name_keeps_view_shortcuts_out_of_the_document() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("保留视图.md");
+    fs::write(&path, "文章").unwrap();
+    let mut h = sidebar(Fenlune::start(Some(path.clone())));
+    let view = h.app.tabs.current().editor.view;
+    super::menu(&mut h, "保留视图.md", "重命名");
+    h.type_text("编辑中");
+    h.shortcut(Shortcut::command('e'));
+    h.settle();
+    assert_eq!(h.app.tabs.current().editor.view, view);
+    assert_eq!(h.focused().unwrap().name(), Some("新文件名"));
+    key(&mut h, Key::Escape);
+    assert_eq!(fs::read_to_string(path).unwrap(), "文章");
+}

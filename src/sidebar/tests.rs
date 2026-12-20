@@ -797,10 +797,14 @@ fn first_save_updates_the_open_folder_and_keeps_same_names_distinct() {
     let mut recent: Vec<_> = h
         .all(Role::Link)
         .into_iter()
-        .filter(|link| link.name() == Some("笔记.md") && link.rect().bottom() < top)
+        .filter(|link| link.rect().bottom() < top)
         .collect();
     recent.sort_by(|a, b| a.rect().y.total_cmp(&b.rect().y));
     assert_eq!(recent.len(), 2);
+    let expected = Path::new("海边").join("笔记.md");
+    assert_eq!(recent[0].name(), expected.to_str());
+    let other = dir.path().file_name().unwrap();
+    assert_eq!(recent[1].name(), Path::new(other).join("笔记.md").to_str());
     h.click_at(recent[1].center());
     h.settle();
     assert_eq!(h.app.tabs.current().document.source, "第一篇");

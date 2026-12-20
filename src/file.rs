@@ -13,7 +13,7 @@ pub(crate) mod trash;
 
 pub(crate) use export::{Control, Export, Rendered, StagedExport};
 pub(crate) use fenlune::local_path;
-pub(crate) use local::local_reference;
+pub(crate) use local::{local_entry, local_reference};
 
 pub(crate) fn check_directory(dir: &Path) -> Result<(), &'static str> {
     if !local_path(dir) || !dir.is_dir() {
@@ -26,6 +26,23 @@ pub(crate) fn check_directory(dir: &Path) -> Result<(), &'static str> {
         return Err("文件夹路径不能以空白结尾或包含换行符。");
     }
     Ok(())
+}
+
+// 同名文稿只补足能区分来源的最短路径，普通文件仍只显示文件名。
+pub(crate) fn list_path<'a, 'b>(
+    path: &'a Path,
+    paths: impl Iterator<Item = &'b Path> + Clone,
+) -> &'a Path {
+    for prefix in path.ancestors().skip(1) {
+        let label = path.strip_prefix(prefix).unwrap_or(path);
+        if !paths
+            .clone()
+            .any(|other| other.ends_with(label) && other != path)
+        {
+            return label;
+        }
+    }
+    path
 }
 
 pub(crate) fn is_markdown(path: &Path) -> bool {

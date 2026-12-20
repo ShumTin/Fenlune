@@ -70,7 +70,7 @@ pub(crate) enum SideAction {
     File(PathBuf, FileAction),
     Trash,
     OpenFolder,
-    Create(PathBuf),
+    Create { folder: PathBuf, depth: usize },
     Jump(usize),
     Error(String),
 }
@@ -197,11 +197,6 @@ impl Sidebar {
         self.recent.opened(path);
     }
 
-    fn parent_index(&self, path: &Path) -> Option<usize> {
-        let parent = path.parent()?;
-        self.entries.iter().position(|entry| entry.path == parent)
-    }
-
     pub fn saved_as(&mut self, path: &Path) {
         self.opened(path);
         self.show_in_folder(path);
@@ -209,20 +204,25 @@ impl Sidebar {
 
     fn show_in_folder(&mut self, path: &Path) {
         self.session.invalidate(path);
-        if is_markdown(path)
-            && let Some(index) = self.parent_index(path)
-            && self.entries[index].kind == EntryKind::Expanded
-            && !self.entries.iter().any(|entry| entry.path == path)
-        {
-            self.insert_file(index, path);
+        if !is_markdown(path) {
+            return;
+        }
+        // 子目录也可能单独作为根目录打开。倒序更新所有展开的入口，避免插入后索引错位。
+        for index in (0..self.entries.len()).rev() {
+            let entry = &self.entries[index];
+            if entry.kind == EntryKind::Expanded && Some(entry.path.as_path()) == path.parent() {
+                self.insert_file(index, path);
+            }
         }
     }
 
-    pub fn created(&mut self, path: &Path) -> io::Result<()> {
+    pub fn created(&mut self, path: &Path, depth: usize) -> io::Result<()> {
         self.saved_as(path);
-        if let Some(index) = self.parent_index(path)
-            && self.entries[index].kind == EntryKind::Collapsed
-        {
+        if let Some(index) = self.entries.iter().position(|entry| {
+            entry.depth == depth
+                && entry.kind == EntryKind::Collapsed
+                && Some(entry.path.as_path()) == path.parent()
+        }) {
             self.expand(index)?;
             self.save_folder_state();
         }
@@ -261,6 +261,9 @@ impl Sidebar {
         let key = file.sort_key();
         let mut pos = parent + 1;
         while let Some(next) = self.entries.get(pos) {
+            if next.depth == file.depth && next.path == path {
+                return;
+            }
             if next.depth < file.depth || next.depth == file.depth && next.sort_key() > key {
                 break;
             }
@@ -448,7 +451,8 @@ impl Sidebar {
                 let edit = rename
                     .as_deref_mut()
                     .filter(|edit| edit.matches(path, EntryKind::Recent, 0));
-                match show_path(ui, path, 0, EntryKind::Recent, tabs, active, edit) {
+                let label = &self.recent.labels[row];
+                match show_path(ui, (path, label), 0, EntryKind::Recent, tabs, active, edit) {
                     Some(ItemAction::Menu) => action = Some(SideAction::Menu(entry())),
                     Some(ItemAction::Rename(focus)) => {
                         action = Some(SideAction::Rename(entry(), focus))
@@ -480,7 +484,12 @@ impl Sidebar {
                 let edit = rename
                     .as_deref_mut()
                     .filter(|edit| edit.matches(&entry.path, entry.kind, entry.depth));
-                show_path(ui, &entry.path, indent, entry.kind, tabs, active, edit)
+                let path = &entry.path;
+                let label = path
+                    .file_name()
+                    .unwrap_or(path.as_os_str())
+                    .to_string_lossy();
+                show_path(ui, (path, &label), indent, entry.kind, tabs, active, edit)
             })
         })?;
         let entry = &self.entries[index];
@@ -493,7 +502,7 @@ impl Sidebar {
                 None
             }
             ItemAction::File(command) => Some(SideAction::File(entry.path.clone(), command)),
-            ItemAction::Create => Some(SideAction::Create(entry.path.clone())),
+            ItemAction::Create => Some(entry.create_action()),
             ItemAction::Open if entry.kind == EntryKind::File => {
                 Some(SideAction::Open(entry.path.clone()))
             }
@@ -549,7 +558,7 @@ fn group_header(ui: &mut Ui<'_>, label: &str, open: &mut bool, turn: f32) {
 
 fn show_path(
     ui: &mut Ui<'_>,
-    path: &Path,
+    (path, label): (&Path, &str),
     indent: usize,
     kind: EntryKind,
     tabs: &[TabInfo<'_>],
@@ -557,12 +566,8 @@ fn show_path(
     rename: Option<&mut Rename>,
 ) -> Option<ItemAction> {
     let tab = tabs.iter().find(|tab| tab.path == Some(path));
-    let name = path
-        .file_name()
-        .unwrap_or(path.as_os_str())
-        .to_string_lossy();
     let item = Item {
-        label: &name,
+        label,
         path: Some(path),
         indent,
         kind: Some(kind),
@@ -671,12 +676,10 @@ impl Item<'_> {
                     return Some(ItemAction::Rename(RenameFocus::Row));
                 }
             }
-            if (!folder || self.indent == 0)
-                && let Some(menu) = ui.with_theme(ui.theme().with_font_size(13.), |ui| {
-                    popup::context_menu(ui, &link, |ui| kind.context_menu(ui))
-                        .or_else(|| popup::context_menu(ui, &row, |ui| kind.context_menu(ui)))
-                })
-            {
+            if let Some(menu) = ui.with_theme(ui.theme().with_font_size(13.), |ui| {
+                popup::context_menu(ui, &link, |ui| kind.actions(ui, self.indent).1)
+                    .or_else(|| popup::context_menu(ui, &row, |ui| kind.actions(ui, self.indent).1))
+            }) {
                 return menu;
             }
         }

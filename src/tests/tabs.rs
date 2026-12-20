@@ -926,3 +926,89 @@ fn file_menu_opens_a_document_at_minimum_width_and_keeps_the_draft() {
     assert_eq!(h.app.tabs.current().document.source, "随手记");
     assert!(h.app.tabs.current().document.dirty());
 }
+
+#[test]
+fn the_save_prompt_keeps_every_choice_visible_with_large_text() {
+    let mut h = Harness::with(
+        Setup::new()
+            .size(440, 300)
+            .fonts(style::fonts())
+            .theme(style::light()),
+        Fenlune::with_draft(),
+    );
+    h.ctx.set_text_scale(TextScale::Fixed(2.));
+    for _ in 0..5 {
+        h.type_text("待保存的内容");
+        h.shortcut(Shortcut::command('n'));
+    }
+    h.settle();
+    close_all(&mut h);
+    h.settle();
+    let dialog = h.get(Role::Dialog, "关闭所有标签页前保存？").rect();
+    for action in ["取消", "不保存", "全部保存"] {
+        let button = h.get(Role::Button, action).rect();
+        assert_eq!(dialog.intersect(button), button, "{dialog:?} {action}");
+        assert!(button.bottom() < 300.);
+    }
+    h.click(Role::Button, "取消");
+    h.settle();
+    assert_eq!(
+        h.app
+            .tabs
+            .pages
+            .iter()
+            .filter(|t| t.document.dirty())
+            .count(),
+        5
+    );
+}
+
+#[test]
+fn duplicate_names_are_distinguishable_in_the_tab_list_and_before_discarding() {
+    let dir = tempdir().unwrap();
+    let base = dir.path();
+    let a = Path::new("一月").join("草稿").join("日记.md");
+    let b = Path::new("二月").join("草稿").join("日记.md");
+    let mut h = Harness::new(Fenlune::with_draft());
+    for name in [&a, &b] {
+        let path = base.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "原文").unwrap();
+        open(&mut h, &path);
+        h.type_text("补充");
+        h.settle();
+    }
+    h.click(Role::Button, "所有文稿");
+    h.settle();
+    for name in [&a, &b] {
+        let choice = h.get(Role::MenuItemRadio, name.to_str().unwrap());
+        assert_eq!(choice.node.description(), base.join(name).to_str());
+    }
+    h.click(Role::MenuItemRadio, a.to_str().unwrap());
+    h.settle();
+    assert_eq!(h.app.tabs.current().document.path, Some(base.join(&a)));
+    h.shortcut(Shortcut::command('w'));
+    h.settle();
+    h.get(
+        Role::Label,
+        &format!("{}\n\n不保存将丢失以上 1 个文档的更改。", a.display()),
+    );
+    h.click(Role::Button, "取消");
+    h.settle();
+    close_all(&mut h);
+    h.settle();
+    h.get(
+        Role::Label,
+        &format!(
+            "{}\n{}\n\n不保存将丢失以上 2 个文档的更改。",
+            a.display(),
+            b.display()
+        ),
+    );
+    h.click(Role::Button, "取消");
+    h.settle();
+    for name in [&a, &b] {
+        assert_eq!(fs::read_to_string(base.join(name)).unwrap(), "原文");
+    }
+    assert!(h.app.tabs.pages.iter().all(|tab| tab.document.dirty()));
+}

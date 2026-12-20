@@ -120,6 +120,11 @@ impl Rename {
     }
 
     pub(super) fn input(&mut self, ui: &mut Ui<'_>, theme: Theme, padding: usize) {
+        // 单行输入框按主题里的控件高度布局，保持和原文件行等高，避免末行被列表裁切。
+        let theme = Theme {
+            control_height: theme.row_height,
+            ..theme
+        };
         let field = ui
             .row()
             .w_fill()
@@ -133,7 +138,6 @@ impl Rename {
                     ui.text_input(&mut self.text)
                         .aria_label("新文件名")
                         .w_fill()
-                        .h(theme.row_height)
                         .response()
                 })
             });

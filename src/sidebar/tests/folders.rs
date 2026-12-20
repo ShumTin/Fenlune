@@ -266,10 +266,15 @@ fn closing_a_root_only_forgets_that_tree_even_with_a_dirty_tab() {
     assert!(h.app.tabs.current().document.dirty());
     h.secondary_click(Role::Link, "子目录");
     h.settle();
-    assert!(h.all(Role::MenuItem).is_empty());
+    assert_eq!(h.all(Role::MenuItem).len(), 1);
+    h.get(Role::MenuItem, "新建文件");
+    assert!(h.find(Role::MenuItem, "关闭文件夹").is_none());
+    h.key(cpui::Key::Escape);
+    h.settle();
     h.secondary_click(Role::Link, "文章");
     h.settle();
-    assert_eq!(h.all(Role::MenuItem).len(), 1);
+    assert_eq!(h.all(Role::MenuItem).len(), 2);
+    h.get(Role::MenuItem, "新建文件");
     h.click(Role::MenuItem, "关闭文件夹");
     h.settle();
     assert_eq!(h.app.tabs.current().document.source, before);
@@ -388,4 +393,68 @@ fn a_bad_configuration_directory_does_not_block_folder_browsing() {
         fs::read_to_string(temp.path().join("Fenlune")).unwrap(),
         "占用目录"
     );
+}
+
+#[test]
+fn creating_and_renaming_refresh_every_expanded_copy_of_a_folder() {
+    let temp = tempdir().unwrap();
+    let root = temp.path().join("手记");
+    let nested = root.join("冬天");
+    fs::create_dir_all(&nested).unwrap();
+    let mut app = Fenlune::default();
+    let tree = &mut app.sidebar;
+    tree.add_folder(nested.clone()).unwrap();
+    tree.add_folder(root.clone()).unwrap();
+    tree.expand(2).unwrap();
+    let from = nested.join("雪.md");
+    let to = nested.join("初雪.md");
+    let depths = |tree: &crate::sidebar::Sidebar, path: &Path| {
+        tree.entries
+            .iter()
+            .filter(|e| e.path == path)
+            .map(|e| e.depth)
+            .collect::<Vec<_>>()
+    };
+    fs::write(&from, "冬天").unwrap();
+    tree.created(&from, 1).unwrap();
+    tree.saved_as(&from);
+    assert_eq!(depths(tree, &from), [1, 2]);
+    fs::rename(&from, &to).unwrap();
+    tree.renamed(&from, &to);
+    assert!(depths(tree, &from).is_empty());
+    assert_eq!(depths(tree, &to), [1, 2]);
+    tree.deleted(&to, None);
+    assert!(depths(tree, &to).is_empty());
+    assert_eq!(depths(tree, &nested), [0, 1]);
+}
+
+#[test]
+fn new_file_opens_only_the_clicked_branch_when_roots_overlap() {
+    let temp = tempdir().unwrap();
+    let root = temp.path().join("手记");
+    let nested = root.join("冬天");
+    fs::create_dir_all(&nested).unwrap();
+    let mut app = Fenlune::default();
+    app.sidebar.add_folder(nested.clone()).unwrap();
+    app.sidebar.add_folder(root).unwrap();
+    drop(app.sidebar.collapse(0));
+    let mut h = window(app);
+    h.settle();
+    let winter = h
+        .all(Role::Link)
+        .into_iter()
+        .filter(|row| row.name() == Some("冬天"))
+        .collect::<Vec<_>>();
+    assert_eq!(winter.len(), 2);
+    h.secondary_click_at(winter[1].center());
+    h.settle();
+    assert!(h.find(Role::MenuItem, "关闭文件夹").is_none());
+    h.click(Role::MenuItem, "新建文件");
+    settle_tree(&mut h);
+    let path = h.app.tabs.current().document.path.as_ref().unwrap();
+    assert_eq!(path.parent(), Some(nested.as_path()));
+    assert!(path.is_file());
+    let entries = &h.app.sidebar.entries;
+    assert!(entries[0].kind == EntryKind::Collapsed);
+    assert!(entries.iter().any(|e| e.path == *path && e.depth == 2));
 }

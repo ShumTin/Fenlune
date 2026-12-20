@@ -59,7 +59,7 @@ fn file_creation_during_restore_retries_the_affected_directory() {
     };
     let new_file = root.join("新稿.md");
     fs::write(&new_file, "正文").unwrap();
-    next.sidebar.created(&new_file).unwrap();
+    next.sidebar.created(&new_file, 0).unwrap();
     sender
         .send(Loaded {
             path: root,

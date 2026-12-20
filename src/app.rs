@@ -4,7 +4,7 @@ use cpui::{App, AppControl, Appearance, Frame, Key, Rect, Ui, Waker, Window};
 
 use crate::chrome::{self, SidebarLayout, TitleAction};
 use crate::editor::title::{FileTitle, TitleState};
-use crate::editor::{EditCommand, Gallery, ImageCache, PageMetrics, View};
+use crate::editor::{EditCommand, Gallery, ImageAction, ImageCache, PageMetrics, View};
 use crate::sidebar::{FOOTER, FileAction, Section, SideAction, Sidebar, Splitter};
 use crate::style::{Icon, Palette, ease_out, popup};
 use crate::tabs::{Tab, Tabs};
@@ -39,6 +39,7 @@ pub(crate) const MIN_WINDOW_HEIGHT: f32 = 300.;
 enum DocumentAction {
     Edit(EditCommand),
     OpenLink(String),
+    OpenDropped(Vec<PathBuf>),
     View(View),
     FontSize(i32),
     ShowSidebar(Section),
@@ -148,6 +149,13 @@ impl Fenlune {
         self.floating = ui.window_size().0 < NARROW;
     }
 
+    pub(crate) fn document_opened(&mut self) {
+        self.floating = false;
+        if let Some(path) = &self.tabs.current().document.path {
+            self.sidebar.opened(path);
+        }
+    }
+
     fn blocked(&self) -> bool {
         self.composing || !matches!(self.flow, Flow::Idle)
     }
@@ -195,9 +203,9 @@ impl Fenlune {
             }
             SideAction::Trash => self.open_trash(ui),
             SideAction::OpenFolder => self.command(ui, workflow::Command::Folder),
-            SideAction::Create(folder) => match self.tabs.create_in(&folder) {
+            SideAction::Create { folder, depth } => match self.tabs.create_in(&folder) {
                 Ok(path) => {
-                    if let Err(err) = self.sidebar.created(&path) {
+                    if let Err(err) = self.sidebar.created(&path, depth) {
                         self.flow = Flow::Notice(format!("文件已创建，无法刷新文件夹。\n{err}"));
                     }
                 }
@@ -501,6 +509,10 @@ impl Fenlune {
             return;
         }
         if self.pending.is_none() && self.title.state == TitleState::Idle {
+            // 文件名和浮动侧栏先处理退出键，避免下层查找栏抢走焦点并提交改名。
+            if !self.floating && ui.key_pressed(Key::Escape) {
+                self.tabs.current_mut().editor.dismiss_search(ui);
+            }
             self.pending = self
                 .take_navigation_shortcut(ui)
                 .map(|command| DocumentAction::Title(TitleAction::File(command)))
@@ -546,6 +558,7 @@ impl Fenlune {
             DocumentAction::Title(title) => self.navigation(ui, title),
             DocumentAction::Sidebar(side) => self.sidebar_action(ui, side),
             DocumentAction::OpenLink(address) => self.open_link(ui, address),
+            DocumentAction::OpenDropped(paths) => self.open_dropped(ui, paths),
             DocumentAction::Cycle(step) => self.tabs.cycle(step),
         }
     }
@@ -581,7 +594,9 @@ impl Fenlune {
         // 即时段落在本轮提交文字，CPUI 在同帧下一轮才把修改写进全文。
         // 先让输入控件接收文字，避免切换、保存或关闭读到旧内容。
         let committing = editing(ui) || self.tabs.current().editor.pending_input;
-        self.prepare_view(ui);
+        if !renaming {
+            self.prepare_view(ui);
+        }
         let mut side = None;
         let tabs = self.tabs.pages.iter().map(Tab::info).collect::<Vec<_>>();
         // 固定侧栏给正文保留应用的最小宽度，浮动侧栏留出点击关闭的区域。
@@ -651,8 +666,11 @@ impl Fenlune {
         self.sidebar.finish_rename(ui, &mut self.tabs);
         let image = self.tabs.current_mut().editor.image_action.take();
         let link = self.tabs.current_mut().editor.open_link.take();
+        let naming = renaming || self.title.state != TitleState::Idle;
         if !blocked && let Some(action) = image {
-            self.handle_image(ui, action);
+            if !naming || !matches!(action, ImageAction::Drop(..)) {
+                self.handle_image(ui, action);
+            }
         } else if !blocked {
             let action = self
                 .pending
@@ -660,7 +678,12 @@ impl Fenlune {
                 .or_else(|| title.map(DocumentAction::Title))
                 .or_else(|| side.map(DocumentAction::Sidebar))
                 .or_else(|| link.map(DocumentAction::OpenLink))
-                .or_else(|| if renaming { None } else { self.keyboard(ui) });
+                .or_else(|| if renaming { None } else { self.keyboard(ui) })
+                .or_else(|| {
+                    // 编辑区已优先接收图片。文稿和文件夹等本帧正文写回后再打开。
+                    (!naming && !ui.dropped_files().is_empty())
+                        .then(|| DocumentAction::OpenDropped(ui.dropped_files().to_vec()))
+                });
             // 先处理旧标签的名称，再切页或用新名称打开保存对话框。
             if self.title.state != TitleState::Editing || action.is_some() {
                 self.finish_title(ui);

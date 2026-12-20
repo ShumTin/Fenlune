@@ -1,10 +1,12 @@
 use std::path::{Path, PathBuf};
 
 use crate::app::config::{self, RECENT_LIMIT};
+use crate::file;
 
 #[derive(Default)]
 pub(super) struct Recent {
     pub(super) paths: Vec<PathBuf>,
+    pub(super) labels: Vec<String>,
     root: Option<PathBuf>,
     pub(super) not_saved: Option<PathBuf>,
 }
@@ -24,6 +26,8 @@ impl Recent {
         self.root = root.map(Path::to_owned);
         if opened {
             self.persist();
+        } else {
+            self.refresh_labels();
         }
     }
 
@@ -54,7 +58,21 @@ impl Recent {
         }
     }
 
+    // 只在列表变化时生成显示名，避免每帧重复比较路径。
+    fn refresh_labels(&mut self) {
+        let paths = self.paths.iter().map(PathBuf::as_path);
+        self.labels = paths
+            .clone()
+            .map(|path| {
+                file::list_path(path, paths.clone())
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+    }
+
     fn persist(&mut self) {
+        self.refresh_labels();
         let Some(root) = &self.root else { return };
         // 记录不可写时仍可正常打开、保存文稿，本次运行继续使用内存列表。
         if config::update(root, |data| data.recent.clone_from(&self.paths)).is_err() {

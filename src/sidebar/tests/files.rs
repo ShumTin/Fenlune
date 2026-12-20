@@ -199,7 +199,8 @@ fn rename_in_folder_preserves_suffix_and_does_not_open_or_remember_the_file() {
     let mut h = sidebar(app);
     h.secondary_click(Role::Link, "文章");
     h.settle();
-    assert_eq!(h.all(Role::MenuItem).len(), 1);
+    assert_eq!(h.all(Role::MenuItem).len(), 2);
+    h.get(Role::MenuItem, "新建文件");
     h.get(Role::MenuItem, "关闭文件夹");
     h.key(Key::Escape);
     h.settle();
@@ -502,4 +503,78 @@ fn narrow_file_dialog_actions_stay_inside_the_viewport_in_both_themes() {
         }
     }
     assert_eq!(fs::read_to_string(file).unwrap(), "原稿");
+}
+
+#[test]
+fn the_bottom_recent_file_keeps_the_entire_inline_rename_border() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("原名.md");
+    fs::write(&path, "文稿").unwrap();
+    for scale in [1., 1.5, 2.] {
+        let mut app = Fenlune::start(Some(path.clone()));
+        for i in 1..=8 {
+            app.sidebar.opened(&dir.path().join(format!("其他{i}.md")));
+        }
+        let mut h = sidebar(app);
+        h.resize(440, 300);
+        h.ctx.set_text_scale(TextScale::Fixed(scale));
+        h.click(Role::Button, "切换侧栏");
+        h.settle();
+        h.scroll_at((100., 138.), 0., 800.);
+        h.settle();
+        let row = h.get(Role::Link, "原名.md").rect();
+        menu(&mut h, "原名.md", "重命名");
+        let input = h.get(Role::TextInput, "新文件名").rect();
+        // 字形的最小内边距可以占用上下各一像素的行间空白。
+        assert_eq!((input.x, input.w), (row.x, row.w));
+        assert!(
+            input.y >= row.y - 1. && input.bottom() <= row.bottom() + 1.,
+            "{scale} {row:?} {input:?}"
+        );
+        // 文件名右侧留白处应当同时看得到输入框的上下边框。
+        let frame = h.snapshot();
+        let x = (input.right() - 18.) as usize;
+        for y in [input.y, input.bottom() - 1.] {
+            let pixel = frame.pixels[y as usize * frame.width as usize + x];
+            assert!(pixel & 255 < 150, "{scale} {input:?} {y} {pixel:x}");
+        }
+        h.key(Key::Escape);
+        h.settle();
+        assert!(path.is_file());
+    }
+}
+
+#[test]
+fn recent_names_shorten_again_when_a_duplicate_is_renamed_or_forgotten() {
+    let dir = tempdir().unwrap();
+    let a = dir.path().join("一月").join("日记.md");
+    let b = dir.path().join("二月").join("日记.md");
+    for path in [&a, &b] {
+        fs::create_dir(path.parent().unwrap()).unwrap();
+        fs::write(path, "记录").unwrap();
+    }
+    let mut app = Fenlune::start(Some(a.clone()));
+    app.sidebar.opened(&b);
+    let mut h = sidebar(app);
+    let second = Path::new("二月").join("日记.md");
+    let label = second.to_str().unwrap();
+    menu(&mut h, label, "重命名");
+    assert_eq!(
+        h.get(Role::TextInput, "新文件名").node.value(),
+        Some("日记")
+    );
+    h.type_text("手记");
+    h.key(Key::Enter);
+    h.settle();
+    h.get(Role::Link, "手记.md");
+    h.get(Role::Link, "日记.md");
+    let renamed = b.with_file_name("手记.md");
+    assert!(renamed.is_file());
+    fs::write(&b, "第二篇").unwrap();
+    h.app.sidebar.opened(&b);
+    h.settle();
+    menu(&mut h, label, "从最近打开移除");
+    h.get(Role::Link, "日记.md");
+    assert_eq!(h.app.tabs.current().document.path.as_ref(), Some(&a));
+    assert_eq!(fs::read_to_string(b).unwrap(), "第二篇");
 }

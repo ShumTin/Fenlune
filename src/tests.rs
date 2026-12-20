@@ -10,6 +10,7 @@ use crate::editor::View;
 use crate::workflow::Flow;
 
 mod conflict;
+mod drops;
 mod longform;
 mod motion;
 mod popup;

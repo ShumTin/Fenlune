@@ -7,6 +7,7 @@ use cpui::{
 };
 
 use crate::app::shortcuts::Binding;
+use crate::file;
 use crate::style::{Icon, Palette, ease_out, menu_row, popup, reveal_opacity, tooltip};
 use crate::workflow::{Command, file_menu};
 
@@ -440,10 +441,10 @@ fn outline(p: &mut Painter<'_>, palette: Palette) {
 }
 
 impl TabInfo<'_> {
-    fn caption(&self, ui: &mut Ui<'_>, active: u64) {
+    fn caption(&self, ui: &mut Ui<'_>, active: u64, label: &str) {
         let palette = Palette::get(ui);
         ui.row().w_fill().items_center().gap(6).children(|ui| {
-            ui.text(self.name)
+            ui.text(label)
                 .truncate()
                 .when(self.id == active, |t| t.text_color(palette.accent));
             if self.dirty {
@@ -502,14 +503,14 @@ impl TabInfo<'_> {
         })
     }
 
-    fn menu_item(&self, ui: &mut Ui<'_>, active: u64) -> bool {
+    fn menu_item(&self, ui: &mut Ui<'_>, active: u64, label: &str) -> bool {
         let selected = self.id == active;
         menu_row(ui, selected.then_some(Icon::CHECK), |ui| {
             let item = Icon::FILE
                 .menu(ui, "")
                 .checked(selected)
                 .aria_role(Role::MenuItemRadio)
-                .aria_label(self.name)
+                .aria_label(label)
                 .when_some(self.path, |m, path| m.aria_description(path.display()))
                 .response();
             if let Some(path) = self.path {
@@ -521,8 +522,8 @@ impl TabInfo<'_> {
                 .fill()
                 .items_center()
                 .pl(16. + icon)
-                .pr(26)
-                .children(|ui| self.caption(ui, active));
+                .pr(12. + icon)
+                .children(|ui| self.caption(ui, active, label));
             item.clicked()
         })
     }
@@ -549,7 +550,7 @@ fn document_tab(
                 .items_center()
                 .pl(11)
                 .pr(34)
-                .children(|ui| tab.caption(ui, active));
+                .children(|ui| tab.caption(ui, active, tab.name));
             (label, tab.close(ui))
         });
     ui.drag_source(&label, || DragTab(tab.id));
@@ -586,7 +587,13 @@ fn all_tabs(ui: &mut Ui<'_>, tabs: &[TabInfo<'_>], active: u64) -> Option<TitleA
             ui.menu_separator();
             ui.scroll().w_fill().max_h(rows * row).children(|ui| {
                 for tab in tabs {
-                    if tab.menu_item(ui, active) {
+                    let label = tab
+                        .path
+                        .and_then(|path| {
+                            file::list_path(path, tabs.iter().filter_map(|t| t.path)).to_str()
+                        })
+                        .unwrap_or(tab.name);
+                    if tab.menu_item(ui, active, label) {
                         action = Some(TitleAction::Activate(tab.id));
                         ui.close_popover();
                     }

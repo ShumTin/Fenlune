@@ -17,8 +17,12 @@ impl Sidebar {
             .file_name()
             .unwrap_or(entry.path.as_os_str())
             .to_string_lossy();
-        let (first, choice) = popup::dialog(ui, FILE_MENU, name)
-            .children(|ui| ui.column().w_fill().gap(2).children(|ui| entry.actions(ui)))?;
+        let (first, choice) = popup::dialog(ui, FILE_MENU, name).children(|ui| {
+            ui.column()
+                .w_fill()
+                .gap(2)
+                .children(|ui| entry.kind.actions(ui, entry.depth))
+        })?;
         if opening {
             ui.focus(&first);
         }
@@ -28,7 +32,7 @@ impl Sidebar {
             ItemAction::Rename(_) => Some(SideAction::Rename(entry.clone(), RenameFocus::Row)),
             ItemAction::Open => Some(SideAction::Open(entry.path.clone())),
             ItemAction::File(action) => Some(SideAction::File(entry.path.clone(), action)),
-            ItemAction::Create => Some(SideAction::Create(entry.path.clone())),
+            ItemAction::Create => Some(entry.create_action()),
             ItemAction::CloseFolder => {
                 // 展开结果可能在菜单显示期间写回，按原路径重新定位根目录。
                 if let Some(index) = self
@@ -46,32 +50,28 @@ impl Sidebar {
 }
 
 impl Entry {
-    fn actions(&self, ui: &mut Ui<'_>) -> (Response, Option<ItemAction>) {
-        if matches!(self.kind, EntryKind::File | EntryKind::Recent) {
-            return self.kind.file_menu(ui);
+    pub(super) fn create_action(&self) -> SideAction {
+        SideAction::Create {
+            folder: self.path.clone(),
+            depth: self.depth,
         }
-        // 目录行的新建按钮只在鼠标悬停时显示，键盘菜单也要能执行同一操作。
-        let create = Icon::FILE_PLUS.menu(ui, "新建文件").response();
-        let choice = if create.clicked() {
-            Some(ItemAction::Create)
-        } else if self.depth == 0 {
-            self.kind.context_menu(ui)
-        } else {
-            None
-        };
-        (create, choice)
     }
 }
 
 impl EntryKind {
-    pub(super) fn context_menu(self, ui: &mut Ui<'_>) -> Option<ItemAction> {
+    pub(super) fn actions(self, ui: &mut Ui<'_>, level: usize) -> (Response, Option<ItemAction>) {
         if matches!(self, Self::File | Self::Recent) {
-            return self.file_menu(ui).1;
+            return self.file_menu(ui);
         }
-        Icon::X
-            .menu(ui, "关闭文件夹")
-            .clicked()
-            .then_some(ItemAction::CloseFolder)
+        let create = Icon::FILE_PLUS.menu(ui, "新建文件").response();
+        let choice = if create.clicked() {
+            Some(ItemAction::Create)
+        } else if level == 0 && Icon::X.menu(ui, "关闭文件夹").clicked() {
+            Some(ItemAction::CloseFolder)
+        } else {
+            None
+        };
+        (create, choice)
     }
 
     fn file_menu(self, ui: &mut Ui<'_>) -> (Response, Option<ItemAction>) {

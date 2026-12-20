@@ -1470,3 +1470,26 @@ fn switching_to_manual_retracts_queued_downloads_and_ignores_late_results() {
     }
     assert_eq!(source(&h), raw);
 }
+
+#[test]
+fn dropping_an_image_during_a_rename_does_not_insert_it_into_the_draft() {
+    let dir = tempdir().unwrap();
+    let image = dir.path().join("相片.png");
+    fs::write(&image, sample(80, 40).png()).unwrap();
+    let mut h = open(dir.path(), "前\n\n尾");
+    let row = h.get(Role::Label, "尾").rect();
+    h.secondary_click(Role::Link, "图文笔记.md");
+    h.settle();
+    h.click(Role::MenuItem, "重命名");
+    h.settle();
+    h.type_text("取消这次改名");
+    h.move_to((row.x + 80., row.y + 8.));
+    h.ctx.input.dropped = vec![image];
+    h.frame();
+    h.settle();
+    assert_eq!(source(&h), "前\n\n尾");
+    assert_eq!(h.focused().unwrap().name(), Some("新文件名"));
+    h.key(Key::Escape);
+    h.settle();
+    assert!(dir.path().join("图文笔记.md").exists());
+}

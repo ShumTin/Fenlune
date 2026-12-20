@@ -464,19 +464,19 @@ impl Editor {
         self.search.mode = Some(Mode::Replace);
     }
 
+    pub(crate) fn dismiss_search(&mut self, ui: &mut Ui<'_>) {
+        if self.search.mode.is_some() && ui.take_key(Key::Escape) {
+            self.search.close();
+            self.activate();
+        }
+    }
+
     pub(crate) fn search_bar(&mut self, ui: &mut Ui<'_>, source: &str, revision: u64) {
         let Some(input) = self.input else {
             return;
         };
         if self.view == View::Read && self.search.mode.is_some() {
             self.search.close();
-        } else if self.search.mode.is_some()
-            && ui.input().preedit.is_empty()
-            && ui.key_pressed(Key::Escape)
-        {
-            ui.take_key(Key::Escape);
-            self.search.close();
-            self.activate();
         }
         let open = self.search.mode.is_some();
         let replacing = self.search.mode == Some(Mode::Replace);
@@ -945,6 +945,27 @@ mod tests {
         assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("月光"));
         h.type_text("日光");
         assert_eq!(h.app.tabs.current().document.source, "甲月光🌙乙日光");
+    }
+
+    #[test]
+    fn enter_in_replace_stays_in_the_field_after_the_last_hit() {
+        for mode in ["即时", "源码视图", "分栏模式"] {
+            let mut h = crate::tests::draft("甲/月/乙/月");
+            if mode != "即时" {
+                crate::tests::select_view(&mut h, mode);
+            }
+            h.shortcut(Shortcut::command('h'));
+            h.settle();
+            h.type_text("月");
+            h.click(Role::TextInput, "替换为");
+            h.type_text("日");
+            for expected in ["甲/日/乙/月", "甲/日/乙/日", "甲/日/乙/日"] {
+                h.key(Key::Enter);
+                h.settle();
+                assert_eq!(h.app.tabs.current().document.source, expected, "{mode}");
+                assert_eq!(h.focused().unwrap().name(), Some("替换为"), "{mode}");
+            }
+        }
     }
 
     #[test]

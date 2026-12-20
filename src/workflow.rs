@@ -10,7 +10,7 @@ use crate::chrome::TabInfo;
 use crate::document::SavePath;
 use crate::document::images::{TYPES as IMAGE_TYPES, address_from, is_image as is_image_file};
 use crate::editor::{ImageAction, ImagePreview, Link, LinkDecision, image_reference};
-use crate::file::FileError;
+use crate::file::{self, FileError};
 use crate::reader::Picture;
 use crate::sidebar::Entry;
 use crate::style::{Icon, popup};
@@ -218,11 +218,51 @@ impl Fenlune {
                     self.flow =
                         Flow::Notice("检测到混合换行符。保存更改前将询问是否统一为 LF。".into());
                 }
-                if let Some(path) = &self.tabs.current().document.path {
-                    self.sidebar.opened(path);
-                }
+                self.document_opened();
             }
             Err(err) => self.flow = Flow::Notice(format!("无法打开文档。\n{err}")),
+        }
+    }
+
+    fn open_folder(&mut self, ui: &Ui<'_>, path: PathBuf) {
+        match self.sidebar.add_folder(path) {
+            Ok(()) => self.show_files(ui),
+            Err(err) => self.flow = Flow::Notice(format!("无法打开文件夹。\n{err}")),
+        }
+    }
+
+    pub(crate) fn open_dropped(&mut self, ui: &mut Ui<'_>, paths: Vec<PathBuf>) {
+        let mut notices = Vec::new();
+        let mut skipped = 0;
+        for path in paths {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            match file::local_entry(&path) {
+                Ok(Some(kind)) if kind.is_dir() => self.open_folder(ui, path.clone()),
+                Ok(Some(kind)) if kind.is_file() && file::is_markdown(&path) => {
+                    self.open(path.clone())
+                }
+                Err(error) => {
+                    notices.push(format!("{name}\n无法读取。{error}"));
+                    continue;
+                }
+                _ => {
+                    skipped += 1;
+                    continue;
+                }
+            }
+            // 同批文稿中有一篇失败或包含混合换行时，保留提示并继续打开其余文稿。
+            if let Flow::Notice(message) = &self.flow {
+                notices.push(format!("{name}\n{message}"));
+                self.flow = Flow::Idle;
+            }
+        }
+        if skipped > 0 {
+            ui.toast(format!("有 {skipped} 项未打开"))
+                .description("可拖入本机 Markdown 文稿或文件夹。图片请拖到编辑区。")
+                .warning();
+        }
+        if !notices.is_empty() {
+            self.flow = Flow::Notice(notices.join("\n\n"));
         }
     }
 
@@ -495,10 +535,7 @@ impl Fenlune {
                     }
                 }
             }
-            (Picker::Folder, Ok(Some(path))) => match self.sidebar.add_folder(path) {
-                Ok(()) => self.show_files(ui),
-                Err(err) => self.flow = Flow::Notice(format!("无法打开文件夹。\n{err}")),
-            },
+            (Picker::Folder, Ok(Some(path))) => self.open_folder(ui, path),
             (Picker::Save(task), Ok(Some(path))) => {
                 self.check_format(ui, path, task);
             }
@@ -621,7 +658,18 @@ impl Fenlune {
                         tab.id == task.id
                             || matches!(task.after, After::CloseAll(_)) && tab.document.dirty()
                     })
-                    .map(|tab| tab.name())
+                    .map(|tab| {
+                        let paths = self
+                            .tabs
+                            .pages
+                            .iter()
+                            .filter_map(|t| t.document.path.as_deref());
+                        tab.document
+                            .path
+                            .as_deref()
+                            .and_then(|path| file::list_path(path, paths).to_str())
+                            .unwrap_or_else(|| tab.name())
+                    })
                     .collect();
                 let confirm = if names.len() > 1 {
                     "全部保存"
@@ -629,7 +677,7 @@ impl Fenlune {
                     "保存"
                 };
                 let title = match task.after {
-                    After::CloseAll(CloseTarget::Tabs) => "关闭所有标签页前保存更改？",
+                    After::CloseAll(CloseTarget::Tabs) => "关闭所有标签页前保存？",
                     _ => "保存更改？",
                 };
                 (
@@ -708,7 +756,10 @@ impl Fenlune {
         if !ui.is_dialog_open(PROMPT) {
             ui.open_dialog(PROMPT);
         }
-        let height = (ui.window_size().1 - 184.).clamp(60., 280.);
+        // 为标题和操作按钮留出空间，长消息按完整行滚动。
+        let line = (ui.theme().font_size * 1.5).round();
+        let room = (ui.window_size().1 - 180.).clamp(60., 280.);
+        let height = (room / line).floor().max(1.) * line;
         let choice = popup::dialog(ui, PROMPT, title)
             .children(|ui| {
                 ui.scroll().w_fill().max_h(height).children(|ui| {
