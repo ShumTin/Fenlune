@@ -14,6 +14,12 @@ fn read(edition: Edition) -> Result<Status, String> {
         .map_err(|err| err.to_string())
 }
 
+fn refresh_icons(edition: Edition) -> Result<(), String> {
+    Association::current(edition)?
+        .refresh_icons()
+        .map_err(|err| err.to_string())
+}
+
 fn change(edition: Edition, expected: &Status) -> Result<(), String> {
     let app = Association::current(edition)?;
     if app.status().map_err(|err| err.to_string())? != *expected {
@@ -61,14 +67,33 @@ impl Panel {
         };
         let state = self.association.get_or_insert_with(|| read(edition));
         let (hint, action) = description(edition, state);
+        let registered = matches!(state, Ok(Status::Registered));
         let mut clicked = false;
+        let mut refresh = false;
         group(ui, |ui| {
             self.default_row(ui, edition);
             divider(ui);
             self.setting(ui, Target::Association, title, &hint, |ui| {
-                clicked = ui.button(action).outline().clicked();
+                ui.row().items_center().gap(8).children(|ui| {
+                    if registered {
+                        refresh = ui.button("刷新图标").outline().clicked();
+                    }
+                    clicked = ui.button(action).outline().clicked();
+                });
             });
         });
+        if refresh {
+            match refresh_icons(edition) {
+                Ok(()) => {
+                    ui.toast("已通知 Windows 刷新文档图标");
+                }
+                Err(err) => {
+                    self.association = None;
+                    ui.toast("无法刷新文档图标").description(err).warning();
+                    ui.request_repaint();
+                }
+            }
+        }
         if clicked {
             if self.association.as_ref().is_some_and(Result::is_err) {
                 self.association = None;

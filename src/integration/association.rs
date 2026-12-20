@@ -136,6 +136,23 @@ impl Association {
         self.inspect(Registry::current())
     }
 
+    pub fn refresh_icons(&self) -> io::Result<()> {
+        self.refresh_registered_icons(Registry::current(), notify_shell)
+    }
+
+    pub(super) fn refresh_registered_icons(
+        &self,
+        user: Registry,
+        notify: impl FnOnce(),
+    ) -> io::Result<()> {
+        // 首次用「打开方式」打开文稿后，资源管理器可能仍显示旧图标。只通知外壳，不重写登记。
+        if self.inspect(user)? != Status::Registered {
+            return Err(io::Error::other("打开方式已变化，请核对后重试。"));
+        }
+        notify();
+        Ok(())
+    }
+
     pub fn register(&self) -> io::Result<()> {
         let user = Registry::current();
         let mut changes = Changes::new(user);

@@ -14,6 +14,42 @@ const CAPS: &str = r"Software\Fenlune\Installed\Capabilities";
 const REGISTERED: &str = r"Software\RegisteredApplications";
 
 #[test]
+fn icon_refresh_rechecks_ownership_and_preserves_the_default_and_open_command() {
+    let root = tempdir().unwrap();
+    let hive = Hive::new(&root.path().join("图标.dat"));
+    let user = Registry(hive.0);
+    let choice = r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.md\UserChoice";
+    let mut original = Changes::new(user);
+    original
+        .put(Entry::new(choice, "ProgId", "Other.Editor"))
+        .unwrap();
+    original.commit();
+    let app = Association::installed(EXE.into());
+    let other = Association::installed(r"D:\另一份\Fenlune.exe".into());
+    let mut notifications = 0;
+    let mut notify = || notifications += 1;
+    assert!(app.refresh_registered_icons(user, &mut notify).is_err());
+    add(user, &app);
+    app.refresh_registered_icons(user, &mut notify).unwrap();
+    assert!(other.refresh_registered_icons(user, &mut notify).is_err());
+    assert_eq!(app.inspect(user).unwrap(), Status::Registered);
+    assert_eq!(
+        user.read(choice, "ProgId").unwrap().as_deref(),
+        Some("Other.Editor")
+    );
+    assert!(user.read(r"Software\Classes\.md", "").unwrap().is_none());
+
+    // 模拟打开设置后，其他程序改写了命令。刷新不得把命令改回或继续通知。
+    let key = format!(r"{APP}\shell\open\command");
+    let mut changes = Changes::new(user);
+    changes.put(Entry::new(&key, "", "Other")).unwrap();
+    changes.commit();
+    assert!(app.refresh_registered_icons(user, &mut notify).is_err());
+    assert_eq!(user.read(&key, "").unwrap().as_deref(), Some("Other"));
+    assert_eq!(notifications, 1);
+}
+
+#[test]
 fn explorer_and_open_with_support_only_markdown_without_changing_windows_defaults() {
     let root = tempdir().unwrap();
     let hive = Hive::new(&root.path().join("private.dat"));

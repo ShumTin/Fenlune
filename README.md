@@ -6,7 +6,7 @@ Fenlune 是一款面向 Windows x64 的本地 Markdown 编辑器，使用 Rust �
 
 ## 安装与文件关联
 
-**alpha.77 提供两种 Windows x64 本地预览版，均未签名。** 每个版本只需下载一个 EXE 文件。
+**alpha.78 提供两种 Windows x64 本地预览版，均未签名。** 每个版本只需下载一个 EXE 文件。第一次使用可先看[快速使用说明](packaging/windows/使用说明.md)。
 
 | 选择 | 使用方法 |
 | --- | --- |
@@ -27,6 +27,12 @@ Fenlune 是一款面向 Windows x64 的本地 Markdown 编辑器，使用 Rust �
 
 在「文件管理 → Markdown 文件关联」可以单独登记或取消登记。便携版只登记 `.md` 的打开方式。取消登记只影响当前版本，两版的[应用数据目录](#应用数据目录)相互独立。
 
+### 资源管理器里的文档图标
+
+首次通过「打开方式」打开文稿后，资源管理器有时还显示白纸图标。若已登记当前程序，按 `Ctrl+,`，在「文件管理 → Markdown 文件关联」点「刷新图标」。也可以搜索「白纸图标」。Fenlune 会通知 Windows 重新读取文件关联，图标由 Windows 决定。刷新不会替你切换默认应用。
+
+如果文稿仍由其他程序打开，请先核对该后缀的默认应用。若看到「修复登记…」或「重新登记…」，先核对程序位置和提示，再决定是否更新登记。
+
 ### 自动更新
 
 从 alpha.68 起，「设置 → 关于 → 自动更新」默认开启。主窗口显示后在后台检查 [GitHub 上的最新稳定版](https://github.com/ShumTin/Fenlune/releases/latest)。预览版用户也只接收更高的正式版本。若尚无公开稳定版，写作和导出仍可正常使用。
@@ -38,6 +44,8 @@ Fenlune 是一款面向 Windows x64 的本地 Markdown 编辑器，使用 Rust �
 程序不自动回退。若需要使用旧版本，请自行保留原程序包与兼容的数据备份。
 
 ### 手动升级与卸载
+
+Alpha 和 Beta 之间的升级需要手动下载。可先阅读 [Beta 试用说明草案](packaging/windows/Beta发布说明.md)，了解版本选择、使用限制和反馈方式。当前提供的是本地 Alpha 预览包。
 
 先保存文稿并退出要更新的版本。安装版重新运行安装程序，在原位置升级，默认沿用之前的快捷方式和关联选项。升级时会移除旧版安装器写入且内容未变的 `使用说明.md`，保留用户自行创建或修改的同名文件。便携版只需更换 EXE。alpha.67 和更早版本请先手动升级一次。
 
@@ -438,7 +446,7 @@ python -B packaging/windows/package.py "C:\Program Files (x86)\NSIS\Bin\makensis
 
 Windows 资源管理器和任务栏中的[应用图标](assets/fenlune.svg)沿用[起始页字标](src/app/welcome/wordmark.rs)的 F 和四角星。[构建脚本](build.rs)将 [16 至 256 像素的多尺寸 ICO](assets/fenlune.ico) 嵌入 `Fenlune.exe`。分发时只需复制 EXE。修改 SVG 原稿后，需同步更新 ICO 再构建。
 
-两版都将[Markdown 文档图标](assets/markdown-doc.svg)嵌入 `Fenlune.exe` 的资源组 2，应用图标使用资源组 1。`.md` 的 `DefaultIcon` 通过 `-2` 引用文档图标，无需单独的 ICO 文件。[图标生成脚本](packaging/windows/artwork.cjs)使用 Node.js 和 `@resvg/resvg-js` 2.6.2 生成 [18 档 ICO](assets/markdown-doc.ico) 和安装向导插画。仅在修改图稿时需要执行 `node packaging/windows/artwork.cjs`。
+两版都将[Markdown 文档图标](assets/markdown-doc.svg)嵌入 `Fenlune.exe` 的资源组 2，应用图标使用资源组 1。Fenlune 在自己的文件类型标识（ProgID）下登记 `DefaultIcon`，通过 `-2` 引用文档图标，无需单独的 ICO 文件。[图标生成脚本](packaging/windows/artwork.cjs)使用 Node.js 和 `@resvg/resvg-js` 2.6.2 生成 [18 档 ICO](assets/markdown-doc.ico) 和安装向导插画。仅在修改图稿时需要执行 `node packaging/windows/artwork.cjs`。
 
 工具栏和菜单中的界面图标来自 Lucide，许可说明见 [Lucide 与 Feather 许可](src/style/icon/LICENSE)。
 

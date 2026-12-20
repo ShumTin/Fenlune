@@ -38,6 +38,13 @@ fn searching_for_md_reaches_the_correct_edition_and_cancel_keeps_the_registratio
             h.settle();
             assert!(h.app.preferences.panel.page == Page::Files);
             let button = h.get(Role::Button, action).rect();
+            if status == Status::Registered {
+                let refresh = h.get(Role::Button, "刷新图标").rect();
+                assert!(refresh.x > 0. && refresh.right() <= button.x);
+                assert!(refresh.y > 40. && refresh.bottom() < MIN.1);
+            } else {
+                assert!(h.find(Role::Button, "刷新图标").is_none());
+            }
             assert!(
                 button.right() < MIN.0 && button.y > 40. && button.bottom() < MIN.1,
                 "{edition:?} {scale} {action} {button:?}"
@@ -67,5 +74,28 @@ fn searching_for_md_reaches_the_correct_edition_and_cancel_keeps_the_registratio
             h.get(Role::Button, action);
             assert!(!dir.path().join("settings.json").exists());
         }
+    }
+}
+
+#[test]
+fn document_icon_search_and_refresh_handle_a_stale_install_record() {
+    let dir = tempdir().unwrap();
+    for query in ["刷新图标", "白纸图标"] {
+        let mut h = panel(dir.path());
+        h.app.edition = Edition::Installed;
+        h.shortcut(Shortcut::command('f'));
+        h.type_text(query);
+        h.settle();
+        h.get(Role::Button, "Markdown 文件关联");
+        // 测试进程不是安装版。只在进入文件管理时预置旧状态，点击后必须重新核对。
+        h.app.preferences.panel.association = Some(Ok(Status::Registered));
+        h.key(Key::Enter);
+        h.settle();
+        h.click(Role::Button, "刷新图标");
+        h.settle();
+        h.get(Role::Button, "重试");
+        assert!(h.find(Role::Button, "刷新图标").is_none());
+        assert!(h.find(Role::Button, "确认取消登记").is_none());
+        assert!(!dir.path().join("settings.json").exists());
     }
 }

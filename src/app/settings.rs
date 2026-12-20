@@ -869,7 +869,7 @@ impl Panel {
             #[cfg(windows)]
             (
                 "Markdown 文件关联",
-                ".md markdown 文档图标 打开方式 右键菜单 重新登记 取消登记 windows",
+                ".md markdown 文档图标 刷新图标 白纸图标 打开方式 右键菜单 重新登记 取消登记 windows",
                 Target::Association,
             ),
             #[cfg(windows)]
