@@ -1,0 +1,56 @@
+name: Windows CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      RUSTUP_TOOLCHAIN: stable
+      PYTHONUTF8: "1"
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: 准备 Rust 检查工具
+        run: rustup component add rustfmt clippy
+
+      - name: 检查格式
+        run: cargo fmt --all --check
+
+      - name: 检查所有目标
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: 核对程序内置的第三方声明
+        working-directory: packaging/windows
+        run: |
+          @'
+          import zlib
+
+          from notices import EMBEDDED, notices
+
+          if zlib.decompress(EMBEDDED.read_bytes()) != notices().encode("utf-8"):
+              raise SystemExit("第三方声明已过期，请在仓库根目录运行 python -B packaging/windows/notices.py")
+          '@ | python -B -
+
+      - name: 运行工作区测试
+        run: cargo test --workspace --locked
+
+      - name: 构建发行版主程序及安装辅助程序
+        run: cargo build --workspace --bins --release --locked

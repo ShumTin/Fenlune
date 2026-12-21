@@ -1,5 +1,7 @@
 # 本地开发文档与工作记录
-/docs/
+/dev-docs/
+/docs/bench/
+/docs/ui-checks/
 AGENTS.md
 PLAN.md
 TODO.md

@@ -1,0 +1,8 @@
+# 源码和文档统一使用 LF，避免跨平台检出改变嵌入的文本。
+* text=auto eol=lf
+
+# 保留图标、安装器位图、界面截图和压缩声明的原始字节。
+*.ico binary
+*.bmp binary
+*.png binary
+*.zlib binary
