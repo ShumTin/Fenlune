@@ -40,11 +40,11 @@ The installed edition keeps its data in the `data` folder under the installation
 
 ## From notes to a finished document
 
-Use `Ctrl+N` to start a draft, `Ctrl+O` to open a local file and `Ctrl+S` to save. Use UTF-8 for your documents.
+Use `Ctrl+N` to start a draft, `Ctrl+O` to open a local file and `Ctrl+S` to save. You can also drag Markdown files or folders from File Explorer into Fenlune. Use UTF-8 for your documents.
 
 - **Manage files.** Press `Ctrl+Shift+O` to open a folder. Fenlune restores expanded folders on restart. Use `F2` to rename a file in the sidebar. Deleted files go to the Windows Recycle Bin by default.
 - **Edit tables.** Press `Ctrl+T` in the editor to insert a table, then use `Tab` and `Shift+Tab` to move between cells. Pasted screenshots can be saved alongside the document.
-- **Recover your work.** If a file changes on disk, inspect its contents, save a separate copy or confirm an overwrite. Restoring a historical version is undoable. Press `Ctrl+S` to write it back to disk.
+- **Recover your work.** If a file changes on disk, inspect its contents, save a separate copy or confirm an overwrite. After restoring an earlier version, press `Ctrl+Z` to undo the change or `Ctrl+S` to save it to disk.
 - **Share a document.** Export a searchable PDF, HTML or offline HTML. Offline HTML embeds accessible local images and keeps descriptions and links for remote images.
 
 [Start screen](docs/images/welcome.png) · [Tables and outline](docs/images/table.png) · [Appearance settings](docs/images/settings.png)
