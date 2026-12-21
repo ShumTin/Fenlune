@@ -1,6 +1,6 @@
 # 报告安全问题
 
-[English](#report-a-security-issue) · [返回首页](README.md)
+[English](#report-a-security-issue) · [返回中文首页](README.zh-CN.md)
 
 如果问题可能泄露本机文稿、意外覆盖文件、在未获允许时联网，或者影响安装、升级和文件关联，请先私下联系维护者。Fenlune 目前处于 Beta 阶段，尚未承诺旧预览版的维护期限。
 

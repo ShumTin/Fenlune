@@ -1,6 +1,6 @@
 # Windows x64 发布流程
 
-[项目首页](../README.md) · [更新记录](../CHANGELOG.md) · [用户升级说明](GUIDE.md#手动升级与卸载)
+[中文首页](../README.zh-CN.md) · [更新记录](../CHANGELOG.md) · [用户升级说明](GUIDE.md#手动升级与卸载)
 
 Fenlune 从同一份主程序生成便携版和安装版。仓库的 [Windows CI](../.github/workflows/ci.yml) 只运行检查、测试和编译。打包、签名和对外发布是独立操作。
 
@@ -15,7 +15,7 @@ Fenlune 从同一份主程序生成便携版和安装版。仓库的 [Windows CI
 上表中的版本号仅用于展示格式。版本以根目录 [Cargo.toml](../Cargo.toml) 中的 `package.version` 为准。标签采用 `v<版本>`。客户端忽略草稿、预发布、含预发布标识或构建元数据的版本，以及不高于当前版本的稳定版。
 
 1. 确认目标提交和版本。更新主包版本后运行 `cargo check --workspace`，检查 [Cargo.lock](../Cargo.lock) 中的版本和依赖差异。工作区内核有独立版本。
-2. 整理 [CHANGELOG.md](../CHANGELOG.md)，把本次变化归入对应版本。同步[中文首页](../README.md)、[英文首页](../README.en.md)、[使用手册](GUIDE.md)和[快速说明](../packaging/windows/使用说明.md)里的版本、下载状态、数据兼容性和已知限制。
+2. 整理 [CHANGELOG.md](../CHANGELOG.md)，把本次变化归入对应版本。同步[英文首页](../README.md)、[中文首页](../README.zh-CN.md)、[使用手册](GUIDE.md)和[快速说明](../packaging/windows/使用说明.md)里的版本、下载状态、数据兼容性和已知限制。
 3. 在目标提交上核对 `git status --short` 与 `git rev-parse HEAD`，确保包内没有无关改动。准备上一版可用程序、兼容的设置副本和测试文稿。用独立环境验证覆盖、删除、文件关联和升级。
 
 ## 核对第三方声明

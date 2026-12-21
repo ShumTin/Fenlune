@@ -4,67 +4,67 @@
 
 <h1 align="center">Fenlune</h1>
 
-<p align="center">一款界面简洁、响应迅速的本地 Markdown 编辑器。</p>
+<p align="center">A fast, uncluttered Markdown editor for local files.</p>
 
-<p align="center"><strong>简体中文</strong> · <a href="README.en.md">English</a></p>
+<p align="center"><strong>English</strong> · <a href="README.zh-CN.md">简体中文</a></p>
 
 <p align="center">
-  <img src="docs/images/badges.svg" alt="Apache 2.0 许可 · Rust 2024 · CPUI">
+  <img src="docs/images/badges.svg" alt="Apache 2.0 license · Rust 2024 · CPUI">
 </p>
 
 <p align="center">
-  <a href="#开始使用"><img src="docs/images/download.svg" alt="下载与安装 Fenlune · Windows x64"></a>
+  <a href="#getting-started"><img src="docs/images/download-en.svg" alt="Get Fenlune for Windows x64"></a>
 </p>
 
 <p align="center">
-  <a href="packaging/windows/使用说明.md">快速上手</a> ·
-  <a href="docs/GUIDE.md">使用手册</a> ·
-  <a href="CHANGELOG.md">更新记录</a>
+  <a href="packaging/windows/使用说明.md">Quick start (中文)</a> ·
+  <a href="docs/GUIDE.md">Guide (中文)</a> ·
+  <a href="CHANGELOG.md">Changelog</a>
 </p>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/editor-dark.png">
-  <img src="docs/images/editor.png" alt="在 Fenlune 中编辑《潮汐手记》，左侧为文件树，右侧有引用、表格和任务清单">
+  <img src="docs/images/editor.png" alt="Editing field notes in Fenlune with a file tree, a quote, a table and a task list">
 </picture>
 
-## 开始使用
+## Getting started
 
-**0.4.0-beta.1** 适用于 Windows x64，程序尚未签名。试用前请备份重要文稿和图片，先读[试用说明](packaging/windows/Beta发布说明.md)。
+**0.4.0-beta.1** is an unsigned preview for Windows x64. Back up important documents and images before trying it. The app and [release notes](packaging/windows/Beta发布说明.md) are in Simplified Chinese.
 
-在 [GitHub Releases](https://github.com/ShumTin/Fenlune/releases) 中选择一个文件即可。如果还没有公开的附件，可以[从源码运行](#从源码运行)。
+Choose one file from [GitHub Releases](https://github.com/ShumTin/Fenlune/releases). If no downloads are available yet, you can [run from source](#run-from-source).
 
-- **安装版**　运行 `Fenlune-0.4.0-beta.1-windows-x64-setup.exe`，安装到当前 Windows 用户。可选资源管理器右键菜单和打开方式。
-- **便携版**　直接运行 `Fenlune.exe`。设置和草稿保存在 `%LOCALAPPDATA%\Fenlune`，不会随 EXE 一起移动。
+- **Installer.** Run `Fenlune-0.4.0-beta.1-windows-x64-setup.exe` to install for the current Windows user. File Explorer integration and Open with registration are optional.
+- **Portable.** Run `Fenlune.exe` directly. Settings and drafts stay in `%LOCALAPPDATA%\Fenlune` when you move the executable.
 
-安装版的数据保存在安装目录下的 `data` 文件夹。两版的设置、历史和恢复副本相互独立。安装会保留你已选的默认应用，详见[文件关联](docs/GUIDE.md#双击打开-markdown)。
+The installed edition keeps its data in the `data` folder under the installation directory. Each edition has its own settings, history and recovery copies. The installer preserves any default app you’ve chosen. See [file associations in Chinese](docs/GUIDE.md#双击打开-markdown).
 
-## 从笔记到成稿
+## From notes to a finished document
 
-按 `Ctrl+N` 新建文稿，`Ctrl+O` 打开本机文件，`Ctrl+S` 保存。也可以把 Markdown 文稿或文件夹从资源管理器拖进窗口。请使用 UTF-8 文稿。
+Use `Ctrl+N` to start a draft, `Ctrl+O` to open a local file and `Ctrl+S` to save. You can also drag Markdown files or folders from File Explorer into Fenlune. Use UTF-8 for your documents.
 
-- **管理文件**　按 `Ctrl+Shift+O` 打开文件夹，重启后可继续浏览原来展开的目录。按 `F2` 在侧栏重命名文件。删除默认移至 Windows 回收站。
-- **编辑表格**　在正文中按 `Ctrl+T` 插入表格，用 `Tab` 和 `Shift+Tab` 在单元格间移动。粘贴截图时可以把图片保存到文稿旁。
-- **找回修改**　磁盘上的文件有变化时，可以查看磁盘内容、另存当前稿，或确认覆盖。恢复历史版本后，按 `Ctrl+Z` 可撤销，按 `Ctrl+S` 才写入原文件。
-- **交付文稿**　导出可搜索的 PDF、HTML 或离线 HTML。离线 HTML 嵌入可读取的本机图片，把网络图片保留为说明和链接。
+- **Manage files.** Press `Ctrl+Shift+O` to open a folder. Fenlune restores expanded folders on restart. Use `F2` to rename a file in the sidebar. Deleted files go to the Windows Recycle Bin by default.
+- **Edit tables.** Press `Ctrl+T` in the editor to insert a table, then use `Tab` and `Shift+Tab` to move between cells. Pasted screenshots can be saved alongside the document.
+- **Recover your work.** If a file changes on disk, inspect its contents, save a separate copy or confirm an overwrite. After restoring an earlier version, press `Ctrl+Z` to undo the change or `Ctrl+S` to save it to disk.
+- **Share a document.** Export a searchable PDF, HTML or offline HTML. Offline HTML embeds accessible local images and keeps descriptions and links for remote images.
 
-[起始页](docs/images/welcome.png) · [表格与大纲](docs/images/table.png) · [外观设置](docs/images/settings.png)
+[Start screen](docs/images/welcome.png) · [Tables and outline](docs/images/table.png) · [Appearance settings](docs/images/settings.png)
 
-按 `Ctrl+E` 在即时、阅读和分栏模式之间切换。在右上角的更多菜单里还可以选择源码视图。
+Press `Ctrl+E` to cycle through live editing, reading and split views. The menu in the upper right also offers a source view.
 
-![深色分栏模式，左侧编辑 Markdown，右侧预览公式和带语法高亮的 Rust 代码](docs/images/split.png)
+![Dark split view showing Markdown on the left and rendered math and highlighted Rust code on the right](docs/images/split.png)
 
-写作无需账号。默认会检查稳定版更新，并在网络图片进入可见区域时加载。按 `Ctrl+,` 打开设置，可以在「关于」关闭自动更新，在「图片与截图」改为点击后加载。恢复副本以明文保存在本机，详见[应用数据目录](docs/GUIDE.md#应用数据目录)。
+Writing works offline without an account. By default, Fenlune checks for stable releases and loads remote images when they become visible. Press `Ctrl+,` to open Settings. Turn off automatic updates under About (关于) and switch remote images to click-to-load under Images and screenshots (图片与截图). Recovery copies are stored locally in plain text. See [data locations in Chinese](docs/GUIDE.md#应用数据目录).
 
-## 从源码运行
+## Run from source
 
-在 Windows x64 上安装稳定版 Rust MSVC 工具链、Visual Studio C++ 构建工具和 Windows SDK。在项目根目录执行以下命令。首次构建需要联网获取依赖。
+Install the stable Rust MSVC toolchain for Windows x64, Visual Studio C++ Build Tools and the Windows SDK. Run this command in the repository root. The first build needs network access to fetch dependencies.
 
 ```powershell
 cargo run --release --locked --bin Fenlune
 ```
 
-[贡献指南](CONTRIBUTING.md) · [代码结构](docs/ARCHITECTURE.md) · [构建与发布](docs/RELEASE.md) · [报告问题](https://github.com/ShumTin/Fenlune/issues) · [私下报告安全问题](SECURITY.md)
+[Contributing](CONTRIBUTING.md) · [Architecture](docs/ARCHITECTURE.md) · [Build and release](docs/RELEASE.md) · [Report a bug](https://github.com/ShumTin/Fenlune/issues) · [Report a security issue privately](SECURITY.md#report-a-security-issue)
 
-## 许可
+## License
 
-代码采用 [Apache License 2.0](LICENSE)。对外发布修改版时，请按 [NOTICE](NOTICE) 更换产品名称和应用图标。可在「设置 → 关于 → 开源许可」离线查看第三方声明。
+The code is licensed under the [Apache License 2.0](LICENSE). If you distribute a modified build, change the product name and application icon as described in [NOTICE](NOTICE). Third-party notices are available offline under Settings → About → Open source licenses (设置 → 关于 → 开源许可).

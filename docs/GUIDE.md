@@ -1,6 +1,6 @@
 # Fenlune 使用手册
 
-[项目首页](../README.md) · [English overview](../README.en.md) · [快速使用说明](../packaging/windows/使用说明.md) · [版本记录](../CHANGELOG.md)
+[中文首页](../README.zh-CN.md) · [English overview](../README.md) · [快速使用说明](../packaging/windows/使用说明.md) · [版本记录](../CHANGELOG.md)
 
 Fenlune 是一款面向 Windows x64 的本地 Markdown 编辑器，使用 Rust 和 CPUI 开发。你可以在同一窗口编辑多篇 UTF-8 文稿，离线写作和导出 PDF 或 HTML，无需账号。显示网络图片和[检查更新](#自动更新)时需要联网。
 

@@ -1,6 +1,6 @@
 # Fenlune 更新记录
 
-[项目首页](README.md) · [使用手册](docs/GUIDE.md) · [GitHub Releases](https://github.com/ShumTin/Fenlune/releases)
+[中文首页](README.zh-CN.md) · [使用手册](docs/GUIDE.md) · [GitHub Releases](https://github.com/ShumTin/Fenlune/releases)
 
 下列 Alpha 版本是 Windows x64 本地预览构建。可公开下载的版本和附件以 Releases 页面为准。
 

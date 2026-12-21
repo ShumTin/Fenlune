@@ -1,6 +1,6 @@
 # Fenlune 代码结构
 
-[项目首页](../README.md) · [贡献指南](../CONTRIBUTING.md) · [发布流程](RELEASE.md)
+[中文首页](../README.zh-CN.md) · [贡献指南](../CONTRIBUTING.md) · [发布流程](RELEASE.md)
 
 Fenlune 是一个 Rust 工作区。用户启动的 `Fenlune.exe` 通过 CPUI 处理窗口、输入和绘制。每个文稿标签持有一份 Markdown 正文，切换视图不会新建文件或复制一份可单独修改的预览稿。
 
