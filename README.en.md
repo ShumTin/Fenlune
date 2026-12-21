@@ -1,10 +1,26 @@
-# <img src="assets/fenlune.svg" width="30" alt=""> Fenlune
+<p align="center">
+  <img src="assets/fenlune.svg" width="120" height="120" alt="">
+</p>
 
-[简体中文](README.md) · **English** · Windows x64 · Alpha
+<h1 align="center">Fenlune</h1>
 
-A fast, uncluttered Markdown editor for local files.
+<p align="center">A fast, uncluttered Markdown editor for local files.</p>
 
-[Releases](https://github.com/ShumTin/Fenlune/releases) · [Quick start in Chinese](packaging/windows/使用说明.md) · [User guide in Chinese](docs/GUIDE.md) · [Changelog](CHANGELOG.md)
+<p align="center"><a href="README.md">简体中文</a> · <strong>English</strong></p>
+
+<p align="center">
+  <img src="docs/images/badges.svg" alt="Apache 2.0 license · Rust 2024 · CPUI">
+</p>
+
+<p align="center">
+  <a href="#getting-started"><img src="docs/images/download-en.svg" alt="Get Fenlune for Windows x64"></a>
+</p>
+
+<p align="center">
+  <a href="packaging/windows/使用说明.md">Quick start (中文)</a> ·
+  <a href="docs/GUIDE.md">Guide (中文)</a> ·
+  <a href="CHANGELOG.md">Changelog</a>
+</p>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/editor-dark.png">
@@ -13,14 +29,14 @@ A fast, uncluttered Markdown editor for local files.
 
 ## Getting started
 
-The current source version is **0.4.0-alpha.78**. Local preview builds are unsigned. There are no public packages yet. You can [run from source](#run-from-source) now. Back up important documents and images before trying the preview. The application interface is in Simplified Chinese.
+**0.4.0-beta.1** is an unsigned preview for Windows x64. Back up important documents and images before trying it. The app and [release notes](packaging/windows/Beta发布说明.md) are in Simplified Chinese.
 
-Once a build is available on [GitHub Releases](https://github.com/ShumTin/Fenlune/releases), download one file.
+Choose one file from [GitHub Releases](https://github.com/ShumTin/Fenlune/releases). If no downloads are available yet, you can [run from source](#run-from-source).
 
-- **Installer.** Run `Fenlune-<version>-windows-x64-setup.exe` to install for the current Windows user. File Explorer integration and Open with registration are optional.
+- **Installer.** Run `Fenlune-0.4.0-beta.1-windows-x64-setup.exe` to install for the current Windows user. File Explorer integration and Open with registration are optional.
 - **Portable.** Run `Fenlune.exe` directly. Settings and drafts stay in `%LOCALAPPDATA%\Fenlune` when you move the executable.
 
-The installed edition keeps its data in the `data` folder under the installation directory. Each edition has its own settings, history and recovery copies. Installing Fenlune leaves your default app unchanged. See [file associations in Chinese](docs/GUIDE.md#双击打开-markdown).
+The installed edition keeps its data in the `data` folder under the installation directory. Each edition has its own settings, history and recovery copies. The installer preserves any default app you’ve chosen. See [file associations in Chinese](docs/GUIDE.md#双击打开-markdown).
 
 ## From notes to a finished document
 

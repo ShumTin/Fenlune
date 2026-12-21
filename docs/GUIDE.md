@@ -8,7 +8,7 @@ Fenlune 是一款面向 Windows x64 的本地 Markdown 编辑器，使用 Rust �
 
 ## 安装与文件关联
 
-当前版本为 Windows x64 本地预览版，尚未签名。[GitHub Releases](https://github.com/ShumTin/Fenlune/releases) 会列出已公开的版本。若页面没有附件，请按[构建说明](#在-windows-上构建)从源码运行。每种使用方式只需一个 EXE 文件。
+当前版本为 Windows x64 试用版 `0.4.0-beta.1`，尚未签名。[GitHub Releases](https://github.com/ShumTin/Fenlune/releases) 会列出已公开的版本。若页面没有附件，请按[构建说明](#在-windows-上构建)从源码运行。每种使用方式只需一个 EXE 文件。
 
 | 选择 | 使用方法 |
 | --- | --- |
@@ -25,7 +25,9 @@ Fenlune 是一款面向 Windows x64 的本地 Markdown 编辑器，使用 Rust �
 2. Fenlune 会按需登记打开方式并打开 [Windows 默认应用设置](https://support.microsoft.com/zh-cn/windows/apps/change-default-apps-in-windows)。在 Windows 中为 `.md` 选择当前程序并确认。如果打开的是默认应用首页，请搜索 `.md`。
 3. 切回「文件管理」即可查看更新后的状态。若便携版已移动或改名，先在「Markdown 文件关联」中点击「重新登记…」。
 
-**安装和登记都不会替你修改默认应用。** 安装版为 `.md`、`.markdown` 和 `.mdown` 提供「通过Fenlune打开」和「打开方式 → Fenlune」。在 Windows 11 上可右击文稿，选择「显示更多选项」找到该命令。升级会保留原有的登记选择。
+**安装和登记都会保留你已选的默认应用。** 如果某个后缀没有指定默认应用，Windows 可能会在登记后用 Fenlune 打开它。要固定使用某个程序，请在 Windows 设置中为该后缀明确选择。
+
+安装版为 `.md`、`.markdown` 和 `.mdown` 提供「通过Fenlune打开」和「打开方式 → Fenlune」。在 Windows 11 上可右击文稿，选择「显示更多选项」找到该命令。升级会保留原有的登记选择。
 
 在「文件管理 → Markdown 文件关联」可以单独登记或取消登记。便携版只登记 `.md` 的打开方式。取消登记只影响当前版本，两版的[应用数据目录](#应用数据目录)相互独立。
 
@@ -47,7 +49,7 @@ Fenlune 是一款面向 Windows x64 的本地 Markdown 编辑器，使用 Rust �
 
 ### 手动升级与卸载
 
-Alpha 和 Beta 之间的升级需要手动下载。可先阅读 [Beta 试用说明草案](../packaging/windows/Beta发布说明.md)，了解版本选择、使用限制和反馈方式。当前提供的是本地 Alpha 预览包。
+Alpha 和 Beta 之间的升级需要手动下载。可先阅读 [Beta 试用说明](../packaging/windows/Beta发布说明.md)，了解版本选择、使用限制和反馈方式。
 
 先保存文稿并退出要更新的版本。安装版重新运行安装程序，在原位置升级，默认沿用之前的快捷方式和关联选项。升级时会移除旧版安装器写入且内容未变的 `使用说明.md`，保留用户自行创建或修改的同名文件。便携版只需更换 EXE。alpha.67 和更早版本请先手动升级一次。
 

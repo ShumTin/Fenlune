@@ -1,10 +1,26 @@
-# <img src="assets/fenlune.svg" width="30" alt=""> Fenlune
+<p align="center">
+  <img src="assets/fenlune.svg" width="120" height="120" alt="">
+</p>
 
-**简体中文** · [English](README.en.md) · Windows x64 · Alpha
+<h1 align="center">Fenlune</h1>
 
-一款界面简洁、响应迅速的本地 Markdown 编辑器。
+<p align="center">一款界面简洁、响应迅速的本地 Markdown 编辑器。</p>
 
-[版本与下载](https://github.com/ShumTin/Fenlune/releases) · [快速上手](packaging/windows/使用说明.md) · [使用手册](docs/GUIDE.md) · [更新记录](CHANGELOG.md)
+<p align="center"><strong>简体中文</strong> · <a href="README.en.md">English</a></p>
+
+<p align="center">
+  <img src="docs/images/badges.svg" alt="Apache 2.0 许可 · Rust 2024 · CPUI">
+</p>
+
+<p align="center">
+  <a href="#开始使用"><img src="docs/images/download.svg" alt="下载与安装 Fenlune · Windows x64"></a>
+</p>
+
+<p align="center">
+  <a href="packaging/windows/使用说明.md">快速上手</a> ·
+  <a href="docs/GUIDE.md">使用手册</a> ·
+  <a href="CHANGELOG.md">更新记录</a>
+</p>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/editor-dark.png">
@@ -13,14 +29,14 @@
 
 ## 开始使用
 
-当前源码版本为 **0.4.0-alpha.78**，本地预览版尚未签名。项目还没有公开发布安装包。现在可以[从源码运行](#从源码运行)，试用前请备份重要文稿和图片。
+**0.4.0-beta.1** 适用于 Windows x64，程序尚未签名。试用前请备份重要文稿和图片，先读[试用说明](packaging/windows/Beta发布说明.md)。
 
-发布后，从 [GitHub Releases](https://github.com/ShumTin/Fenlune/releases) 选择一个文件即可。
+在 [GitHub Releases](https://github.com/ShumTin/Fenlune/releases) 中选择一个文件即可。如果还没有公开的附件，可以[从源码运行](#从源码运行)。
 
-- **安装版**　运行 `Fenlune-<版本>-windows-x64-setup.exe`，安装到当前 Windows 用户。可选资源管理器右键菜单和打开方式。
+- **安装版**　运行 `Fenlune-0.4.0-beta.1-windows-x64-setup.exe`，安装到当前 Windows 用户。可选资源管理器右键菜单和打开方式。
 - **便携版**　直接运行 `Fenlune.exe`。设置和草稿保存在 `%LOCALAPPDATA%\Fenlune`，不会随 EXE 一起移动。
 
-安装版的数据保存在安装目录下的 `data` 文件夹。两版的设置、历史和恢复副本相互独立。安装不会更改默认应用，详见[文件关联](docs/GUIDE.md#双击打开-markdown)。
+安装版的数据保存在安装目录下的 `data` 文件夹。两版的设置、历史和恢复副本相互独立。安装会保留你已选的默认应用，详见[文件关联](docs/GUIDE.md#双击打开-markdown)。
 
 ## 从笔记到成稿
 

@@ -69,7 +69,7 @@ Get-AuthenticodeSignature -FilePath .\*.exe | Select-Object Path, Status
 
 ## 发布和回读
 
-1. 根据版本记录起草正文。列出适用系统、两种运行方式、升级及回退、数据目录、签名状态、已知问题、反馈渠道、两份附件的大小和 SHA-256。使用 [Beta 草案](../packaging/windows/Beta发布说明.md)时去掉草案提示，并把相对链接改为对应标签下的公开链接。
+1. 根据版本记录起草正文。列出适用系统、两种运行方式、升级及回退、数据目录、签名状态、已知问题、反馈渠道、两份附件的大小和 SHA-256。使用 [Beta 试用说明](../packaging/windows/Beta发布说明.md)时，把相对链接改为对应标签下的公开链接。
 2. 确认发布授权、仓库 `ShumTin/Fenlune`、目标提交、标签、正文和最终附件。只上传上表的两个 EXE。预发布不设为最新稳定版。
 3. 从 [Releases](https://github.com/ShumTin/Fenlune/releases) 回读附件，比对文件名、字节数和 [GitHub 生成的 SHA-256](https://github.blog/changelog/2025-06-03-releases-now-expose-digests-for-release-assets/)。对照[最新稳定版 API](https://docs.github.com/en/rest/releases/releases#get-the-latest-release) 核对 `tag_name`、`prerelease`、`browser_download_url` 和 `digest`。首次稳定版发布前，查询可能没有结果。
 4. 有上一版客户端时，从较低版本分别验证安装版和便携版的更新。检查关闭前的保存提示、重新启动后的版本及数据位置。发布预览版后确认稳定渠道没有收到它。

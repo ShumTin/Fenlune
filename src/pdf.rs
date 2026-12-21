@@ -326,14 +326,42 @@ impl Layout<'_> {
             .restore_state();
     }
 
+    // 按实际折行给语言名和首行代码留位，开头的空行也占高度。
+    fn reserve_code_start(&mut self, text: &[Letter], size: f32, width: f32, step: f32) {
+        let mut height = 0.;
+        'lines: for (index, mut line) in text.split(|l| l.ch == '\n').enumerate() {
+            loop {
+                height += step;
+                if height > HEIGHT - 2. * MARGIN {
+                    return;
+                }
+                let (row, rest) = line.split_at(self.wrap(line, size, width));
+                if index > 0 && row.iter().any(|l| !l.ch.is_whitespace()) {
+                    break 'lines;
+                }
+                if rest.is_empty() {
+                    break;
+                }
+                line = rest;
+            }
+        }
+        self.reserve(height);
+    }
+
     fn lines(&mut self, block: &Block, text: &[Letter], left: f32, size: f32) {
         let width = WIDTH - MARGIN - left;
+        let line_height = size * 1.65;
+        if let Body::Code(code) = &block.body
+            && !code.language.is_empty()
+        {
+            self.reserve_code_start(text, size, width, line_height);
+        }
         for line in text.split(|l| l.ch == '\n') {
             let mut remaining = line;
             loop {
                 let count = self.wrap(remaining, size, width);
                 let (row, rest) = remaining.split_at(count);
-                let metrics = self.metrics(row, size, width, size * 1.65);
+                let metrics = self.metrics(row, size, width, line_height);
                 let height = metrics.height();
                 self.reserve(height);
                 self.y -= height;

@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="208" height="56" viewBox="0 0 208 56">
+  <title>下载与安装 Fenlune · Windows x64</title>
+  <linearGradient id="blue" x2=".85" y2="1">
+    <stop stop-color="#316cec"/>
+    <stop offset="1" stop-color="#2047cd"/>
+  </linearGradient>
+  <rect width="208" height="56" rx="11" fill="url(#blue)"/>
+  <path d="M32 17v15m-6-6 6 6 6-6m-15 9v3h18v-3" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+  <g fill="#fff" text-anchor="middle" font-family="'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif">
+    <text x="118" y="25" font-size="16" font-weight="bold">下载 Fenlune</text>
+    <text x="118" y="43" font-size="12">Windows x64</text>
+  </g>
+</svg>

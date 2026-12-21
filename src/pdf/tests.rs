@@ -127,6 +127,28 @@ fn markdown_is_printed_as_reader_content() {
 }
 
 #[test]
+fn code_language_stays_with_the_first_line_at_a_page_break() {
+    // 正文之后剩两行代码的空间，加上分隔线后只剩一行。
+    let prefix = "正文\n\n".repeat(25);
+    let wrapped = format!("~~~{}\nlet n = 1;\n~~~", "长".repeat(60));
+    for (code, expected) in [
+        ("---\n\n~~~rust\nlet n = 1;\n~~~", &[0, 2][..]),
+        ("~~~rust\n\nlet n = 1;\n~~~", &[0, 3]),
+        (&wrapped, &[0, 3]),
+        ("---\n\n~~~\nlet n = 1;\n~~~", &[1]),
+    ] {
+        let bytes = render(&format!("{prefix}{code}"), None).unwrap();
+        let pdf = String::from_utf8_lossy(&bytes);
+        let rows: Vec<_> = pdf
+            .split("/Type /Page\n")
+            .skip(1)
+            .map(|page| page.matches("0.95 g\n").count())
+            .collect();
+        assert_eq!(rows, expected, "{code}");
+    }
+}
+
+#[test]
 fn task_status_and_text_decorations_reach_the_pdf() {
     let source = "- [X] ==重点==与~~旧稿~~\n- [ ] 继续";
     let reader = Reader::parse(source);
