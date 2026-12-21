@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md) · Windows x64 · Alpha
 
-Fenlune 是一款轻量的本地 Markdown 编辑器。打开已有的笔记文件夹就能写作。光标移到粗体、链接等文字上时，相应的 Markdown 标记会展开，移开后又会收起。
+一款界面简洁、响应迅速的本地 Markdown 编辑器。
 
 [版本与下载](https://github.com/ShumTin/Fenlune/releases) · [快速上手](packaging/windows/使用说明.md) · [使用手册](docs/GUIDE.md) · [更新记录](CHANGELOG.md)
 

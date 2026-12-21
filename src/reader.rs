@@ -3,7 +3,7 @@ use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 
 use cpui::accesskit::Role;
-use cpui::{Align, Color, Element, Rect, Response, RichText, Sizing, Ui};
+use cpui::{Align, Color, Element, Rect, Response, RichText, RichTextUi, Sizing, Ui};
 use pulldown_cmark::{
     CodeBlockKind, Event, HeadingLevel, LinkType, OffsetIter, Options, Parser, Tag, TagEnd,
 };
@@ -1350,6 +1350,14 @@ fn show_prose(
     reading_text(ui, heading, runs, metrics, Align::Start)
 }
 
+// CPUI 0.4 会合并两端都是非 ASCII 字符的同字体片段，后段可能从前段起点绘制。
+// 插入不同字体的空片段中断合并，不向正文添加字符，也不改变链接和折行位置。
+fn separate_runs<K>(line: &mut RichTextUi<'_, '_, K>, left: &str, right: &str) {
+    if left.ends_with(|ch: char| !ch.is_ascii()) && right.starts_with(|ch: char| !ch.is_ascii()) {
+        line.text("").mono();
+    }
+}
+
 fn reading_text(
     ui: &mut Ui<'_>,
     heading: Option<HeadingLevel>,
@@ -1382,7 +1390,10 @@ fn reading_text(
         });
     }
     ui.rich_text(|line| {
+        let mut previous = "";
         for run in runs {
+            separate_runs(line, previous, &run.text);
+            previous = &run.text;
             let mut span = match run.target.as_deref() {
                 Some(target) => line.link(&run.text, target).underline(),
                 None => line.text(&run.text),
@@ -1605,7 +1616,10 @@ pub(crate) fn draw_fragments<'u, 'a>(
     let layered = parts.iter().any(|part| part.weight == Weight::Overprint);
     if layered {
         ui.rich_text::<()>(|line| {
+            let mut previous = "";
             for part in parts {
+                separate_runs(line, previous, part.text);
+                previous = part.text;
                 let mut span = line.text(part.text);
                 if part.italic {
                     span = span.italic();
@@ -1624,7 +1638,10 @@ pub(crate) fn draw_fragments<'u, 'a>(
         .aria_value("");
     }
     ui.rich_text::<()>(|line| {
+        let mut previous = "";
         for part in parts {
+            separate_runs(line, previous, part.text);
+            previous = part.text;
             let mut span = line.text(part.text);
             if part.syntax {
                 span = span.text_color(theme.muted_foreground.alpha(0.75));

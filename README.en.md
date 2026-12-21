@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English** · Windows x64 · Alpha
 
-Fenlune is a lightweight Markdown editor for Windows x64. Open a folder of existing notes and start writing. Place the caret inside bold text or a link to see its Markdown syntax. Move away to see the formatted text again.
+A fast, uncluttered Markdown editor for local files.
 
 [Releases](https://github.com/ShumTin/Fenlune/releases) · [Quick start in Chinese](packaging/windows/使用说明.md) · [User guide in Chinese](docs/GUIDE.md) · [Changelog](CHANGELOG.md)
 

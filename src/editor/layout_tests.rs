@@ -863,6 +863,32 @@ fn neighbouring_bold_english_and_inline_code_keep_chinese_glyphs_unchanged() {
 }
 
 #[test]
+fn chinese_text_after_inline_bold_keeps_its_position() {
+    let setup = Setup::new()
+        .size(960, 460)
+        .scale(1.)
+        .theme(style::light())
+        .fonts(style::fonts());
+    let mut h = Harness::with(setup, Fenlune::with_draft());
+    h.type_and_settle("每次停留 **20 分钟**，记下结果\n\n## 停留**二十分钟**，记下结果\n\n尾段");
+    let fonts = FontSystem::new(&style::fonts()).unwrap();
+    let check = |h: &Harness<Fenlune>| {
+        for (prefix, size) in [("每次停留 20 分钟，记下", 16.), ("停留二十分钟，记下", 22.)]
+        {
+            // 标签宽度在重叠时仍然正确，直接检查句末两个字的墨迹。
+            let area = h.get(Role::Label, &format!("{prefix}结果")).rect();
+            let face = style::body_font(size);
+            let x = area.x + fonts.measure(face, prefix);
+            let tail = Rect::new(x, area.y, fonts.measure(face, "结果"), area.h);
+            assert!(ink(h, tail) > 0, "句末文字错位：{prefix}结果");
+        }
+    };
+    check(&h);
+    select_view(&mut h, "阅读视图");
+    check(&h);
+}
+
+#[test]
 fn removing_a_bullet_keeps_the_next_lines_and_bold_glyphs_in_place() {
     for above in ["**导出为 PDF**", "按 `Ctrl+F` 查找"] {
         let setup = Setup::new()
