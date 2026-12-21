@@ -1,5 +1,5 @@
 use crate::document::Document;
-use crate::file::FileError;
+use crate::file::{FileError, Snapshot};
 use std::fs;
 use std::io::{self, Write};
 use tempfile::tempdir;
@@ -25,6 +25,47 @@ fn editing_preserves_bom_crlf_and_absence_of_final_newline() {
 }
 
 #[test]
+fn lf_text_shares_the_saved_bytes_until_the_first_edit() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("月.md");
+    fs::write(&path, "月\n光").unwrap();
+    let disk = Snapshot::read(&path).unwrap();
+    let (mut text, format) = disk.decode().unwrap();
+    assert_eq!(disk.bytes().as_ptr(), text.as_ptr());
+    text.replace_range(0.."月".len(), "星");
+    assert!(!disk.matches_text(&text, format));
+    assert_eq!(disk.bytes(), "月\n光".as_bytes());
+    let saved = super::write(disk.target.clone(), format.encode(&text), Some(&disk)).unwrap();
+    assert_eq!(saved.bytes().as_ptr(), text.as_ptr());
+    text.push('！');
+    assert_eq!(saved.bytes(), fs::read(path).unwrap());
+    assert_eq!(saved.decode().unwrap().0, "星\n光");
+}
+
+#[test]
+fn saved_text_distinguishes_equal_length_edits_after_normalization() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("换行.md");
+    for original in [
+        "\u{feff}甲\n\n乙\n",
+        "甲\r\n\r\n乙\r\n",
+        "\u{feff}甲\r\r\n乙\n",
+    ] {
+        fs::write(&path, original).unwrap();
+        let mut doc = Document::open(&path).unwrap();
+        assert_eq!(doc.source, "甲\n\n乙\n");
+        for changed in ["甲\n\n丙\n", "甲\n\n乙!", "甲\r\n乙\n"] {
+            doc.source = changed.into();
+            assert!(doc.dirty(), "{original:?} → {changed:?}");
+        }
+        doc.source = "甲\n\n乙\n".into();
+        assert!(!doc.dirty());
+        doc.save(&path).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    }
+}
+
+#[test]
 fn saving_blank_document_and_later_edits_tracks_the_latest_baseline() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("new.md");
@@ -40,7 +81,7 @@ fn saving_blank_document_and_later_edits_tracks_the_latest_baseline() {
     assert!(!doc.dirty());
     doc.source.push_str("第三行");
     doc.save(&path).unwrap();
-    assert_eq!(fs::read_to_string(path).unwrap(), doc.source);
+    assert_eq!(doc.source, fs::read_to_string(path).unwrap());
 }
 
 #[test]

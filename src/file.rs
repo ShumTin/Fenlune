@@ -9,11 +9,13 @@ use tempfile::NamedTempFile;
 mod export;
 pub(crate) mod json;
 mod local;
+mod text;
 pub(crate) mod trash;
 
 pub(crate) use export::{Control, Export, Rendered, StagedExport};
 pub(crate) use fenlune::local_path;
 pub(crate) use local::{local_entry, local_reference};
+pub(crate) use text::Text;
 
 pub(crate) fn check_directory(dir: &Path) -> Result<(), &'static str> {
     if !local_path(dir) || !dir.is_dir() {
@@ -118,17 +120,30 @@ impl Format {
         }
     }
 
-    pub fn encode(&self, source: &str) -> Vec<u8> {
-        let mut text = String::with_capacity(source.len());
+    pub fn encode(&self, source: &Text) -> Text {
+        if !self.bom && self.ending != Ending::Crlf {
+            return source.clone();
+        }
+        let extra = if self.ending == Ending::Crlf {
+            source.matches('\n').count()
+        } else {
+            0
+        };
+        let mut text = String::with_capacity(source.len() + 3 * usize::from(self.bom) + extra);
         if self.bom {
             text.push('\u{feff}');
         }
-        if self.ending == Ending::Crlf {
-            text.push_str(&source.replace('\n', "\r\n"));
+        if extra > 0 {
+            let mut lines = source.split('\n');
+            text.push_str(lines.next().unwrap());
+            for line in lines {
+                text.push_str("\r\n");
+                text.push_str(line);
+            }
         } else {
             text.push_str(source);
         }
-        text.into_bytes()
+        text.into()
     }
 }
 
@@ -136,14 +151,35 @@ impl Format {
 #[derive(Debug, PartialEq)]
 pub(crate) struct Snapshot {
     pub target: PathBuf,
-    bytes: Vec<u8>,
+    content: Content,
+}
+
+#[derive(Debug, PartialEq)]
+enum Content {
+    Utf8(Text),
+    Binary(Vec<u8>),
 }
 
 impl Snapshot {
+    fn from_bytes(target: PathBuf, bytes: Vec<u8>) -> Self {
+        let content = match String::from_utf8(bytes) {
+            Ok(text) => Content::Utf8(text.into()),
+            Err(err) => Content::Binary(err.into_bytes()),
+        };
+        Self { target, content }
+    }
+
+    fn bytes(&self) -> &[u8] {
+        match &self.content {
+            Content::Utf8(text) => text.as_bytes(),
+            Content::Binary(bytes) => bytes,
+        }
+    }
+
     pub fn read(path: &Path) -> io::Result<Self> {
         let target = fs::canonicalize(path)?;
         let bytes = fs::read(&target)?;
-        Ok(Self { target, bytes })
+        Ok(Self::from_bytes(target, bytes))
     }
 
     pub fn rename(&mut self, from: &Path, to: &Path) -> Result<(), FileError> {
@@ -165,14 +201,48 @@ impl Snapshot {
     }
 
     pub(crate) fn is_text(&self) -> bool {
-        !self.bytes.contains(&0) && str::from_utf8(&self.bytes).is_ok()
+        matches!(&self.content, Content::Utf8(text) if !text.as_bytes().contains(&0))
     }
 
-    pub fn decode(&self) -> Result<(String, Format), FileError> {
-        let text = str::from_utf8(&self.bytes).map_err(|_| FileError::InvalidUtf8)?;
-        let body = text.strip_prefix('\u{feff}');
+    // 只在判断未保存修改时按打开时的格式比较。外部冲突检查始终核对全部原始字节。
+    pub fn matches_text(&self, source: &str, format: Format) -> bool {
+        let mut bytes = self.bytes();
+        if format.bom {
+            let Some(body) = bytes.strip_prefix("\u{feff}".as_bytes()) else {
+                return false;
+            };
+            bytes = body;
+        }
+        if format.ending == Ending::Lf {
+            return bytes == source.as_bytes();
+        }
+        if format.ending == Ending::Mixed && source.contains('\r') {
+            return false;
+        }
+        // 逐行核对换行符，不再为 CRLF 或混合换行临时编码整篇文稿。
+        for part in source.split_inclusive('\n') {
+            let Some(line) = part.strip_suffix('\n') else {
+                return bytes == part.as_bytes();
+            };
+            let Some(rest) = bytes.strip_prefix(line.as_bytes()) else {
+                return false;
+            };
+            bytes = match rest {
+                [b'\r', b'\n', tail @ ..] => tail,
+                [b'\r' | b'\n', tail @ ..] if format.ending == Ending::Mixed => tail,
+                _ => return false,
+            };
+        }
+        bytes.is_empty()
+    }
+
+    pub fn decode(&self) -> Result<(Text, Format), FileError> {
+        let Content::Utf8(raw) = &self.content else {
+            return Err(FileError::InvalidUtf8);
+        };
+        let body = raw.strip_prefix('\u{feff}');
         let bom = body.is_some();
-        let text = body.unwrap_or(text);
+        let text = body.unwrap_or(raw);
         let ending = if !text.contains('\r') {
             Ending::Lf
         } else if text.split("\r\n").all(|line| !line.contains(['\n', '\r'])) {
@@ -181,9 +251,10 @@ impl Snapshot {
             Ending::Mixed
         };
         let source = match ending {
-            Ending::Lf => text.to_owned(),
-            Ending::Crlf => text.replace("\r\n", "\n"),
-            Ending::Mixed => text.replace("\r\n", "\n").replace('\r', "\n"),
+            Ending::Lf if !bom => raw.clone(),
+            Ending::Lf => text.into(),
+            Ending::Crlf => text.replace("\r\n", "\n").into(),
+            Ending::Mixed => text.replace("\r\n", "\n").replace('\r', "\n").into(),
         };
         Ok((source, Format { bom, ending }))
     }
@@ -216,12 +287,12 @@ fn verify(target: &Path, original: &Snapshot) -> Result<(), FileError> {
         return Err(FileError::Conflict);
     }
     match fs::read(target) {
-        Ok(bytes) if bytes == original.bytes => Ok(()),
+        Ok(bytes) if bytes == original.bytes() => Ok(()),
         // 把冲突时实际读到的版本交给确认框，用户决定后还要逐字节比对。
-        Ok(bytes) => Err(FileError::Changed(Snapshot {
-            target: target.to_owned(),
+        Ok(bytes) => Err(FileError::Changed(Snapshot::from_bytes(
+            target.to_owned(),
             bytes,
-        })),
+        ))),
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error.into()),
         _ => Err(FileError::Conflict),
     }
@@ -261,11 +332,11 @@ impl Destination {
         Ok(Self { target, original })
     }
 
-    pub fn write(&self, path: &Path, bytes: Vec<u8>) -> Result<Snapshot, FileError> {
+    pub fn write(&self, path: &Path, text: Text) -> Result<Snapshot, FileError> {
         if resolve(path)? != self.target {
             return Err(FileError::Conflict);
         }
-        write(self.target.clone(), bytes, self.original.as_ref())
+        write(self.target.clone(), text, self.original.as_ref())
     }
 }
 
@@ -297,12 +368,15 @@ pub(crate) fn store(target: &Path, bytes: &[u8]) -> io::Result<()> {
 
 pub(crate) fn write(
     target: PathBuf,
-    bytes: Vec<u8>,
+    text: Text,
     original: Option<&Snapshot>,
 ) -> Result<Snapshot, FileError> {
-    let temp = stage(&target, |file| file.write_all(&bytes))?;
+    let temp = stage(&target, |file| file.write_all(text.as_bytes()))?;
     commit(temp, &target, original)?;
-    Ok(Snapshot { target, bytes })
+    Ok(Snapshot {
+        target,
+        content: Content::Utf8(text),
+    })
 }
 
 fn commit(

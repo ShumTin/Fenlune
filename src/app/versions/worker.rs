@@ -9,13 +9,14 @@ use cpui::Waker;
 
 use super::compare::Request;
 use super::{Settings, store};
+use crate::file::Text;
 
 const CLEAN_INTERVAL: Duration = Duration::from_secs(3600);
 
 pub(super) enum Job {
     Save {
         path: PathBuf,
-        source: String,
+        source: Text,
         time: i64,
     },
     Configure(Settings),

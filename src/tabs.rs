@@ -474,12 +474,12 @@ impl Tabs {
             None
         };
         if let Some(source) = updated {
-            let old = std::mem::replace(&mut tab.document.source, source);
+            let old = std::mem::replace(&mut tab.document.source, source.into());
             if let Err(err) = tab.document.save_to(save) {
                 tab.document.source = old;
                 return Err(err);
             }
-            tab.editor.relinked(old, &tab.document.source);
+            tab.editor.relinked(old.into_string(), &tab.document.source);
             tab.edited();
         } else {
             tab.document.save_to(save)?;

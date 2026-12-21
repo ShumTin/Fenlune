@@ -174,7 +174,7 @@ fn toolbar_table_preserves_selected_text_and_places_the_caret_in_the_first_cell(
         h.click_and_settle(Role::Button, "插入表格");
         let tab = h.app.tabs.current();
         assert_eq!(tab.editor.view, view);
-        let inserted = tab.document.source.clone();
+        let inserted = tab.document.source.as_str().to_owned();
         assert!(inserted.starts_with("保留正文\n\n|"), "{view:?}");
         let reader = Reader::parse(&inserted);
         let rows: Vec<_> = reader.blocks.iter().filter_map(|b| b.table_row()).collect();
@@ -498,14 +498,168 @@ fn switching_away_from_a_large_source_releases_the_working_copy_only() {
     app.tabs.open(&path, View::Source).unwrap();
     let first = app.tabs.current().id;
     let mut h = Harness::new(app);
-    h.frame();
-    assert!(h.app.tabs.current().editor.input_text.is_some());
+    h.settle();
+    let field = h.get(Role::MultilineTextInput, "Markdown 源码");
+    let visible = field.node.value().unwrap();
+    assert!(visible.starts_with(line) && visible.len() < text.len());
+    h.shortcut_and_settle(Shortcut::command(Key::End));
+    h.shortcut_and_settle(Shortcut::new(Key::Left).shift());
+    assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("\n"));
     h.app.tabs.new_draft();
     h.frame();
     let previous = h.app.tabs.get(first).unwrap();
     assert!(previous.editor.input_text.is_none());
     assert!(!previous.document.dirty());
     assert!(previous.document.source == text);
+    h.app.tabs.activate(first);
+    h.settle();
+    assert!(h.output().ime_area.is_some());
+    h.type_and_settle("。");
+    assert!(h.app.source() == format!("{}。", text.trim_end()));
+    h.key_and_settle(Key::Undo);
+    assert!(h.app.source() == text);
+    assert!(!h.app.tabs.current().document.dirty());
+}
+
+#[test]
+fn wrapped_source_recovers_the_visible_caret_after_tab_and_view_switches() {
+    let line = "山间的云雾逐渐散去，阳光照在湖边，远处传来几声鸟鸣。".repeat(6);
+    let text = format!(
+        "{}末段",
+        format!("## 晨雾\n\n{line}\n\n- 湖面\n- 小舟\n\n").repeat(900)
+    );
+    let mut app = Fenlune::with_draft_in(View::Source);
+    let tab = app.tabs.current_mut();
+    tab.document.source = text.clone().into();
+    tab.edited();
+    let mut h = Harness::new(app);
+    h.resize(1100, 780);
+    h.settle();
+    h.type_and_settle("开篇");
+    h.shortcut_and_settle(Shortcut::command(Key::End));
+    h.type_and_settle("江南");
+    let y = h.output().ime_area.unwrap().y;
+    h.shortcut_and_settle(Shortcut::command('n'));
+    h.shortcut_and_settle(Shortcut::command(Key::Tab));
+    let after = h.output().ime_area.expect("切回标签后应能看见文末光标");
+    assert!((after.y - y).abs() < 1., "{y} -> {after:?}");
+    select_view(&mut h, "源码视图");
+    assert_eq!(h.app.tabs.current().editor.view, View::Live);
+    select_view(&mut h, "源码视图");
+    assert!(h.output().ime_area.is_some(), "切回源码后应能看见文末光标");
+    h.type_and_settle("🌙");
+    assert!(h.app.source() == format!("开篇{text}江南🌙"));
+    h.shortcut_and_settle(Shortcut::command('n'));
+    h.resize(760, 480);
+    h.shortcut_and_settle(Shortcut::command(Key::Tab));
+    assert!(
+        h.output().ime_area.is_some(),
+        "切回较矮的窗口时也应能看见光标"
+    );
+}
+
+#[test]
+fn switching_tabs_preserves_a_large_source_scrolled_away_from_the_caret() {
+    let line = "湖面升起了薄雾，渔船靠在岸边，前方的小路通往山脚。".repeat(5);
+    let mut app = Fenlune::with_draft_in(View::Source);
+    let tab = app.tabs.current_mut();
+    tab.document.source = (0..960)
+        .map(|i| format!("第 {i} 行 {line}\n"))
+        .collect::<String>()
+        .into();
+    tab.edited();
+    let mut h = Harness::new(app);
+    h.resize(980, 700);
+    h.settle();
+    let position = |h: &Harness<Fenlune>| {
+        let e = &h.app.tabs.current().editor;
+        let input = e.input.unwrap();
+        let area = e.viewport(input).rect();
+        (
+            e.window.as_ref().unwrap().range.start,
+            input.rect().y - area.y,
+        )
+    };
+    let point = (515., 415.);
+    for _ in 0..4 {
+        h.scroll_at(point, 0., 2800.);
+        h.settle();
+    }
+    let at = position(&h);
+    assert!(at.0 > 0 && h.output().ime_area.is_none());
+    h.shortcut_and_settle(Shortcut::command('n'));
+    h.shortcut_and_settle(Shortcut::command(Key::Tab));
+    assert!(h.output().ime_area.is_none());
+    assert_eq!(position(&h), at);
+    h.click_at_and_settle(point);
+    let y = h.output().ime_area.unwrap().y;
+    let cursor = h.app.tabs.current().editor.caret();
+    h.shortcut_and_settle(Shortcut::command(Key::Tab));
+    h.shortcut_and_settle(Shortcut::command(Key::Tab));
+    assert_eq!(h.app.tabs.current().editor.caret(), cursor);
+    assert!((h.output().ime_area.unwrap().y - y).abs() < 1.);
+}
+
+#[test]
+fn opening_large_drafts_restores_a_caret_outside_the_first_screen() {
+    let body = "夕阳落在小桥边，湖面泛起橙色的光。\n\n".repeat(6200);
+    let text = format!("{body}末段🌙结尾");
+    let at = body.len() + "末段".len();
+    for view in [View::Source, View::Live, View::Split] {
+        let mut app = Fenlune::with_draft_in(view);
+        let tab = app.tabs.current_mut();
+        tab.document.source = text.clone().into();
+        tab.edited();
+        tab.editor.jump(at);
+        let mut h = Harness::new(app);
+        h.resize(960, 640);
+        h.settle();
+        assert_eq!(h.app.tabs.current().editor.caret(), at, "{view:?}");
+        assert!(h.output().ime_area.is_some(), "{view:?} 插入点应在视口内");
+        h.type_and_settle("追记");
+        assert!(
+            h.app.source() == format!("{body}末段追记🌙结尾"),
+            "{view:?}"
+        );
+    }
+}
+
+#[test]
+fn large_document_keeps_the_same_selection_across_search_views_and_full_replacement() {
+    let rows = "窗外的柳枝随风轻轻摇动，远处湖面泛起一片涟漪。\n\n".repeat(4600);
+    let text = format!("开篇\n\n{rows}末段只有一轮明月🌙");
+    let mut app = Fenlune::with_draft_in(View::Live);
+    let tab = app.tabs.current_mut();
+    tab.document.source = text.clone().into();
+    tab.edited();
+    let mut h = Harness::new(app);
+    h.resize(960, 640);
+    h.settle();
+    h.shortcut_and_settle(Shortcut::command(Key::End));
+    h.compose("yue");
+    assert!(h.app.source() == text);
+    h.type_and_settle("月");
+    assert!(h.app.source() == format!("{text}月"));
+    h.key_and_settle(Key::Undo);
+    assert!(h.app.source() == text);
+    select_view(&mut h, "源码视图");
+    h.shortcut_and_settle(Shortcut::command(Key::Home));
+    h.shortcut_and_settle(Shortcut::command('f'));
+    h.type_and_settle("明月");
+    h.key_and_settle(Key::Escape);
+    assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("明月"));
+    select_view(&mut h, "分栏模式");
+    assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("明月"));
+    h.type_and_settle("满月");
+    let changed = text.replace("明月", "满月");
+    assert!(h.app.source() == changed);
+    h.click_and_settle(Role::Button, "即时模式");
+    h.shortcut_and_settle(Shortcut::command('a'));
+    assert!(h.key(Key::Copy).clipboard.as_deref() == Some(&changed));
+    h.type_and_settle("重写");
+    assert_eq!(h.app.source(), "重写");
+    h.key_and_settle(Key::Undo);
+    assert!(h.app.source() == changed);
 }
 
 #[test]

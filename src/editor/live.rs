@@ -2,6 +2,7 @@ use std::ops::Range;
 use std::time::Duration;
 
 use cpui::{Font, FontKind, Key, Place, Rect, Response, Sizing, TextSelection, Theme, Ui};
+use fenlune_editor::Edit;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::reader::table::Cell;
@@ -28,6 +29,7 @@ const IMAGE_PADDING: f32 = 4.;
 struct Field {
     input: Response,
     caret: Option<Rect>,
+    update: Option<WriteBack>,
 }
 
 #[derive(Clone, Copy)]
@@ -107,7 +109,14 @@ fn reveal_line(ui: &mut Ui<'_>, list: &Response, index: usize, top: f32, caret: 
     }
 }
 
+// 即时段落的投影使用全文坐标。由编辑器统一换算到当前输入框，段落本身不依赖分段位置。
+pub(super) enum WriteBack {
+    Select(Range<usize>),
+    Replace(Edit),
+}
+
 pub(super) struct LivePage {
+    pub write_back: Option<WriteBack>,
     pub list: Response,
     pub active: Option<ActiveParagraph>,
     pub selection: Option<Range<usize>>,
@@ -232,6 +241,7 @@ fn push_gap_rows(rows: &mut Vec<Row>, mut start: usize, gap: &str) {
 pub(super) fn assert_rows(rows: &[Row], source: &str, reader: &Reader) {
     let mut expected = Vec::new();
     collect_rows(&mut expected, source, reader);
+    assert_eq!(rows.len(), expected.len());
     assert_eq!(rows, expected);
 }
 
@@ -243,7 +253,14 @@ fn collect_rows(rows: &mut Vec<Row>, source: &str, reader: &Reader) {
             if start < block.range.start {
                 push_gap_rows(rows, start, &source[start..block.range.start - 1]);
             }
-            if let Some([head, tail]) = block.list_parts(source) {
+            // 连续的软换行可能被解析成数兆字节的单个段落。仅原文与显示完全一致时
+            // 才按原有换行拆开，复用列表的可见行排版，保留跨行格式的完整语义。
+            if block.range.len() >= super::window::THRESHOLD
+                && let Some(text) = block.plain_body(source)
+                && text.contains('\n')
+            {
+                push_gap_rows(rows, block.range.start, text);
+            } else if let Some([head, tail]) = block.list_parts(source) {
                 rows.push(Row::part(head));
                 if let Some(parts) = tail.picture_parts(source) {
                     rows.extend(parts.into_iter().map(Row::part));
@@ -281,7 +298,14 @@ pub(super) fn shift_rows(rows: &mut Vec<Row>, inserted: &Range<usize>, removed: 
     if added == removed {
         return;
     }
-    rows[index].range.end = rows[index].range.end - removed + added;
+    let entry = &mut rows[index].range;
+    let was_large = entry.len() >= super::window::THRESHOLD;
+    entry.end = entry.end - removed + added;
+    // 同一段在连续输入中跨过分段阈值时，显示行的数量也可能改变。
+    if was_large != (entry.len() >= super::window::THRESHOLD) {
+        rows.clear();
+        return;
+    }
     for row in &mut rows[index + 1..] {
         row.range.start = row.range.start - removed + added;
         row.range.end = row.range.end - removed + added;
@@ -317,16 +341,8 @@ impl Drag {
 
     fn scroll(self, ui: &mut Ui<'_>, list: &Response) {
         let Some(point) = ui.pointer() else { return };
-        let delta = (point.1 - self.clamp(point).1).clamp(-36., 36.);
-        if delta != 0.
-            && self.moved(point)
-            && let Some(metrics) = ui.scroll_metrics(list)
-        {
-            let offset = (metrics.offset + delta).clamp(0., metrics.max_offset());
-            if offset != metrics.offset {
-                ui.set_scroll_offset(list, offset);
-                ui.request_repaint();
-            }
+        if self.moved(point) {
+            selection::scroll_drag(ui, list, point.1 - self.clamp(point).1);
         }
     }
 }
@@ -624,6 +640,7 @@ impl<'a> Paragraph<'a> {
         title: &mut FileTitle,
         gallery: &mut Gallery<'_>,
     ) -> LivePage {
+        let mut write_back = None;
         let mut active = None;
         let mut target = None;
         let mut ime_line = None;
@@ -674,7 +691,7 @@ impl<'a> Paragraph<'a> {
                     || drag.is_some_and(|d| !d.native && d.row == self.index));
         let document_selection = across || selected_picture;
         if !document_selection && selected.start < range.start {
-            ui.select_text(full, range.start..range.start);
+            write_back = Some(WriteBack::Select(range.start..range.start));
         }
         let shown = if previous.is_some_and(|p| p.input.focused())
             && inline::selects_text(ui, inline, &selected)
@@ -785,7 +802,7 @@ impl<'a> Paragraph<'a> {
                                         let field = ui
                                             .stack()
                                             .w_fill()
-                                            .children(|ui| self.input(ui, full, last, &projection));
+                                            .children(|ui| self.input(ui, last, &projection));
                                         projection.formula_preview(ui);
                                         field
                                     })
@@ -802,8 +819,7 @@ impl<'a> Paragraph<'a> {
                         body = body.px(code_pad).bg_muted().rounded(6);
                     }
                     if index == self.index && !document_selection {
-                        let input =
-                            body.children(|ui| self.edit(ui, block, full, last, &projection));
+                        let input = body.children(|ui| self.edit(ui, block, last, &projection));
                         (Some(input), None)
                     } else {
                         let hits = self.search.highlights(row.range.clone(), colors);
@@ -943,24 +959,33 @@ impl<'a> Paragraph<'a> {
                                 result
                             })
                     });
-                let field = field.map(|Field { input, caret }| {
-                    active = Some(ActiveParagraph {
-                        start: row.range.start,
-                        bullet,
-                        cell: column,
-                        mixed_caret: caret,
-                        input,
-                        positioning: last.is_none_or(|last| {
-                            last.rect().w != input.rect().w || last.rect().h != input.rect().h
-                        }) || input.focused() && !ui.input().keys.is_empty()
-                            || (input.focused() || self.search.focused)
-                                && previous.is_some_and(|p| p.revealed != revealed),
-                        row_top: area.rect().y,
-                        len: projection.text.len(),
-                        revealed,
-                    });
-                    input
-                });
+                let field = field.map(
+                    |Field {
+                         input,
+                         caret,
+                         update,
+                     }| {
+                        if update.is_some() {
+                            write_back = update;
+                        }
+                        active = Some(ActiveParagraph {
+                            start: row.range.start,
+                            bullet,
+                            cell: column,
+                            mixed_caret: caret,
+                            input,
+                            positioning: last.is_none_or(|last| {
+                                last.rect().w != input.rect().w || last.rect().h != input.rect().h
+                            }) || input.focused() && !ui.input().keys.is_empty()
+                                || (input.focused() || self.search.focused)
+                                    && previous.is_some_and(|p| p.revealed != revealed),
+                            row_top: area.rect().y,
+                            len: projection.text.len(),
+                            revealed,
+                        });
+                        input
+                    },
+                );
                 if let Some(edit) = dot.and_then(|d| d.toggle(self.selection))
                     && ui.input().preedit.is_empty()
                 {
@@ -1063,6 +1088,7 @@ impl<'a> Paragraph<'a> {
         if gallery.captured {
             *drag = None;
             return LivePage {
+                write_back,
                 list,
                 active,
                 selection: None,
@@ -1097,6 +1123,7 @@ impl<'a> Paragraph<'a> {
             None
         };
         LivePage {
+            write_back,
             list,
             active,
             selection,
@@ -1171,7 +1198,6 @@ impl<'a> Paragraph<'a> {
         &self,
         ui: &mut Ui<'_>,
         block: Option<&Block>,
-        full: &Response,
         previous: Option<Response>,
         projection: &Projection<'_>,
     ) -> Field {
@@ -1193,7 +1219,7 @@ impl<'a> Paragraph<'a> {
                 if block.is_some_and(Block::is_code) {
                     body = body.px(code_pad).bg_muted().rounded(6);
                 }
-                let field = body.children(|ui| self.input(ui, full, previous, projection));
+                let field = body.children(|ui| self.input(ui, previous, projection));
                 projection.formula_preview(ui);
                 field
             })
@@ -1203,7 +1229,6 @@ impl<'a> Paragraph<'a> {
     fn input(
         &self,
         ui: &mut Ui<'_>,
-        full: &Response,
         previous: Option<Response>,
         projection: &Projection<'_>,
     ) -> Field {
@@ -1215,7 +1240,7 @@ impl<'a> Paragraph<'a> {
         {
             ui.select_text(&previous, expected.clone());
         }
-        let field = self.draw_input(ui, previous, projection, &expected, &mut value);
+        let mut field = self.draw_input(ui, previous, projection, &expected, &mut value);
         let local = field.input;
         if previous.is_none() {
             if !self.search.focused {
@@ -1233,8 +1258,7 @@ impl<'a> Paragraph<'a> {
                 {
                     super::commands::complete_fence(&mut edit, self.source, self.reader);
                 }
-                ui.replace_text(full, edit.target, &edit.text);
-                ui.select_text(full, edit.selection);
+                field.update = Some(WriteBack::Replace(edit));
             } else if ui.input().pressed
                 && !ui.input().shift
                 && (local.pressed() || local.clicked())
@@ -1243,7 +1267,7 @@ impl<'a> Paragraph<'a> {
                 let range = self
                     .multi_click_selection(cursor.range(), projection)
                     .unwrap_or_else(|| projection.source_selection(cursor.anchor, cursor.caret));
-                ui.select_text(full, range);
+                field.update = Some(WriteBack::Select(range));
             } else if projection.uses_body_layout(self.body_font)
                 && (ui.input().pressed || ui.input().down || ui.input().released || local.clicked())
             {
@@ -1258,20 +1282,19 @@ impl<'a> Paragraph<'a> {
                     } else {
                         pos
                     };
-                    ui.select_text(full, anchor..pos);
+                    field.update = Some(WriteBack::Select(anchor..pos));
                 }
             } else if cursor.anchor == cursor.caret
                 && (local.clicked() || local.pressed() && ui.input().pressed)
             {
                 let pos = projection.text_edge(cursor.caret);
                 if (self.selection.anchor, self.selection.caret) != (pos, pos) {
-                    ui.select_text(full, pos..pos);
+                    field.update = Some(WriteBack::Select(pos..pos));
                 }
             } else if (cursor.anchor, cursor.caret) != (expected.start, expected.end) {
-                ui.select_text(
-                    full,
+                field.update = Some(WriteBack::Select(
                     projection.source_selection(cursor.anchor, cursor.caret),
-                );
+                ));
             }
         }
         field
@@ -1362,7 +1385,11 @@ impl<'a> Paragraph<'a> {
             preedit(ui, pos, ui.theme());
             pos
         });
-        Field { input, caret }
+        Field {
+            input,
+            caret,
+            update: None,
+        }
     }
 
     // CPUI 在按下时完成多击选词或选段。只校正标记显隐造成的偏移。

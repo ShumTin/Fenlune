@@ -290,21 +290,17 @@ pub(crate) struct Source<'a> {
 impl Block {
     // 编辑态显示围栏、引用和缩进。只把能精确对应到原文的颜色范围移过去。
     pub(crate) fn highlighted_source<'a>(&self, source: &'a str) -> Option<Source<'a>> {
-        let Body::Code {
-            language,
-            text,
-            spans,
-            syntax,
-        } = &self.body
-        else {
+        let Body::Code(code) = &self.body else {
             return None;
         };
-        let marks = syntax.get_or_init(|| highlight(language_name(language), text));
+        let marks = code
+            .syntax
+            .get_or_init(|| highlight(language_name(&code.language), &code.text));
         if marks.is_empty() {
             return None;
         }
         let mut colors = Vec::with_capacity(marks.len());
-        let mut spans = spans.iter().peekable();
+        let mut spans = code.spans.iter().peekable();
         for mark in marks {
             while spans
                 .peek()
@@ -316,7 +312,7 @@ impl Block {
             if s.visible.contains(&mark.bytes.start) && mark.bytes.end <= s.visible.end {
                 let start = s.source.start + mark.bytes.start - s.visible.start;
                 let end = start + mark.bytes.len();
-                if source.get(start..end) == text.get(mark.bytes.clone()) {
+                if source.get(start..end) == code.text.get(mark.bytes.clone()) {
                     colors.push(Highlight {
                         bytes: start - self.range.start..end - self.range.start,
                         kind: mark.kind,

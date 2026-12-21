@@ -5,7 +5,7 @@ use cpui::Ui;
 
 use crate::app::Fenlune;
 use crate::document::SavePath;
-use crate::file::{Format, Snapshot};
+use crate::file::{Format, Snapshot, Text};
 use crate::style::{popup, tooltip};
 use crate::workflow::{Picker, Save, copy_picker};
 
@@ -17,7 +17,7 @@ pub(crate) struct Conflict {
     path: PathBuf,
     task: Save,
     overwrite: Option<Snapshot>,
-    disk: Option<Result<(String, Format), String>>,
+    disk: Option<Result<(Text, Format), String>>,
     retry_notice: Option<&'static str>,
 }
 

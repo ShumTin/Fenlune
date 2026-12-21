@@ -234,7 +234,7 @@ mod tests {
         h.key_and_settle(Key::Delete);
         h.shortcut_and_settle(Shortcut::new(Key::Left).alt());
         let tab = h.app.tabs.current();
-        let before = tab.document.source.clone();
+        let before = tab.document.source.as_str().to_owned();
         let revision = tab.revision;
         assert!(h.app.navigation.directions(&h.app.tabs).forward);
         h.type_and_settle("位置");

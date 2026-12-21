@@ -5,7 +5,7 @@ use std::time::SystemTime;
 
 use tempfile::Builder;
 
-use crate::file::{self, Ending, Format};
+use crate::file::{self, Ending, Format, Text};
 
 const PREFIX: &str = "draft-";
 const RANDOM: usize = 16;
@@ -13,7 +13,7 @@ const HEADER: &str = "Fenlune 1";
 
 pub(super) struct Draft {
     pub label: String,
-    pub source: String,
+    pub source: Text,
     pub caret: usize,
     pub format: Format,
 }
@@ -63,7 +63,7 @@ impl Draft {
         }
         Some(Self {
             label: label.to_owned(),
-            source: source.to_owned(),
+            source: source.into(),
             caret,
             format: Format { bom, ending },
         })

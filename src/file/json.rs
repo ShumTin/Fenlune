@@ -30,17 +30,15 @@ fn snapshot(path: &Path) -> Result<Option<Snapshot>, FileError> {
     if bytes.len() as u64 > LIMIT {
         return Err(invalid("本机记录已超出大小限制。"));
     }
-    Ok(Some(Snapshot { target, bytes }))
+    Ok(Some(Snapshot::from_bytes(target, bytes)))
 }
 
 pub(crate) fn read<T: DeserializeOwned>(path: &Path) -> Result<Option<(T, Snapshot)>, FileError> {
     let Some(disk) = snapshot(path)? else {
         return Ok(None);
     };
-    let bytes = disk
-        .bytes
-        .strip_prefix(b"\xef\xbb\xbf")
-        .unwrap_or(&disk.bytes);
+    let raw = disk.bytes();
+    let bytes = raw.strip_prefix(b"\xef\xbb\xbf").unwrap_or(raw);
     let data = serde_json::from_slice(bytes).map_err(|err| {
         invalid(format!(
             "JSON 格式无效，第 {} 行第 {} 列。",
@@ -56,13 +54,13 @@ pub(crate) fn save(
     data: &impl Serialize,
     original: Option<&Snapshot>,
 ) -> Result<(), FileError> {
-    let mut bytes =
-        serde_json::to_vec_pretty(data).map_err(|_| invalid("无法将本机记录写成 UTF-8 JSON。"))?;
-    bytes.push(b'\n');
-    if bytes.len() as u64 > LIMIT {
+    let mut text = serde_json::to_string_pretty(data)
+        .map_err(|_| invalid("无法将本机记录写成 UTF-8 JSON。"))?;
+    text.push('\n');
+    if text.len() as u64 > LIMIT {
         return Err(invalid("本机记录已超出大小限制。"));
     }
     // 沿用文稿保存的临时文件、原子替换和外部修改检查。首次写入不覆盖已有文件。
-    write(resolve(path)?, bytes, original)?;
+    write(resolve(path)?, text.into(), original)?;
     Ok(())
 }

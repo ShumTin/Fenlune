@@ -113,13 +113,9 @@ impl<'a> Paragraph<'a> {
         let mut spans = Vec::new();
         let text = match (content, preview.map(|b| &b.body)) {
             // 代码预览不含围栏和语言名，按解析器给出的正文范围映射到文件。
-            (
-                _,
-                Some(Body::Code {
-                    text, spans: code, ..
-                }),
-            ) => {
-                spans.extend(code.iter().map(|part| {
+            (_, Some(Body::Code(code))) => {
+                let text = &code.text;
+                spans.extend(code.spans.iter().map(|part| {
                     Span {
                         visible: part.visible.clone(),
                         source: part.source.clone(),
@@ -617,6 +613,12 @@ pub(crate) fn input_lines(ui: &mut Ui<'_>, text: &str, font: Font, width: f32) -
     let lines = Rc::new(starts);
     ui.local_mut(key, || None, |value| *value = Some(lines.clone()));
     lines
+}
+
+pub(crate) fn source_rows(ui: &Ui<'_>, source: &str, width: f32) -> usize {
+    let font = Font::mono(ui.theme().font_size);
+    let body = Paragraph::new(ui, source, 0..source.len(), Content::Raw(font));
+    body.line(width, |_, _| false).0 + 1
 }
 
 // 全文输入框每个显示行占完整行距，空行与软换行也计入连续底色。

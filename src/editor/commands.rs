@@ -313,7 +313,7 @@ impl Editor {
             let caret = range.end;
             if input.shift || self.view == View::Split {
                 if picture && let Some(full) = self.input {
-                    ui.select_text(&full, caret..caret);
+                    self.select_document(ui, &full, caret..caret);
                 }
                 return;
             }

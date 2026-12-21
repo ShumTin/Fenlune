@@ -1,4 +1,4 @@
-use crate::file::{self, FileError, Format, Snapshot};
+use crate::file::{self, FileError, Format, Snapshot, Text};
 use std::path::{Path, PathBuf, absolute};
 
 pub(crate) mod images;
@@ -18,10 +18,11 @@ impl SavePath {
 }
 
 pub(crate) struct Document {
-    pub source: String,
+    pub source: Text,
     pub path: Option<PathBuf>,
     origin: Option<PathBuf>,
-    saved: Option<String>,
+    // 已保存的正文由磁盘快照保管。长度不同的编辑不必逐字比较，恢复稿没有保存点。
+    saved_len: Option<usize>,
     format: Format,
     disk: Option<Snapshot>,
 }
@@ -29,10 +30,10 @@ pub(crate) struct Document {
 impl Default for Document {
     fn default() -> Self {
         Self {
-            source: String::new(),
+            source: Text::default(),
             path: None,
             origin: None,
-            saved: Some(String::new()),
+            saved_len: Some(0),
             format: Format::default(),
             disk: None,
         }
@@ -45,7 +46,7 @@ impl Document {
         let disk = Snapshot::read(&path)?;
         let (source, format) = disk.decode()?;
         Ok(Self {
-            saved: Some(source.clone()),
+            saved_len: Some(source.len()),
             source,
             path: Some(path),
             origin: None,
@@ -55,12 +56,12 @@ impl Document {
     }
 
     // 恢复稿没有可覆盖的磁盘基线。即便正文被清空，也要等用户保存或明确放弃。
-    pub fn recovered(source: String, format: Format, origin: Option<PathBuf>) -> Self {
+    pub fn recovered(source: Text, format: Format, origin: Option<PathBuf>) -> Self {
         Self {
             source,
             path: None,
             origin,
-            saved: None,
+            saved_len: None,
             format,
             disk: None,
         }
@@ -75,7 +76,7 @@ impl Document {
         self.path.as_deref().or(self.origin.as_deref())
     }
 
-    pub(crate) fn editor_parts(&mut self) -> (&mut String, Option<&Path>) {
+    pub(crate) fn editor_parts(&mut self) -> (&mut Text, Option<&Path>) {
         (
             &mut self.source,
             self.path.as_deref().or(self.origin.as_deref()),
@@ -87,13 +88,17 @@ impl Document {
     }
 
     pub fn dirty(&self) -> bool {
-        self.saved.as_ref() != Some(&self.source)
+        self.saved_len != Some(self.source.len())
+            || self
+                .disk
+                .as_ref()
+                .is_some_and(|disk| !disk.matches_text(&self.source, self.format))
     }
 
     pub fn mark_restored(&mut self) {
         // 用已保存的版本覆盖未保存修改时也需要用户确认，磁盘基线仍用于外部冲突检查。
         if !self.dirty() {
-            self.saved = None;
+            self.saved_len = None;
         }
     }
 
@@ -171,7 +176,7 @@ impl Document {
         self.disk = Some(disk);
         self.path = Some(path.clone());
         self.origin = None;
-        self.saved.get_or_insert_default().clone_from(&self.source);
+        self.saved_len = Some(self.source.len());
         if self.mixed() {
             self.format.ending = file::Ending::Lf;
         }

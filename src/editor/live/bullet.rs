@@ -44,7 +44,7 @@ impl Editor {
         };
         let anchor = if input.shift { selection.start } else { end };
         ui.take_key(key);
-        ui.select_text(&full, anchor..end);
+        self.select_document(ui, &full, anchor..end);
         self.activate();
     }
 }

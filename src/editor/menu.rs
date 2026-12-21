@@ -429,7 +429,13 @@ impl Context<'_> {
 }
 
 // 在选区内右击时源码框保留选区，单独记住打开菜单时命中的单元格位置。
-fn source_hit(ui: &mut Ui<'_>, field: &Response, source: &str, selection: &Range<usize>) -> usize {
+fn source_hit(
+    ui: &mut Ui<'_>,
+    field: &Response,
+    source: &str,
+    range: Range<usize>,
+    selection: &Range<usize>,
+) -> usize {
     if selection.start == selection.end {
         return selection.end;
     }
@@ -440,7 +446,7 @@ fn source_hit(ui: &mut Ui<'_>, field: &Response, source: &str, selection: &Range
         let at = hit::offset_at(
             ui,
             source,
-            0..source.len(),
+            range,
             hit::Content::Raw(Font::mono(ui.theme().font_size)),
             source_bounds(ui, field),
             point,
@@ -588,7 +594,7 @@ impl Editor {
                 return;
             }
             Request::Select(range) => {
-                ui.select_text(&input, range);
+                self.select_document(ui, &input, range);
                 None
             }
             Request::Replace(edit) => Some(edit),
@@ -631,11 +637,14 @@ impl Editor {
         let context = Context {
             source,
             reader,
-            at: source_hit(ui, field, source, &selection),
+            at: source_hit(ui, field, source, self.input_range(source), &selection),
             selection,
         };
-        if let Some(Some(request)) = context.show(ui, field, splice) {
-            self.perform(ui, source, request);
+        match context.show(ui, field, splice) {
+            Some(Some(request)) => self.perform(ui, source, request),
+            // 源码视图的菜单和链接会按需解析 Markdown，关闭后不常驻整篇预览。
+            None if self.view == View::Source && self.window.is_some() => self.release_preview(),
+            _ => {}
         }
     }
 }

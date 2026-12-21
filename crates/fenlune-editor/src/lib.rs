@@ -176,13 +176,30 @@ impl EditorCore {
         new: &str,
         after: Range<usize>,
     ) -> Option<TextUpdate> {
-        let start = self.selection.start.min(self.selection.end);
+        self.reconcile_range(old, 0..old.len(), new, after)
+    }
+
+    // 控件只编辑文稿中的一段时，在这段内求差量，历史和选区依然使用全文字节位置。
+    pub fn reconcile_range(
+        &mut self,
+        source: &mut String,
+        range: Range<usize>,
+        new: &str,
+        after: Range<usize>,
+    ) -> Option<TextUpdate> {
+        let old = source.get(range.clone())?;
+        let base = range.start;
+        let start = self
+            .selection
+            .start
+            .min(self.selection.end)
+            .saturating_sub(base);
         let (span, text) = if after.start == after.end {
-            replacement_at(old, new, start, after.end)
+            replacement_at(old, new, start, after.end.saturating_sub(base))
         } else {
             replacement(old, new)
         };
-        self.change(old, span, text, after)
+        self.change(source, base + span.start..base + span.end, text, after)
     }
 
     // 直接提交程序生成的编辑。原文已变化时拒绝越界或拆开 UTF-8 字符的操作。

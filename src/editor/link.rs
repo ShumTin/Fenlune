@@ -154,7 +154,7 @@ impl Editor {
         let Some(hit) = hit::character_at(
             ui,
             source,
-            0..source.len(),
+            self.input_range(source),
             hit::Content::Raw(Font::mono(ui.theme().font_size)),
             source_bounds(ui, input),
             point,

@@ -229,16 +229,18 @@ impl Block {
             .then_some(run)
     }
 
-    pub(crate) fn plain_text(&self, source: &str) -> bool {
-        self.plain_run().is_some_and(|run| {
-            !self.is_heading()
-                && run.span == self.range
-                && source.get(self.range.clone()) == Some(run.text.as_str())
-                && !run.text.contains(['\n', '\r', '\t'])
-        })
+    pub(crate) fn plain_body<'a>(&self, source: &'a str) -> Option<&'a str> {
+        let run = self.plain_run()?;
+        let text = source.get(self.range.clone())?;
+        (!self.is_heading() && run.span == self.range && text == run.text).then_some(text)
     }
 
-    // 只复用顶层单行正文和简单的井号标题。未闭合的语法也可能因插字被重新解释。
+    pub(crate) fn plain_text(&self, source: &str) -> bool {
+        self.plain_body(source)
+            .is_some_and(|text| !text.contains(['\n', '\r', '\t']))
+    }
+
+    // 只复用顶层普通正文和简单的井号标题。未闭合的语法也可能因插字被重新解释。
     fn accepts_edit(&self, source: &str, inserted: &Range<usize>, removed: usize) -> bool {
         let Some(run) = self.plain_run() else {
             return false;
@@ -258,6 +260,21 @@ impl Block {
             }
         } else if !prefix.is_empty() {
             return false;
+        }
+        // 连续软换行可合并为很长的普通段落。只在文末续写无语法标记的最后一行时
+        // 复用前文，缩进、转义及其他显示内容与原文不同的情况仍交给解析器。
+        if removed == 0
+            && inserted.start == run.span.end
+            && inserted.end == source.len()
+            && !self.is_heading()
+            && let Some((_, line)) = run.text.rsplit_once('\n')
+            && !line.is_empty()
+            && line
+                .bytes()
+                .all(|b| !b.is_ascii_control() && (!b.is_ascii_punctuation() || b == b'.'))
+            && source.get(run.span.clone()) == Some(run.text.as_str())
+        {
+            return true;
         }
         let Some((left, rest)) = run.text.split_at_checked(inserted.start - run.span.start) else {
             return false;
@@ -309,9 +326,9 @@ impl Block {
                     move_range(&mut run.span);
                 }
             }
-            Body::Code { spans, .. } => {
+            Body::Code(code) => {
                 // visible 是块内位置，只移动对应的全文范围。
-                for span in spans {
+                for span in &mut code.spans {
                     move_range(&mut span.source);
                 }
             }

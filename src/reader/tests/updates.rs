@@ -8,19 +8,14 @@ impl Reader {
         assert_eq!(self.blocks.len(), full.blocks.len());
         for (i, (actual, expected)) in self.blocks.iter().zip(&full.blocks).enumerate() {
             // 渲染过的代码块才有高亮缓存。对照稿独立计算同一块的高亮后，再逐项比较。
-            if let Body::Code { syntax, .. } = &actual.body
-                && syntax.get().is_some()
-                && let Body::Code {
-                    language,
-                    text,
-                    syntax,
-                    ..
-                } = &expected.body
+            if let Body::Code(rendered) = &actual.body
+                && rendered.syntax.get().is_some()
+                && let Body::Code(block) = &expected.body
             {
-                syntax.get_or_init(|| {
+                block.syntax.get_or_init(|| {
                     code::highlight(
-                        code::language_name(language),
-                        text.strip_suffix('\n').unwrap_or(text),
+                        code::language_name(&block.language),
+                        block.text.strip_suffix('\n').unwrap_or(&block.text),
                     )
                 });
             }
@@ -83,6 +78,9 @@ fn continuing_a_final_paragraph_includes_the_soft_break_without_changing_other_b
     for tail in [
         "最后一段\n",
         "前文  \n后文",
+        "前文\n普通的一行。\n末尾",
+        "甲\n乙\n...",
+        "甲\n<pr",
         "**未闭合\n第二行 ",
         "甲\n乙\n",
     ] {

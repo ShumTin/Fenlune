@@ -422,7 +422,7 @@ impl Editor {
         };
         let anchor = if ui.input().shift { selected.start } else { to };
         ui.take_key(key);
-        ui.select_text(&input, anchor..to);
+        self.select_document(ui, &input, anchor..to);
         self.activate();
         true
     }
@@ -431,10 +431,8 @@ impl Editor {
         let (Some(input), Some(reader)) = (self.input, &self.reader) else {
             return;
         };
-        let Some(selection) = ui.text_selection(&input) else {
-            return;
-        };
-        let range = selection.range();
+        let selection = self.selection();
+        let range = selection.start.min(selection.end)..selection.start.max(selection.end);
         if let Some(picture) = reader.blocks[reader.block_at(range.start)]
             .pictures
             .iter()
@@ -442,7 +440,7 @@ impl Editor {
         {
             let end = picture.span.end;
             ui.take_key(Key::Escape);
-            ui.select_text(&input, end..end);
+            self.select_document(ui, &input, end..end);
             self.activate();
             ui.request_repaint();
         }

@@ -96,11 +96,9 @@ fn letters(block: &Block, pictures: &Pictures) -> Vec<Letter> {
     let mut text = marker(block);
     match &block.body {
         Body::Prose(_, runs) => prose(&mut text, block, runs, pictures),
-        Body::Code {
-            language,
-            text: code,
-            ..
-        } => {
+        Body::Code(code) => {
+            let language = &code.language;
+            let code = &code.text;
             if !language.is_empty() {
                 append(
                     &mut text,
@@ -291,7 +289,7 @@ impl Layout<'_> {
                 [23., 18., 15., 14., 13., 12.][*level as usize - 1]
             }
             Body::Prose(None, _) => 11.5,
-            Body::Code { .. } | Body::Literal(_) => 10.,
+            Body::Code(_) | Body::Literal(_) => 10.,
             Body::TableRow(_) => return,
             Body::Rule => {
                 self.reserve(14.);
@@ -345,7 +343,7 @@ impl Layout<'_> {
                         .rect(left - 11., self.y, 2., height)
                         .fill_nonzero();
                 }
-                if matches!(block.body, Body::Code { .. }) {
+                if matches!(block.body, Body::Code(_)) {
                     self.content
                         .set_fill_gray(0.95)
                         .rect(left - 5., self.y, width + 10., height)

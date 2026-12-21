@@ -44,7 +44,7 @@ impl Request {
                 let old = archive.read(entry)?;
                 let current = match &self.current {
                     Some(text) => text.clone(),
-                    None => Snapshot::read(&path)?.decode()?.0.into(),
+                    None => Snapshot::read(&path)?.decode()?.0.as_str().into(),
                 };
                 Ok(Comparison::new(old, current))
             });

@@ -409,11 +409,11 @@ fn unclosed_fence_keeps_the_remaining_source_literal() {
     let source = "首段\n\n~~~rust\n# 标题\n*未结束";
     let reader = Reader::parse(source);
     let block = &reader.blocks[reader.block_at(source.len())];
-    let Body::Code { language, text, .. } = &block.body else {
+    let Body::Code(block_code) = &block.body else {
         panic!("未闭合围栏应延续至文末")
     };
-    assert_eq!(language, "rust");
-    assert_eq!(text, "# 标题\n*未结束");
+    assert_eq!(block_code.language, "rust");
+    assert_eq!(block_code.text, "# 标题\n*未结束");
     assert_eq!(&source[block.range.clone()], "~~~rust\n# 标题\n*未结束");
     assert!(!block.editable());
 }

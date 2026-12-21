@@ -212,15 +212,19 @@ pub(crate) enum InlineStyle {
 #[cfg_attr(test, derive(Debug, PartialEq))]
 enum Body {
     Prose(Option<HeadingLevel>, Vec<Run>),
-    Code {
-        language: String,
-        text: String,
-        spans: Vec<CodeSpan>,
-        syntax: OnceLock<Vec<code::Highlight>>,
-    },
+    Code(Box<CodeBlock>),
     Literal(String),
     TableRow(Box<table::TableRow>),
     Rule,
+}
+
+// 只为实际的代码块分配正文和高亮缓存，避免每个普通段落都按最大变体占位。
+#[cfg_attr(test, derive(Debug, PartialEq))]
+struct CodeBlock {
+    language: String,
+    text: String,
+    spans: Vec<CodeSpan>,
+    syntax: OnceLock<Vec<code::Highlight>>,
 }
 
 #[cfg_attr(test, derive(Debug, PartialEq))]
@@ -714,12 +718,12 @@ fn code_block(kind: CodeBlockKind<'_>, events: &mut Peekable<OffsetIter<'_>>) ->
             _ => {}
         }
     }
-    Body::Code {
+    Body::Code(Box::new(CodeBlock {
         language,
         text,
         spans,
         syntax: OnceLock::new(),
-    }
+    }))
 }
 
 fn is_inline(event: &Event<'_>) -> bool {
@@ -958,20 +962,20 @@ impl Block {
     }
 
     pub(crate) fn is_code(&self) -> bool {
-        matches!(self.body, Body::Code { .. })
+        matches!(self.body, Body::Code(_))
     }
 
     pub(crate) fn copy_code_item(&self, ui: &mut Ui<'_>) -> bool {
-        let Body::Code { text, .. } = &self.body else {
+        let Body::Code(block) = &self.body else {
             return false;
         };
         if Icon::COPY
             .menu(ui, "复制代码内容")
-            .disabled(text.is_empty())
+            .disabled(block.text.is_empty())
             .clicked()
         {
             // 解析器已经剥离围栏和语言名，保留原有缩进、空行和末尾换行。
-            ui.copy_text(text);
+            ui.copy_text(&block.text);
             return true;
         }
         false
@@ -1094,7 +1098,7 @@ impl Block {
     pub(crate) fn live_size(&self, base: f32) -> f32 {
         match self.body {
             Body::Prose(Some(level), _) => heading_metrics(base, level).0,
-            Body::Code { .. } => crate::style::code_size(base),
+            Body::Code(_) => crate::style::code_size(base),
             _ => base,
         }
     }
@@ -1181,9 +1185,9 @@ impl Block {
             }
         };
         match &self.body {
-            Body::Code { text, spans, .. } => {
-                for span in spans {
-                    if source.get(span.source.clone()) == text.get(span.visible.clone()) {
+            Body::Code(code) => {
+                for span in &code.spans {
+                    if source.get(span.source.clone()) == code.text.get(span.visible.clone()) {
                         project(span.source.clone(), span.visible.start);
                     }
                 }
@@ -1286,15 +1290,10 @@ impl Block {
             let size = theme.font_size / theme.text_scale;
             match &self.body {
                 Body::Prose(heading, runs) => render(ui, *heading, runs),
-                Body::Code {
-                    language,
-                    text,
-                    syntax,
-                    ..
-                } => {
-                    let name = code::language_name(language);
-                    let text = text.strip_suffix('\n').unwrap_or(text);
-                    let colors = syntax.get_or_init(|| code::highlight(name, text));
+                Body::Code(block) => {
+                    let name = code::language_name(&block.language);
+                    let text = block.text.strip_suffix('\n').unwrap_or(&block.text);
+                    let colors = block.syntax.get_or_init(|| code::highlight(name, text));
                     Some(code::show(ui, name, text, colors, highlights))
                 }
                 Body::Literal(text) => Some(mono_text(ui, text, size, highlights)),

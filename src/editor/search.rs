@@ -59,14 +59,25 @@ impl Search {
         Some(start..end)
     }
 
-    pub(super) fn source_background(&self, ui: &mut Ui<'_>, source: &str, input: &Response) {
+    pub(super) fn source_background(
+        &self,
+        ui: &mut Ui<'_>,
+        source: &str,
+        area: Range<usize>,
+        input: &Response,
+    ) {
         let Some(lines) = self.locked_lines(source) else {
             return;
         };
+        let lines = lines.start.max(area.start)..lines.end.min(area.end);
+        if lines.is_empty() {
+            return;
+        }
         let width = ui.available_width().max(1.);
         let key = (
             "search-lines",
             self.revision,
+            area.start,
             lines.clone(),
             width.to_bits(),
             ui.theme().font_size.to_bits(),
@@ -74,7 +85,8 @@ impl Search {
         );
         // 滚动和切换命中只移动色带，正文或排版变化后才重新测量折行。
         let band = ui.local(&key, || None).unwrap_or_else(|| {
-            let band = hit::source_band(ui, source, width, lines);
+            let local = lines.start - area.start..lines.end - area.start;
+            let band = hit::source_band(ui, &source[area], width, local);
             ui.local_mut(&key, || None, |stored| *stored = Some(band.clone()));
             band
         });
@@ -189,12 +201,8 @@ impl Search {
         }
     }
 
-    fn observe_selection(&mut self, ui: &Ui<'_>, source: &str, input: &Response) {
-        let Some(cursor) = ui.text_selection(input) else {
-            return;
-        };
-        let position = cursor.anchor..cursor.caret;
-        let range = cursor.range();
+    fn observe_selection(&mut self, source: &str, position: Range<usize>) {
+        let range = position.start.min(position.end)..position.start.max(position.end);
         if self.observed_selection.as_ref() != Some(&position) {
             // 正文修改后先记下新的光标位置，撤销恢复的选区不自动成为查找范围。
             let first = self.observed_selection.replace(position).is_none();
@@ -275,11 +283,11 @@ impl Search {
         ui: &mut Ui<'_>,
         source: &str,
         revision: u64,
-        input: &Response,
+        selection: Range<usize>,
         share: f32,
-    ) -> bool {
+    ) -> (bool, Option<Range<usize>>) {
         if self.mode.is_some() {
-            self.observe_selection(ui, source, input);
+            self.observe_selection(source, selection);
         }
         let opening = std::mem::take(&mut self.opening);
         // 窄窗只把选项和导航移到下一行，计数始终紧跟查找框。
@@ -313,9 +321,9 @@ impl Search {
         if reveal && let Some(range) = self.current() {
             // 自动定位的命中不能取代用户在正文中手动选定的范围。
             self.observed_selection = Some(range.clone());
-            ui.select_text(input, range);
+            return (close, Some(range));
         }
-        close
+        (close, None)
     }
 
     fn match_count(&self, ui: &mut Ui<'_>) {
@@ -496,7 +504,15 @@ impl Editor {
         }
         // 保持输入框的原始高度和身份。展开第一帧就能输入，收起第一帧就把焦点交还正文。
         let close = ui.column().w_fill().disabled(!open).children(|ui| {
-            let close = self.search.find_bar(ui, source, revision, &input, reveal);
+            let (close, found) =
+                self.search
+                    .find_bar(ui, source, revision, self.selection(), reveal);
+            if let Some(range) = found {
+                if self.window.is_some() {
+                    self.jump_to = Some(range.clone());
+                }
+                self.select_document(ui, &input, range);
+            }
             if !close && (replacing || extra > 0.) {
                 let edit =
                     ui.column().w_fill().disabled(!replacing).children(|ui| {

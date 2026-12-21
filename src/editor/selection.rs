@@ -5,6 +5,20 @@ use cpui::{Font, FontSystem, Painter, Rect, Response, Sizing, TextDirection, Tex
 use crate::reader::hit;
 use crate::style::metrics;
 
+// 拖选越过可见范围时滚动外层视口。到达边界后停止请求新帧。
+pub(super) fn scroll_drag(ui: &mut Ui<'_>, view: &Response, beyond: f32) {
+    if beyond != 0.
+        && let Some(metrics) = ui.scroll_metrics(view)
+    {
+        let delta = beyond.clamp(-36., 36.);
+        let offset = (metrics.offset + delta).clamp(0., metrics.max_offset());
+        if offset != metrics.offset {
+            ui.set_scroll_offset(view, offset);
+            ui.request_repaint();
+        }
+    }
+}
+
 // 各行只延伸到与相邻行之间的中点，第一行之前和最后一行之后的文字不受影响。
 fn paint_gaps(p: &mut Painter<'_>, rows: &[Rect]) {
     let color = p.theme().selection;

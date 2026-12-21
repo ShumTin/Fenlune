@@ -74,6 +74,241 @@ fn check(h: &Harness<Writing>, expected: &str, selection: Range<usize>) {
 }
 
 #[test]
+fn large_paragraphs_preserve_soft_wraps_and_real_line_breaks() {
+    let unit = "清晨湖边有一棵柳树，晚风吹过水面。👩‍🚀e\u{301}";
+    for (view, separator) in [(View::Source, ""), (View::Live, "\n")] {
+        let line = format!("{unit}{separator}");
+        let text = format!("{}结尾", line.repeat(5600));
+        let mut h = editor(&text, view);
+        let at = line.len() * 3100;
+        h.app.app.tabs.current_mut().editor.jump(at);
+        h.settle();
+        check(&h, &text, at..at);
+        h.shortcut_and_settle(Shortcut::new(Key::Left).shift());
+        let expected = if separator.is_empty() {
+            "e\u{301}"
+        } else {
+            "\n"
+        };
+        assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some(expected));
+        h.type_and_settle("天");
+        let mut next = text.clone();
+        next.replace_range(at - expected.len()..at, "天");
+        let caret = at - expected.len() + "天".len();
+        check(&h, &next, caret..caret);
+        h.key_and_settle(Key::Undo);
+        check(&h, &text, at..at - expected.len());
+        h.shortcut_and_settle(Shortcut::command(Key::End));
+        h.type_and_settle("🌙");
+        let end = text.len() + "🌙".len();
+        check(&h, &format!("{text}🌙"), end..end);
+    }
+}
+
+#[test]
+fn large_source_distinguishes_scrolling_from_moving_the_insertion_point() {
+    let text = (0..6500)
+        .map(|i| format!("{i:04} 柳树下的石凳上放着一本书，湖面上有一只小船。\n"))
+        .collect::<String>();
+    let mut h = editor(&text, View::Source);
+    let viewport = |h: &Harness<Writing>| {
+        let editor = &h.app.app.tabs.current().editor;
+        editor.viewport(editor.input.unwrap()).rect()
+    };
+    let area = viewport(&h);
+    let point = (area.x + 2., area.y + area.h * 0.5);
+    h.scroll_at(point, 0., 36_000.);
+    h.settle();
+    check(&h, &text, 0..0);
+    assert!(h.output().ime_area.is_none(), "滚动不应带走插入点");
+    h.compose("shou");
+    h.settle();
+    assert!(h.output().ime_area.is_some(), "开始输入时应回到原插入点");
+    h.type_and_settle("首");
+    let changed = format!("首{text}");
+    check(&h, &changed, 3..3);
+
+    h.scroll_at(point, 0., 36_000.);
+    h.settle();
+    h.click_at_and_settle(point);
+    let at = h.app.selection.end;
+    assert!(at > 15_000 && at < text.len() / 2, "点击位置 {at}");
+    let caret = h.output().ime_area.expect("新插入点应位于点击行");
+    assert!((caret.y - point.1).abs() < 32., "{caret:?} {point:?}");
+    h.resize(560, 420);
+    h.settle();
+    let caret = h.output().ime_area.expect("缩放后仍可看见光标");
+    assert!(viewport(&h).intersect(caret).h > 0., "{caret:?}");
+    h.type_and_settle("中");
+    let mut expected = changed.clone();
+    expected.insert(at, '中');
+    check(&h, &expected, at + 3..at + 3);
+    h.key_and_settle(Key::Undo);
+    check(&h, &changed, at..at);
+}
+
+#[test]
+fn large_source_keeps_the_visible_edit_after_enter_and_wrapping_changes() {
+    let line = "微风掠过湖面，岸边几片落叶飘起，船桨轻轻推开清晨的雾。".repeat(4);
+    let text = format!("{}最后一行", format!("{line}\n").repeat(1250));
+    let mut h = editor(&text, View::Source);
+    h.shortcut_and_settle(Shortcut::command(Key::End));
+    let visible = |h: &Harness<Writing>| {
+        let e = &h.app.app.tabs.current().editor;
+        let area = e.viewport(e.input.unwrap()).rect();
+        let field = e.input.unwrap();
+        let window = e.window.as_ref().unwrap();
+        let caret = h.output().ime_area.unwrap_or_else(|| {
+            panic!(
+                "编辑位置 {:?} 应可见，片段 {:?}，焦点 {}，范围 {:?}，视口 {area:?}，组词 {}",
+                h.app.selection,
+                window.range,
+                field.focused(),
+                field.rect(),
+                h.ctx.input.preedit
+            )
+        });
+        assert!(area.intersect(caret).h > 0., "{caret:?} {area:?}");
+    };
+    visible(&h);
+    h.key_and_settle(Key::Enter);
+    visible(&h);
+    h.resize(530, 387);
+    h.settle();
+    visible(&h);
+    h.type_and_settle("🌙");
+    let tail = format!("{text}\n🌙");
+    check(&h, &tail, tail.len()..tail.len());
+    h.key_and_settle(Key::PageUp);
+    visible(&h);
+    assert!(h.app.selection.end < text.len());
+    h.shortcut_and_settle(Shortcut::command(Key::Home));
+    h.shortcut_and_settle(Shortcut::command(Key::End).shift());
+    let input = h.app.app.tabs.current().editor.window.as_ref().unwrap();
+    assert!(input.range.len() < text.len() / 2, "全选时不应排版整篇文稿");
+    assert!(h.key(Key::Copy).clipboard.as_deref() == Some(&tail));
+    h.key_and_settle(Key::Left);
+    check(&h, &tail, 0..0);
+    h.shortcut_and_settle(Shortcut::command('a'));
+    h.compose("zhong");
+    h.settle();
+    assert!(h.app.app.tabs.current().document.source == tail);
+    visible(&h);
+    h.type_and_settle("重写");
+    check(&h, "重写", 6..6);
+    h.key_and_settle(Key::Undo);
+    check(&h, &tail, 0..tail.len());
+}
+
+#[test]
+fn editing_across_source_windows_preserves_direction_and_untouched_text() {
+    let middle = "风吹过院子，石阶上满是落叶。\n".repeat(7600);
+    let text = format!("起点🌙{middle}终点");
+    let a = "起点🌙".len();
+    let b = a + middle.len();
+    let mut h = editor(&text, View::Source);
+    for selected in [a..b, b..a] {
+        h.app.app.tabs.current_mut().editor.reveal(selected.clone());
+        h.settle();
+        check(&h, &text, selected.clone());
+        assert!(h.key(Key::Copy).clipboard.as_deref() == Some(&middle));
+        h.type_and_settle("和");
+        check(&h, "起点🌙和终点", a + 3..a + 3);
+        h.key_and_settle(Key::Undo);
+        check(&h, &text, selected.clone());
+        let clipboard = h.key(Key::Cut).clipboard.unwrap();
+        h.settle();
+        assert!(clipboard == middle);
+        check(&h, "起点🌙终点", a..a);
+        h.key_and_settle(Key::Undo);
+        check(&h, &text, selected);
+    }
+    let editor = &h.app.app.tabs.current().editor;
+    let area = editor.viewport(editor.input.unwrap()).rect();
+    h.move_to((area.x + 2., area.y + area.h * 0.5));
+    h.ctx.input.dropped_text = Some("🌱".into());
+    h.frame();
+    h.settle();
+    let inserted = h.app.selection.end;
+    let mut expected = text.clone();
+    expected.insert(inserted - '🌱'.len_utf8(), '🌱');
+    check(&h, &expected, inserted..inserted);
+}
+
+#[test]
+fn large_source_dragging_beyond_the_viewport_extends_the_same_selection() {
+    let text = format!("开始\n{}", "湖边的柳树\n".repeat(18000));
+    let mut h = editor(&text, View::Source);
+    let editor = &h.app.app.tabs.current().editor;
+    let area = editor.viewport(editor.input.unwrap()).rect();
+    h.press_at((area.x + 1., area.y + 6.));
+    let edge = (area.x + 24., area.bottom() + 30.);
+    h.move_to(edge);
+    let initial = h.app.selection.end;
+    for _ in 0..140 {
+        h.frame();
+    }
+    h.release_at(edge);
+    h.settle();
+    let selected = h.key(Key::Copy).clipboard.unwrap();
+    assert!(text.starts_with(&selected));
+    assert!(
+        selected.len() > initial + 128 * "湖边的柳树\n".len(),
+        "拖选 {initial} → {}",
+        selected.len()
+    );
+}
+
+#[test]
+fn crossing_the_large_document_boundary_preserves_typing_and_history() {
+    for (view, separator) in [(View::Source, "\n\n"), (View::Live, "\n")] {
+        let row = format!("在水面上投下一片月光，水波轻轻摇动。{separator}");
+        let size = super::window::THRESHOLD - 1;
+        let body = row.repeat((size - 1) / row.len());
+        let text = format!("{body}{}", "a".repeat(size - body.len()));
+        let mut h = editor(&text, view);
+        h.shortcut_and_settle(Shortcut::command(Key::End));
+        h.type_and_settle("月");
+        h.type_and_settle("光");
+        let changed = format!("{text}月光");
+        check(&h, &changed, changed.len()..changed.len());
+        h.key_and_settle(Key::Backspace);
+        h.key_and_settle(Key::Backspace);
+        check(&h, &text, text.len()..text.len());
+        h.type_and_settle("🌙");
+        h.key_and_settle(Key::Undo);
+        check(&h, &text, text.len()..text.len());
+    }
+}
+
+#[test]
+fn large_source_keeps_global_positions_when_editing_distant_pages() {
+    let lines = "窗外有清风，路边是树林🌙。\n".repeat(4600);
+    let text = format!("{lines}中间\n分界\n{lines}末尾");
+    let mut h = editor(&text, View::Source);
+    check(&h, &text, 0..0);
+    h.shortcut_and_settle(Shortcut::command(Key::End));
+    check(&h, &text, text.len()..text.len());
+    assert!(h.output().ime_area.is_some());
+    h.type_and_settle("🌙");
+    let tail = format!("{text}🌙");
+    check(&h, &tail, tail.len()..tail.len());
+    h.key_and_settle(Key::Undo);
+    check(&h, &text, text.len()..text.len());
+    let at = lines.len() + "中间\n".len();
+    h.app.app.tabs.current_mut().editor.jump(at);
+    h.settle();
+    assert!(h.output().ime_area.is_some());
+    h.key_and_settle(Key::Backspace);
+    check(&h, &text.replace("中间\n分界", "中间分界"), at - 1..at - 1);
+    h.key_and_settle(Key::Undo);
+    check(&h, &text, at..at);
+    h.shortcut_and_settle(Shortcut::command(Key::Home));
+    h.type_and_settle("首");
+    check(&h, &format!("首{text}"), 3..3);
+}
+
+#[test]
 fn appending_after_spaces_or_a_soft_break_preserves_the_source_and_live_rows() {
     for (before, after) in [
         ("# 标题\n\n正文 ", ""),
