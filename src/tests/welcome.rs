@@ -135,11 +135,17 @@ fn wordmark_stays_centered_and_the_star_clears_the_crescent_at_each_scale() {
 
 #[test]
 fn start_actions_fit_the_smallest_window_and_reverse_contrast_by_theme() {
-    for theme in [style::light(), style::dark()] {
+    for (theme, scale) in [
+        (style::light(), 2.),
+        (style::dark(), 2.),
+        (style::light(), 2.25),
+        (style::dark(), 2.25),
+    ] {
         let setup = Setup::new().size(440, 300).scale(1.).theme(theme);
         let mut h = Harness::with(setup, Fenlune::start(None));
-        h.ctx.set_text_scale(TextScale::Fixed(2.));
+        h.ctx.set_text_scale(TextScale::Fixed(scale));
         h.settle();
+        assert!(h.get(Role::Label, "新标签页").rect().bottom() <= 41.);
         let first = h.get(Role::Button, "新建文件").rect();
         let second = h.get(Role::Button, "打开文件").rect();
         let last = welcome_folder_button(&h).rect();

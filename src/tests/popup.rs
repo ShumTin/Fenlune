@@ -93,6 +93,27 @@ fn modal_and_context_menu_fade_as_a_whole_and_release_input_on_escape() {
 }
 
 #[test]
+fn toolbar_menu_labels_are_distinct_from_secondary_and_disabled_text() {
+    for theme in [style::light(), style::dark()] {
+        let mut h = editor(theme);
+        h.click_and_settle(Role::Button, "更多操作");
+        let ink = (theme.foreground.b * 255.).round() as u8;
+        let muted = (theme.muted_foreground.b * 255.).round() as u8;
+        let label_has_ink = |label| {
+            let mut rect = h.get(Role::MenuItem, label).rect();
+            // 跳过左侧图标，检查文字笔画是否接近主文字颜色。
+            rect.x += 32.;
+            rect.w -= 32.;
+            pixels(&h, rect)
+                .into_iter()
+                .any(|p| p.abs_diff(ink) < ink.abs_diff(muted) / 2)
+        };
+        assert!(label_has_ink("检查当前文稿"));
+        assert!(!label_has_ink("在系统资源管理器中显示"));
+    }
+}
+
+#[test]
 fn an_interrupted_link_prompt_never_replays_input_or_commits_on_cancel() {
     let mut h = editor(style::dark());
     h.shortcut(Shortcut::command('k'));
@@ -189,7 +210,7 @@ fn submenu_releases_the_parent_on_escape_and_a_new_action_runs_once() {
     assert!(detail(&part) > 0 && detail(&part) < detail(&full));
     h.click(Role::MenuItem, "段落");
     h.advance(Duration::from_millis(40));
-    h.click_and_settle(Role::MenuItem, "3级标题");
+    h.click_and_settle(Role::MenuItem, "三级标题");
     assert!(h.all(Role::Menu).is_empty());
     assert_eq!(h.app.source(), "### 冬夜观星");
     h.key(Key::Undo);
@@ -200,7 +221,8 @@ fn submenu_releases_the_parent_on_escape_and_a_new_action_runs_once() {
 fn a_submenu_fades_above_the_parent_even_when_they_overlap() {
     let mut h = editor(style::dark());
     h.resize(440, 520);
-    h.ctx.set_text_scale(TextScale::Fixed(1.5));
+    // 让两层菜单本身比窗口还宽，检验必须重叠时的退场合成。
+    h.ctx.set_text_scale(TextScale::Fixed(2.25));
     h.settle();
     let field = h.get(Role::MultilineTextInput, "当前段落").rect();
     h.secondary_click_at((field.x + 95., field.y + 10.));
@@ -209,7 +231,7 @@ fn a_submenu_fades_above_the_parent_even_when_they_overlap() {
     h.click_and_settle(Role::MenuItem, "插入");
     let child = submenu_rect(&h, parent);
     let overlap = parent.intersect(child).inset(4., 4.);
-    assert!(overlap.w > 0. && overlap.h > 0.);
+    assert!(overlap.w > 0. && overlap.h > 0., "{parent:?} {child:?}");
     let full = pixels(&h, overlap);
     h.key(Key::Escape);
     let first = pixels(&h, overlap);

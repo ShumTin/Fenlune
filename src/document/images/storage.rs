@@ -81,7 +81,7 @@ impl Settings {
 
     pub(crate) fn paste(&self, note: Option<&Path>, image: ClipboardImage) -> io::Result<String> {
         if image.png().len() as u64 > MAX_FILE {
-            return Err(io::Error::other("截图超过 48 MiB，无法插入。"));
+            return Err(io::Error::other("图片超过 48 MiB，无法插入。"));
         }
         let dir = self.directory(note)?;
         let stamp = SystemTime::now()
@@ -136,7 +136,7 @@ impl Settings {
             {
                 continue;
             }
-            // 暂存截图已选择随文稿存放，首次保存前更换全局目录不应改变它的去向。
+            // 已选择将暂存图片随文稿存放，首次保存前更换全局目录不应改变它的去向。
             if !staged.contains_key(&file) {
                 let dir = assets_directory(note)?;
                 staged.insert(file.clone(), transfer(&file, &dir)?);

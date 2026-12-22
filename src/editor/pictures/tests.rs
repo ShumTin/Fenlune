@@ -310,10 +310,10 @@ fn context_paste_stages_a_draft_then_relinks_it_on_save_with_one_step_undo() {
     tabs.save(id, &note).unwrap();
     h.settle();
     let saved = fs::read_to_string(&note).unwrap();
-    assert!(saved.starts_with("![截图](assets/shot-"));
+    assert!(saved.starts_with("![图片](assets/shot-"));
     assert_eq!(h.app.source(), saved);
     assert!(!h.app.app.tabs.current().document.dirty());
-    assert_eq!(picture(&mut h, "截图").w, 104.);
+    assert_eq!(picture(&mut h, "图片").w, 104.);
     h.key_and_settle(Key::Undo);
     assert!(h.app.source().is_empty(), "{}", h.app.source());
     h.key_and_settle(Key::Redo);
@@ -381,9 +381,9 @@ fn first_save_when_assets_is_blocked_keeps_the_draft_then_retries_in_a_new_direc
     let second = good.join("成功.md");
     h.app.app.tabs.save(id, &second).unwrap();
     h.settle();
-    assert_eq!(picture(&mut h, "截图").w, 104.);
+    assert_eq!(picture(&mut h, "图片").w, 104.);
     let saved = fs::read_to_string(&second).unwrap();
-    assert!(saved.starts_with("![截图](assets/"));
+    assert!(saved.starts_with("![图片](assets/"));
     h.type_text("尾");
     assert_eq!(h.app.source(), format!("{saved}尾"));
 }

@@ -46,7 +46,7 @@ impl Reveal {
                 Status::Registered => {}
                 Status::Other(_) => {
                     return Err(
-                        "已登记其他位置的 Fenlune。请先在「设置 → 文件管理」重新登记当前程序。"
+                        "已登记其他位置的 Fenlune。请先在「设置 → 文件与链接」重新登记当前程序。"
                             .into(),
                     );
                 }

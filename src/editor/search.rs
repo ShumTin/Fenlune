@@ -1,10 +1,10 @@
 use std::ops::Range;
 
-use cpui::{Key, Motion, Response, Ui};
+use cpui::{Key, Motion, Response, Theme, Ui};
 use fenlune_editor::Edit;
 
 use crate::reader::{TextHighlight, hit};
-use crate::style::{Icon, Palette, ease_out, reveal_opacity, tooltip};
+use crate::style::{Icon, Palette, ease_out, fit_row, reveal_opacity, tooltip};
 
 use super::{Editor, View};
 
@@ -252,19 +252,27 @@ impl Search {
             "仅在选区"
         };
         let disabled = !available || composing;
-        let (selection, area) = ui.stack().children_with_response(|ui| {
-            ui.toggle(&mut self.selection_only, "仅在选区")
-                .icon(&icon)
-                .icon_only()
-                .tooltip(hint)
-                .small()
-                .disabled(disabled)
-                .response()
-        });
+        let theme = Theme {
+            spacing: 0.,
+            ..ui.theme()
+        };
+        let (selection, area) = ui
+            .column()
+            .w(theme.control_height_sm)
+            .children_with_response(|ui| {
+                ui.with_theme(theme, |ui| {
+                    ui.toggle(&mut self.selection_only, "")
+                        .aria_label("仅在选区")
+                        .aria_description(hint)
+                        .icon(&icon)
+                        .small()
+                        .self_stretch()
+                        .disabled(disabled)
+                        .response()
+                })
+            });
         // 禁用的开关收不到悬停事件，提示由外层区域显示。
-        if disabled {
-            tooltip(ui, &area, hint);
-        }
+        tooltip(ui, if disabled { &area } else { &selection }, hint);
         case.changed() || selection.changed()
     }
 
@@ -291,7 +299,7 @@ impl Search {
         }
         let opening = std::mem::take(&mut self.opening);
         // 窄窗只把选项和导航移到下一行，计数始终紧跟查找框。
-        let compact = ui.available_width() < 365. * ui.theme().text_scale;
+        let compact = stacked_search(ui);
         let (field, close, mut reveal) = search_row(ui, share, |ui| {
             let field = self.query_field(ui);
             if opening {
@@ -339,11 +347,8 @@ impl Search {
                 *last
             },
         );
-        let size = if count >= 10_000 {
-            11.
-        } else {
-            ui.theme().font_size / ui.theme().text_scale
-        };
+        let base = ui.theme().font_size / ui.theme().text_scale;
+        let size = if count >= 10_000 { base.min(11.) } else { base };
         ui.text(format_args!("{pos}/{count}")).text_size(size).mx(4);
     }
 
@@ -479,7 +484,13 @@ impl Editor {
         }
     }
 
-    pub(crate) fn search_bar(&mut self, ui: &mut Ui<'_>, source: &str, revision: u64) {
+    pub(crate) fn search_bar(
+        &mut self,
+        ui: &mut Ui<'_>,
+        source: &str,
+        revision: u64,
+        available: impl FnOnce(&Ui<'_>) -> f32,
+    ) {
         let Some(input) = self.input else {
             return;
         };
@@ -502,28 +513,30 @@ impl Editor {
         if !open && reveal == 0. {
             return;
         }
+        let theme = search_theme(ui, available(ui));
         // 保持输入框的原始高度和身份。展开第一帧就能输入，收起第一帧就把焦点交还正文。
-        let close = ui.column().w_fill().disabled(!open).children(|ui| {
-            let (close, found) =
-                self.search
-                    .find_bar(ui, source, revision, self.selection(), reveal);
-            if let Some(range) = found {
-                if self.window.is_some() {
-                    self.jump_to = Some(range.clone());
+        let close = ui.with_theme(theme, |ui| {
+            ui.column().w_fill().disabled(!open).children(|ui| {
+                let (close, found) =
+                    self.search
+                        .find_bar(ui, source, revision, self.selection(), reveal);
+                if let Some(range) = found {
+                    if self.window.is_some() {
+                        self.jump_to = Some(range.clone());
+                    }
+                    self.select_document(ui, &input, range);
                 }
-                self.select_document(ui, &input, range);
-            }
-            if !close && (replacing || extra > 0.) {
-                let edit =
-                    ui.column().w_fill().disabled(!replacing).children(|ui| {
+                if !close && (replacing || extra > 0.) {
+                    let edit = ui.column().w_fill().disabled(!replacing).children(|ui| {
                         search_row(ui, extra, |ui| self.search.replace_row(ui, source))
                     });
-                if let Some(edit) = edit {
-                    self.apply_edit(ui, edit);
-                    self.activate();
+                    if let Some(edit) = edit {
+                        self.apply_edit(ui, edit);
+                        self.activate();
+                    }
                 }
-            }
-            close
+                close
+            })
         });
         if close {
             self.search.close();
@@ -535,8 +548,28 @@ impl Editor {
     }
 }
 
+fn stacked_search(ui: &mut Ui<'_>) -> bool {
+    ui.available_width() < 365. * ui.theme().text_scale
+}
+
+fn search_theme(ui: &mut Ui<'_>, available: f32) -> Theme {
+    // 查找和替换沿用同一行高，展开替换时第一行的焦点、位置和字号不变。
+    let rows = if stacked_search(ui) { 3. } else { 2. };
+    let mut theme = ui.theme();
+    let height = (theme.control_height_sm + 8.).max(36.);
+    let row = (available / rows).floor().clamp(30., height);
+    if row < height {
+        // 输入框上下各留 2 像素，图标按钮至少保留常规的小按钮尺寸。
+        let control = (row - 8.).max(24.);
+        theme = fit_row(ui, control - 4.);
+        theme.control_height_sm = control;
+    }
+    theme.row_height = row;
+    theme
+}
+
 fn search_row<R>(ui: &mut Ui<'_>, share: f32, build: impl FnOnce(&mut Ui<'_>) -> R) -> R {
-    let height = (ui.theme().control_height_sm + 8.).max(36.);
+    let height = ui.theme().row_height;
     ui.row()
         .w_fill()
         .h((height * share).round())

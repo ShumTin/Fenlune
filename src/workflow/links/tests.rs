@@ -7,7 +7,7 @@ use tempfile::tempdir;
 
 use crate::app::Fenlune;
 use crate::style;
-use crate::tests::{SettledInput, draft, select_view};
+use crate::tests::{SettledInput, change_body_size, draft, select_view};
 use crate::workflow::Flow;
 
 use super::{Destination, destination};
@@ -78,6 +78,41 @@ fn read_and_split_follow_local_links_next_to_plain_text_and_inline_code() {
 }
 
 #[test]
+fn link_and_image_hints_use_the_same_interface_size_at_both_body_size_limits() {
+    let fonts = FontSystem::new(&style::fonts()).unwrap();
+    for (scale, theme) in [(1., style::light()), (1.5, style::dark())] {
+        let setup = Setup::new()
+            .size(1100, 720)
+            .theme(theme)
+            .fonts(style::fonts());
+        let mut h = Harness::with(setup, Fenlune::with_draft());
+        h.ctx.set_text_scale(TextScale::Fixed(scale));
+        h.type_and_settle("[查阅路线](杭州西湖.md)\n\n![小径](沿岸小径.png)\n\n末段");
+        let font = Font::ui(theme.with_text_scale(scale).font_size);
+        for step in [-4, 12] {
+            change_body_size(&mut h, step);
+            for (label, text) in [
+                ("查阅路线", "Ctrl + 单击打开链接"),
+                ("小径 · 图片不可用", "沿岸小径.png"),
+            ] {
+                let anchor = h.get(Role::Label, label).rect();
+                h.move_to((anchor.x + 8., anchor.y + 8.));
+                h.advance(Duration::from_millis(480));
+                h.settle();
+                let tip = h.only(Role::Tooltip).rect();
+                let width = fonts.measure(font, text) + 16.;
+                assert!(
+                    (tip.w - width).abs() <= 2.,
+                    "{label} {tip:?} 预期宽度 {width}"
+                );
+                h.leave();
+                h.settle();
+            }
+        }
+    }
+}
+
+#[test]
 fn live_tooltip_stays_below_each_link_when_moving_within_one_paragraph() {
     let fonts = FontSystem::new(&cpui_test::fonts()).unwrap();
     let raw = "[使用与构建](../README.md) · [编辑区设计与验收](编辑区设计与验收.md) 结尾";
@@ -138,6 +173,20 @@ fn live_tooltip_stays_below_each_link_when_moving_within_one_paragraph() {
         assert!(h.all(Role::Tooltip).is_empty());
         assert_eq!(h.app.source(), format!("{raw}{tail}"));
     }
+}
+
+#[test]
+fn typing_below_a_hovered_link_clears_the_tip_without_following_it() {
+    let raw = "[交通路线](路线.md)\n\n湖边";
+    let mut h = draft(raw);
+    let link = h.get(Role::Label, "交通路线").rect();
+    h.move_to((link.x + 5., link.y + 5.));
+    h.advance(Duration::from_millis(400));
+    h.only(Role::Tooltip);
+    h.type_and_settle("散步");
+    h.advance(Duration::from_millis(500));
+    assert!(h.all(Role::Tooltip).is_empty());
+    assert_eq!(h.app.source(), format!("{raw}散步"));
 }
 
 #[test]

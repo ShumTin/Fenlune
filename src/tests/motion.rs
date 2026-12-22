@@ -253,7 +253,7 @@ fn find_and_replace_animate_independently_and_route_input_from_the_first_frame()
         let mut h = workspace(width, style::light());
         h.ctx.set_text_scale(TextScale::Fixed(scale));
         h.settle();
-        let top = |h: &Harness<Fenlune>| h.get(Role::TextInput, "文件名").rect().y;
+        let top = |h: &Harness<Fenlune>| h.get(Role::Label, "文件名").rect().y;
         let start = top(&h);
         h.shortcut(Shortcut::command('f'));
         h.type_text("冬");

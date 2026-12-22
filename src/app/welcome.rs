@@ -9,11 +9,12 @@ mod wordmark;
 
 impl Fenlune {
     pub(super) fn start_page(&mut self, ui: &mut Ui<'_>, reveal: f32) {
+        let gap = if ui.window_size().1 < 340. { 10 } else { 22 };
         let command = ui
             .column()
             .fill()
             .center()
-            .gap(22)
+            .gap(gap)
             .disabled(self.blocked())
             .children(|ui| {
                 ui.canvas(196, 56)
@@ -41,28 +42,40 @@ impl Fenlune {
 fn actions(ui: &mut Ui<'_>) -> Option<Command> {
     let base = ui.theme();
     let height = base.control_height + 6.;
+    // 居中按钮两侧为设置按钮留出空间。最窄窗口优先收紧快捷键，不缩小操作名称。
+    let room = ui.available_width() - 68.;
+    let key_size = if room < 180. * base.text_scale {
+        10.
+    } else {
+        12.
+    };
     let theme = Theme {
+        font_size_sm: base.text_size(key_size),
         radius: height / 2.,
         control_height: height,
         border_strong: base.border,
         ..base
     };
     ui.with_theme(theme, |ui| {
-        ui.column().min_w(210).gap(9).children(|ui| {
-            let mut chosen = None;
-            for (command, _, icon, binding) in workflow::commands() {
-                let label = match command {
-                    Command::New => "新建文件",
-                    Command::Open => "打开文件",
-                    Command::Folder => "打开文件夹",
-                    _ => continue,
-                };
-                if action_button(ui, command, icon, label, binding.key(ui)) {
-                    chosen = Some(command);
+        ui.column()
+            .min_w(210)
+            .max_w(room.max(210.))
+            .gap(9)
+            .children(|ui| {
+                let mut chosen = None;
+                for (command, _, icon, binding) in workflow::commands() {
+                    let label = match command {
+                        Command::New => "新建文件",
+                        Command::Open => "打开文件",
+                        Command::Folder => "打开文件夹",
+                        _ => continue,
+                    };
+                    if action_button(ui, command, icon, label, binding.key(ui)) {
+                        chosen = Some(command);
+                    }
                 }
-            }
-            chosen
-        })
+                chosen
+            })
     })
 }
 
@@ -111,7 +124,7 @@ fn action_button(
                     .rounded_full()
                     .bg(keycap)
                     .children(|ui| {
-                        ui.text(shortcut).text_size(12).text_color(hint);
+                        ui.text(shortcut).text_sm().truncate().text_color(hint);
                     });
             });
         clicked

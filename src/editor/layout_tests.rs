@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use cpui::{Appearance, Font, FontSystem, Key, Rect, Shortcut, TextScale};
 use cpui_test::{Harness, Role, Setup};
 
@@ -417,6 +419,43 @@ fn changing_only_the_fence_language_recolors_the_live_code_and_undo_restores_it(
 }
 
 #[test]
+fn inline_composition_moves_the_suffix_and_only_commits_the_candidate() {
+    let setup = Setup::new()
+        .size(960, 480)
+        .theme(style::light())
+        .scale(1.)
+        .fonts(style::fonts());
+    let mut h = Harness::with(setup, Fenlune::with_draft());
+    let raw = "**湖边**，月光";
+    h.type_and_settle(raw);
+    let fonts = FontSystem::new(&style::fonts()).unwrap();
+    let width = fonts.measure(style::body_font(16.), "yueguang");
+    for replaced in ["", "月"] {
+        let start = raw.find('月').unwrap();
+        let range = start..start + replaced.len();
+        h.app.tabs.current_mut().editor.reveal(range.clone());
+        h.settle();
+        let caret = h.compose("yueguang").ime_area.unwrap();
+        h.settle();
+        assert_eq!(h.app.source(), raw);
+        // 输入框的值不包含拼音，直接检查预编辑串右侧是否还有完整的后文。
+        let rest = Rect::new(caret.x + width + 2., caret.y, 30., caret.h);
+        assert!(ink(&h, rest) > 10, "预编辑覆盖了后文，原选区为 {replaced}");
+        h.compose("");
+        h.settle();
+        assert_eq!(h.app.tabs.current().editor.selection(), range);
+        assert_eq!(ink(&h, rest), 0);
+        h.compose("xing");
+        h.type_and_settle("星");
+        let mut committed = raw.to_owned();
+        committed.replace_range(range, "星");
+        assert_eq!(h.app.source(), committed);
+        h.key_and_settle(Key::Undo);
+        assert_eq!(h.app.source(), raw);
+    }
+}
+
+#[test]
 fn inline_code_keeps_monospace_widths_in_preview_selection_and_composition() {
     let fonts = FontSystem::new(&style::fonts()).unwrap();
     let setup = Setup::new()
@@ -747,7 +786,58 @@ fn ink_rows(h: &Harness<Fenlune>, area: Rect) -> Vec<(usize, usize)> {
 }
 
 #[test]
-fn file_title_matches_the_first_heading_at_each_text_scale() {
+fn rename_tooltip_tracks_interface_scale_and_ignores_document_size() {
+    let fonts = FontSystem::new(&style::fonts()).unwrap();
+    let hint = "双击重命名文件";
+    for (theme, scale, width, name) in [
+        (style::light(), 1., 960, "未命名"),
+        (style::dark(), 1.5, 960, "湖边的傍晚"),
+        (
+            style::light(),
+            2.25,
+            440,
+            "很长的文件名，提示不能挡住第一行正文",
+        ),
+    ] {
+        let setup = Setup::new()
+            .size(width, 540)
+            .theme(theme)
+            .fonts(style::fonts());
+        let mut h = Harness::with(setup, Fenlune::with_draft());
+        h.app.tabs.rename_current(name).unwrap();
+        h.ctx.set_text_scale(TextScale::Fixed(scale));
+        h.type_and_settle("第一行正文");
+        let font = Font::ui(theme.with_text_scale(scale).font_size_sm);
+        let expected = fonts.measure(font, hint);
+        for steps in [0, 8, -12] {
+            if steps != 0 {
+                change_body_size(&mut h, steps);
+            }
+            h.hover(Role::Label, "文件名");
+            h.advance(Duration::from_millis(480));
+            h.settle();
+            assert_eq!(h.get(Role::Label, "文件名").node.description(), Some(hint));
+            let tip = h.only(Role::Tooltip).rect();
+            let title = h.get(Role::Label, "文件名").rect();
+            let first = h.get(Role::MultilineTextInput, "当前段落").rect();
+            assert!(tip.x >= 0. && tip.right() <= width as f32 && tip.y >= 0.);
+            assert!(tip.bottom() <= first.y, "{tip:?} {first:?}");
+            assert!(
+                tip.x >= title.right() || tip.bottom() <= title.y,
+                "{tip:?} {title:?}"
+            );
+            assert!(
+                (tip.w - 16. - expected).abs() <= 2.,
+                "{tip:?}，预期文字宽度 {expected}"
+            );
+            h.leave();
+            h.settle();
+        }
+    }
+}
+
+#[test]
+fn file_title_is_muted_and_smaller_than_a_heading_at_each_text_scale() {
     for (scale, size, name) in [
         (1., 16, "未命名"),
         (1.5, 16, "未命名"),
@@ -769,43 +859,28 @@ fn file_title_matches_the_first_heading_at_each_text_scale() {
         if size != 16 {
             change_body_size(&mut h, size - 16);
         }
-        let title = h.get(Role::TextInput, "文件名").rect();
-        let first_heading = |h: &Harness<Fenlune>| {
-            let field = h.get(Role::TextInput, "文件名").rect();
-            h.all(Role::Label)
+        let label = |h: &Harness<Fenlune>| h.get(Role::Label, "文件名").rect();
+        let title = label(&h);
+        for view in ["即时", "阅读视图", "分栏模式"] {
+            if view != "即时" {
+                select_view(&mut h, view);
+            }
+            let field = label(&h);
+            let heading = h
+                .all(Role::Label)
                 .into_iter()
-                .find(|item| {
-                    let area = item.rect();
-                    item.name() == Some(name)
-                        && (area.y >= field.bottom() || area.x >= field.right())
-                })
+                .find(|item| item.name() == Some(name) && item.rect().y >= field.y - 8.)
                 .unwrap()
-                .rect()
-        };
-        let heading = first_heading(&h);
-        assert_eq!((title.x, title.h), (heading.x, heading.h));
-        let expected = ink(&h, heading);
-        assert!(expected > 0);
-        assert_eq!(ink(&h, title), expected, "即时模式的标题字重不同");
-        for view in ["阅读视图", "分栏模式"] {
-            select_view(&mut h, view);
-            let field = h.get(Role::TextInput, "文件名").rect();
-            let heading = first_heading(&h);
-            if view == "阅读视图" {
+                .rect();
+            assert!(field.h < heading.h, "{view} {scale} {name}");
+            assert!(ink(&h, field) > 0 && ink(&h, field) < ink(&h, heading));
+            if view != "分栏模式" {
                 assert_eq!(field.x, heading.x);
-                assert_eq!(ink(&h, field), ink(&h, heading), "{view} {scale} {name}");
-            } else {
-                assert_eq!(
-                    ink_rows(&h, field),
-                    ink_rows(&h, heading),
-                    "{view} {scale} {name} {field:?} {heading:?}"
-                );
+                assert!(field.bottom() < heading.y);
             }
         }
         select_view(&mut h, "源码视图");
-        let field = h.get(Role::TextInput, "文件名").rect();
-        assert_eq!(field.h, title.h);
-        assert_eq!(ink(&h, field), expected, "源码视图");
+        assert_eq!(label(&h).h, title.h);
     }
 }
 
@@ -818,7 +893,7 @@ fn long_file_title_scrolls_with_the_caret_and_returns_to_its_start() {
     let mut h = Harness::with(setup, Fenlune::with_draft());
     h.type_and_settle("正文");
     let body = h.get(Role::MultilineTextInput, "当前段落").rect();
-    h.click(Role::TextInput, "文件名");
+    h.double_click(Role::Label, "文件名");
     h.key(Key::SelectAll);
     let name = "一".repeat(22) + &"田".repeat(22);
     h.type_and_settle(&name);

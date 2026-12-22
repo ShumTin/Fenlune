@@ -8,7 +8,7 @@ use pulldown_cmark::{
     CodeBlockKind, Event, HeadingLevel, LinkType, OffsetIter, Options, Parser, Tag, TagEnd,
 };
 
-use crate::style::{Icon, LineSpacing, popup, text_metrics};
+use crate::style::{Icon, LineSpacing, interface_theme, popup, text_metrics};
 
 pub(crate) use self::code::source_line;
 pub(crate) use self::picture::Picture;
@@ -1086,7 +1086,7 @@ impl Block {
                 .column()
                 .w_fill()
                 .children_with_response(|ui| ui.with_theme(theme.with_font_size(size), draw));
-            ui.with_theme(theme.with_font_size(13.), |ui| {
+            ui.with_theme(interface_theme(theme), |ui| {
                 popup::context_menu(ui, &area, |ui| self.copy_code_item(ui))
             });
         } else {
@@ -1506,7 +1506,7 @@ pub(crate) struct Fragment<'a> {
     pub weight: Weight,
     pub italic: bool,
     pub strike: bool,
-    pub link: bool,
+    pub underline: bool,
     pub target: Option<&'a str>,
     pub syntax: bool,
     pub code: bool,
@@ -1596,7 +1596,7 @@ fn live_fragments<'a>(
     let mut parts = Vec::with_capacity(runs.len());
     for run in runs.iter().filter(|r| r.visible()) {
         let mut part = run.fragment(ui, heading);
-        part.link = run.link;
+        part.underline = run.link;
         let hits = TextHighlight::overlapping(highlights, &run.span);
         part.push_highlighted(
             &mut parts,
@@ -1651,7 +1651,7 @@ pub(crate) fn draw_fragments<'u, 'a>(
             if part.italic {
                 span = span.italic();
             }
-            if part.link {
+            if part.underline {
                 span = span.underline();
             }
             if part.strike {

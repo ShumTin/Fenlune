@@ -29,21 +29,23 @@
 
 ## Getting started
 
-**0.4.0-beta.1** is an unsigned preview for Windows x64. Back up important documents and images before trying it. The app and [release notes](packaging/windows/Beta发布说明.md) are in Simplified Chinese.
+**[0.4.0-beta.1](https://github.com/ShumTin/Fenlune/releases/tag/v0.4.0-beta.1)** is the published preview for Windows x64. Both downloads are unsigned. Back up important documents and images before trying it. The app and release notes are in Simplified Chinese.
 
-Choose one file from [GitHub Releases](https://github.com/ShumTin/Fenlune/releases). If no downloads are available yet, you can [run from source](#run-from-source).
+Choose one file from [GitHub Releases](https://github.com/ShumTin/Fenlune/releases). To try the [upcoming changes](packaging/windows/Beta发布说明.md), [run from source](#run-from-source).
 
 - **Installer.** Run `Fenlune-0.4.0-beta.1-windows-x64-setup.exe` to install for the current Windows user. File Explorer integration and Open with registration are optional.
 - **Portable.** Run `Fenlune.exe` directly. Settings and drafts stay in `%LOCALAPPDATA%\Fenlune` when you move the executable.
 
 The installed edition keeps its data in the `data` folder under the installation directory. Each edition has its own settings, history and recovery copies. The installer preserves any default app you’ve chosen. See [file associations in Chinese](docs/GUIDE.md#双击打开-markdown).
 
+**[0.4.0-beta.2 (unreleased)](CHANGELOG.md#未发布)** adds a Start menu entry on every install and upgrade. The desktop shortcut remains optional. Double-click the filename above the document to rename it, or hide it under Settings → Editor (编辑器). Preview body text as you adjust its size under Appearance (外观).
+
 ## From notes to a finished document
 
 Use `Ctrl+N` to start a draft, `Ctrl+O` to open a local file and `Ctrl+S` to save. You can also drag Markdown files or folders from File Explorer into Fenlune. Use UTF-8 for your documents.
 
 - **Manage files.** Press `Ctrl+Shift+O` to open a folder. Fenlune restores expanded folders on restart. Use `F2` to rename a file in the sidebar. Deleted files go to the Windows Recycle Bin by default.
-- **Edit tables.** Press `Ctrl+T` in the editor to insert a table, then use `Tab` and `Shift+Tab` to move between cells. Pasted screenshots can be saved alongside the document.
+- **Edit tables.** Press `Ctrl+T` in the editor to insert a table, then use `Tab` and `Shift+Tab` to move between cells. Pasted images can be saved alongside the document.
 - **Recover your work.** If a file changes on disk, inspect its contents, save a separate copy or confirm an overwrite. After restoring an earlier version, press `Ctrl+Z` to undo the change or `Ctrl+S` to save it to disk.
 - **Share a document.** Export a searchable PDF, HTML or offline HTML. Offline HTML embeds accessible local images and keeps descriptions and links for remote images.
 
@@ -53,7 +55,7 @@ Press `Ctrl+E` to cycle through live editing, reading and split views. The menu 
 
 ![Dark split view showing Markdown on the left and rendered math and highlighted Rust code on the right](docs/images/split.png)
 
-Writing works offline without an account. By default, Fenlune checks for stable releases and loads remote images when they become visible. Press `Ctrl+,` to open Settings. Turn off automatic updates under About (关于) and switch remote images to click-to-load under Images and screenshots (图片与截图). Recovery copies are stored locally in plain text. See [data locations in Chinese](docs/GUIDE.md#应用数据目录).
+Writing works offline without an account. By default, Fenlune checks for stable releases and loads remote images when they become visible. Press `Ctrl+,` to open Settings. Turn off automatic updates under About (关于) and switch remote images to click-to-load under Images (图片, previously 图片与截图). Recovery copies are stored locally in plain text. See [data locations in Chinese](docs/GUIDE.md#应用数据目录).
 
 ## Run from source
 

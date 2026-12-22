@@ -10,7 +10,7 @@ use crate::tests::{SettledInput, prompt_on_quit};
 use crate::workflow::Flow;
 use crate::{launch, window_options};
 
-use super::{INITIAL_SIZE, fully_visible, initial_bounds};
+use super::{INITIAL_SIZE, Placement, fully_visible, initial_bounds};
 
 fn start(root: &Path) -> Harness<Fenlune> {
     let mut h = Harness::new(launch(None, Some(root.to_owned())));
@@ -196,6 +196,25 @@ fn startup_preserves_visible_windows_and_fits_disconnected_or_smaller_screens() 
     assert_eq!((shifted.w, shifted.h), saved);
     assert_eq!(shifted.right(), desktop.right());
     assert_eq!(shifted.bottom(), desktop.bottom());
+}
+
+#[test]
+fn an_open_window_refits_after_scaling_and_after_the_taskbar_resizes() {
+    let desktop = Rect::new(0., 0., 1280., 672.);
+    let scaled = Rect::new(0., 0., 1097., 617.);
+    let work = Rect::new(0., 0., 1097., 569.);
+    let settings = Rect::new(10., 0., 960., 672.);
+    let mut placement = Placement::default();
+    assert!(placement.changed(1.5, [desktop].into_iter()));
+    assert!(!placement.changed(1.5, [desktop].into_iter()));
+    assert!(placement.changed(1.75, [scaled].into_iter()));
+    assert!(!fully_visible(settings, [scaled].into_iter()));
+    assert!(placement.changed(1.75, [work].into_iter()));
+    let fitted = initial_bounds((settings.x, settings.y), (settings.w, settings.h), work);
+    assert_eq!(fitted, Rect::new(10., 0., 960., 569.));
+    assert!(!placement.changed(1.75, [work].into_iter()));
+    assert!(placement.changed(1.5, [desktop].into_iter()));
+    assert!(fully_visible(fitted, [desktop].into_iter()));
 }
 
 #[test]

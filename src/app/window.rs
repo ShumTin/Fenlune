@@ -23,7 +23,7 @@ pub(crate) struct WindowState {
     root: Option<PathBuf>,
     pub(crate) normal: Option<Rect>,
     pub(crate) maximized: bool,
-    placed: bool,
+    placement: Placement,
 }
 
 impl WindowState {
@@ -36,22 +36,11 @@ impl WindowState {
     }
 
     pub(super) fn observe(&mut self, ui: &mut Ui<'_>) {
-        let Some((x, y)) = ui.window_position() else {
-            return;
-        };
         // 最大化时保留普通窗口的位置和尺寸，供下一次还原使用。
         self.maximized = ui.window_maximized();
-        if self.maximized {
-            return;
+        if let Some(normal) = self.placement.observe(ui) {
+            self.normal = Some(normal);
         }
-        let (w, h) = ui.window_size();
-        let current = Rect::new(x, y, w, h);
-        self.normal = Some(if self.placed {
-            current
-        } else {
-            self.placed = true;
-            fit_first_window(ui, current)
-        });
     }
 
     pub(crate) fn save(&self, ui: &Ui<'_>) -> Result<(), String> {
@@ -127,8 +116,40 @@ pub(super) fn initial_bounds((x, y): (f32, f32), size: (f32, f32), work: Rect) -
     Rect::new(x, y, w, h)
 }
 
-// 只在第一次显示普通窗口时检查。最大化启动的窗口等到还原时再检查。
-fn fit_first_window(ui: &mut Ui<'_>, current: Rect) -> Rect {
+#[derive(Default)]
+pub(super) struct Placement {
+    scale: f32,
+    areas: Vec<Rect>,
+}
+
+impl Placement {
+    pub(super) fn observe(&mut self, ui: &mut Ui<'_>) -> Option<Rect> {
+        if ui.window_maximized() {
+            return None;
+        }
+        let (x, y) = ui.window_position()?;
+        let (w, h) = ui.window_size();
+        let current = Rect::new(x, y, w, h);
+        let areas = ui.monitors().iter().map(|m| m.work_area);
+        if self.changed(ui.scale_factor(), areas) {
+            return Some(fit_window(ui, current));
+        }
+        Some(current)
+    }
+
+    // 任务栏可能晚于缩放更新工作区。只在显示环境变化时重新校正，避免干预用户拖动。
+    fn changed(&mut self, scale: f32, areas: impl Iterator<Item = Rect> + Clone) -> bool {
+        if self.scale == scale && self.areas.iter().copied().eq(areas.clone()) {
+            return false;
+        }
+        self.scale = scale;
+        self.areas.clear();
+        self.areas.extend(areas);
+        true
+    }
+}
+
+fn fit_window(ui: &mut Ui<'_>, current: Rect) -> Rect {
     let Some(screen) = ui.window_monitor() else {
         return current;
     };

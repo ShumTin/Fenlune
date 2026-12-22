@@ -96,18 +96,18 @@ impl TrashDialog {
                 .gap(10)
                 .items_center()
                 .children(|ui| {
-                    let image = Icon::FOLDER_OPEN.bitmap(ui, colors.muted);
-                    let folder = ui
-                        .button("打开回收站文件夹")
-                        .icon(&image)
-                        .ghost()
-                        .when(compact, |button| {
-                            button.icon_only().tooltip("打开回收站文件夹")
-                        })
-                        .response();
-                    if !compact {
+                    let folder = if compact {
+                        Icon::FOLDER_OPEN.button(ui, "打开回收站文件夹").response()
+                    } else {
+                        let image = Icon::FOLDER_OPEN.bitmap(ui, colors.muted);
+                        let folder = ui
+                            .button("打开回收站文件夹")
+                            .icon(&image)
+                            .ghost()
+                            .response();
                         tooltip(ui, &folder, self.directory.display());
-                    }
+                        folder
+                    };
                     if folder.clicked() {
                         action = Some(Action::OpenFolder);
                     }
@@ -182,12 +182,30 @@ fn location(original: Option<&Path>) -> String {
     }
 }
 
+fn item_button(ui: &mut Ui<'_>, icon: Icon, label: &str, name: &str) -> bool {
+    let theme = ui.theme();
+    let action = format!("{label} {name}");
+    if theme.text_scale > 1.45 {
+        return icon
+            .small_button(ui, label)
+            .with(|button| button.color = theme.foreground)
+            .aria_label(action)
+            .clicked();
+    }
+    let image = icon.bitmap(ui, theme.foreground);
+    ui.button(label)
+        .aria_label(action)
+        .icon(&image)
+        .small()
+        .ghost()
+        .clicked()
+}
+
 fn item_row(ui: &mut Ui<'_>, item: &TrashItem, index: usize) -> Option<Action> {
     let name = item.path.file_name().unwrap_or_default().to_string_lossy();
     let colors = Palette::get(ui);
     let theme = ui.theme();
     let compact = ui.available_width() < 415.;
-    let icons = theme.text_scale > 1.45;
     ui.column().fill().gap(0).children(|ui| {
         if index != 0 {
             ui.row().w_fill().h(1).bg(colors.line);
@@ -220,28 +238,11 @@ fn item_row(ui: &mut Ui<'_>, item: &TrashItem, index: usize) -> Option<Action> {
                     tooltip(ui, &path, &original);
                 }
             });
-            let undo = Icon::UNDO_2.bitmap(ui, theme.foreground);
-            if ui
-                .button("恢复")
-                .aria_label(format!("恢复 {name}"))
-                .icon(&undo)
-                .small()
-                .ghost()
-                .when(icons, |button| button.icon_only().tooltip("恢复"))
-                .clicked()
-            {
+            if item_button(ui, Icon::UNDO_2, "恢复", &name) {
                 return Some(Action::Restore(index));
             }
             ui.with_theme(danger(theme), |ui| {
-                let bin = Icon::TRASH_2.bitmap(ui, ui.theme().foreground);
-                ui.button("永久删除")
-                    .aria_label(format!("永久删除 {name}"))
-                    .icon(&bin)
-                    .small()
-                    .ghost()
-                    .when(icons, |button| button.icon_only().tooltip("永久删除"))
-                    .clicked()
-                    .then_some(Action::Delete(index))
+                item_button(ui, Icon::TRASH_2, "永久删除", &name).then_some(Action::Delete(index))
             })
         })
     })

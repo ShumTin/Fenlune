@@ -339,7 +339,6 @@ impl Icon {
         "m6.34 17.66-1.41 1.41",
         "m19.07 4.93-1.41 1.41",
     ]);
-    pub(crate) const TEXT_QUOTE: Self = Self(&["M17 5H3", "M21 12H8", "M21 19H8", "M3 12v7"]);
     pub(crate) const TEXT_SELECT: Self = Self(&[
         "M14 21h1",
         "M14 3h1",
@@ -450,7 +449,6 @@ impl Icon {
         Self::SETTINGS_2,
         Self::SQUARE,
         Self::SUN,
-        Self::TEXT_QUOTE,
         Self::TEXT_SELECT,
         Self::UNDO_2,
         Self::TRASH_2,

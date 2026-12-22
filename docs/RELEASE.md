@@ -39,7 +39,7 @@ cargo test --workspace --locked
 py -3 -B packaging/windows/package.py "C:\Program Files (x86)\NSIS\Bin\makensis.exe"
 ```
 
-[package.py](../packaging/windows/package.py) 使用静态 CRT 构建并运行 Release 测试，核对程序版本、体积、内置许可和第三方声明。它调用 [NSIS 脚本](../packaging/windows/setup.nsi) 生成安装包，回读安装载荷并逐字节比较，最后打印两份附件的 SHA-256。
+[package.py](../packaging/windows/package.py) 使用静态 CRT 构建并运行 Release 测试，核对程序版本、体积、内置许可和第三方声明。脚本固定使用 `x86_64-pc-windows-msvc` 目标，主程序与安装辅助程序均从 `target\x86_64-pc-windows-msvc\release\` 读取。它调用 [NSIS 脚本](../packaging/windows/setup.nsi) 生成安装包，回读安装载荷并逐字节比较，最后打印两份附件的 SHA-256。
 
 默认输出到 `target\Fenlune-<版本>-windows-x64\`。如果目录已经存在，在命令末尾追加新的输出目录，保留此前的包和测试结果。
 

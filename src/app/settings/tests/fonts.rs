@@ -3,7 +3,8 @@ use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use cpui::{App, Color, Font, Key, Shortcut, Ui};
+use cpui::{App, Color, Font, FontSystem, Key, Rect, Shortcut, TextAntialias, Ui};
+use cpui_render::SubpixelOrder;
 use cpui_test::{Harness, Role, Setup};
 use tempfile::tempdir;
 
@@ -11,7 +12,7 @@ use crate::app::Fenlune;
 use crate::style::{Families, body_font};
 use crate::tests::{SettledInput, draft, select_view};
 
-use super::super::Preferences;
+use super::super::{OPTION_SIZE, Preferences};
 use super::{Look, MIN, minimum_window, panel, search_settings};
 
 #[derive(Default)]
@@ -32,6 +33,12 @@ impl App for FontRows {
                     "Fenlune Wi 0123",
                     Color::hex(0),
                 );
+                p.text(
+                    font,
+                    (226., index as f32 * 48. + 5.),
+                    "编辑器",
+                    Color::hex(0),
+                );
             }
         });
     }
@@ -42,6 +49,196 @@ fn pixels(h: &mut Harness<FontRows>) -> [Vec<u32>; 3] {
     let rows = &h.snapshot().pixels;
     let size = rows.len() / 3;
     std::array::from_fn(|i| rows[i * size..(i + 1) * size].to_vec())
+}
+
+fn chinese_family() -> &'static str {
+    let fonts = cpui_render::installed_fonts();
+    ["HarmonyOS Sans SC", "KaiTi", "SimSun", "SimHei"]
+        .into_iter()
+        .find(|name| fonts.iter().any(|font| font.name == *name))
+        .expect("需要一种与默认界面字体不同的中文字体")
+}
+
+#[test]
+fn chinese_glyphs_change_independently_and_survive_rebuilding_the_font_system() {
+    let setup = || Setup::new().size(320, 144).fonts(crate::style::fonts());
+    let mut h = Harness::with(setup(), FontRows::default());
+    h.ctx
+        .set_text_antialias(TextAntialias::Subpixel(SubpixelOrder::Rgb));
+    h.frame();
+    let chinese = |h: &mut Harness<FontRows>| {
+        pixels(h).map(|line| {
+            line.as_chunks::<320>()
+                .0
+                .iter()
+                .flat_map(|row| row[226..].iter().copied())
+                .collect::<Vec<_>>()
+        })
+    };
+    let original = chinese(&mut h);
+    assert!(original[0].iter().all(|p| (p & 255) == (p >> 16 & 255)));
+    let family = chinese_family();
+    h.app.0.look.fonts.body = family.to_owned();
+    let changed = chinese(&mut h);
+    assert!(original[1] != changed[1], "{family} 没有改变中文正文");
+    assert!(original[0] == changed[0] && original[2] == changed[2]);
+    h.app.0.look.fonts.interface = family.to_owned();
+    let both = chinese(&mut h);
+    assert!(both[0] == changed[1] && both[1] == changed[1]);
+    let mut rebuilt = Harness::with(setup(), h.app);
+    assert!(chinese(&mut rebuilt) == both);
+    rebuilt.app.0.look.fonts = Families::default();
+    assert!(chinese(&mut rebuilt) == original);
+}
+
+fn sample_area(h: &Harness<Fenlune>) -> Rect {
+    h.all(Role::Label)
+        .into_iter()
+        .find(|element| {
+            element
+                .name()
+                .is_some_and(|name| name.starts_with("清风") && name.contains("Aa"))
+        })
+        .unwrap()
+        .rect()
+}
+
+fn sample_pixels(h: &Harness<Fenlune>) -> Vec<u32> {
+    let area = sample_area(h);
+    let frame = h.snapshot();
+    frame
+        .pixels
+        .chunks_exact(frame.width as usize)
+        .skip(area.y as usize)
+        .take(area.h as usize)
+        .flat_map(|row| row[area.x as usize..area.right() as usize].iter().copied())
+        .collect()
+}
+
+#[test]
+fn preview_and_slider_stay_together_when_searching_in_a_small_window() {
+    let dir = tempdir().unwrap();
+    crate::app::config::seed(dir.path(), serde_json::json!({"font_size":24}));
+    let mut h = panel(dir.path());
+    for scale in [1., 1.5, 2., 2.25] {
+        minimum_window(&mut h, scale);
+        search_settings(&mut h, "字体预览");
+        h.click_and_settle(Role::Button, "正文字号");
+        let sample = sample_area(&h);
+        let slider = h.get(Role::Slider, "正文字号").rect();
+        let label = h.get(Role::Label, "正文字号").rect();
+        assert!(
+            label.y >= h.get(Role::TextInput, "搜索设置").rect().bottom()
+                && label.bottom() < slider.y,
+            "缩放 {scale}，标题 {label:?}，滑块 {slider:?}"
+        );
+        assert!(
+            slider.bottom() < sample.y && sample.bottom() < MIN.1,
+            "缩放 {scale}，滑块 {slider:?}，预览 {sample:?}"
+        );
+    }
+}
+
+#[test]
+fn preview_uses_the_selected_body_family_and_changes_while_dragging_the_slider() {
+    let dir = tempdir().unwrap();
+    let mut h = panel(dir.path());
+    let original = sample_pixels(&h);
+    choose(&mut h, "选择正文字体", chinese_family());
+    let selected = sample_pixels(&h);
+    assert!(original != selected);
+    choose(&mut h, "选择等宽字体", "Consolas");
+    assert!(sample_pixels(&h) == selected);
+    let before = sample_area(&h);
+    let slider = h.get(Role::Slider, "正文字号");
+    h.press_at(slider.center());
+    h.move_to((slider.rect().right() - 1., slider.center().1));
+    h.frame();
+    let large = sample_area(&h);
+    assert!(large.h > before.h && large.y > slider.rect().bottom());
+    assert!(large.bottom() < h.get(Role::Switch, "快速调节字号").rect().y);
+    h.release();
+    h.settle();
+    let mut reopened = panel(dir.path());
+    assert!(sample_pixels(&reopened) == sample_pixels(&h));
+    reopened.click_and_settle(Role::Button, "恢复外观默认值");
+    assert!(sample_pixels(&reopened) == original);
+}
+
+#[test]
+fn font_rows_only_repeat_names_that_are_clipped() {
+    let dir = tempdir().unwrap();
+    let missing = "尚未安装的中文字体名称".repeat(3);
+    crate::app::config::seed(dir.path(), serde_json::json!({"body_font":missing}));
+    let mut h = panel(dir.path());
+    h.hover(Role::Button, "选择界面字体");
+    h.advance(Duration::from_millis(480));
+    h.settle();
+    assert!(h.all(Role::Tooltip).is_empty());
+    h.hover(Role::Button, "选择正文字体");
+    h.advance(Duration::from_millis(480));
+    h.settle();
+    let button = h.get(Role::Button, "选择正文字体");
+    let name = button.node.description().unwrap();
+    assert!(name.contains(&missing));
+    let tip = h.only(Role::Tooltip).rect();
+    assert!(h.all(Role::Label).iter().any(|label| {
+        label.name() == Some(name) && tip.intersect(label.rect()) == label.rect()
+    }));
+    assert_eq!(settings(dir.path()).body, missing);
+}
+
+#[test]
+fn font_picker_scrolls_the_list_without_scrolling_its_search_field() {
+    for scale in [1., 1.5, 2.25] {
+        let dir = tempdir().unwrap();
+        let mut h = panel(dir.path());
+        minimum_window(&mut h, scale);
+        search_settings(&mut h, "界面字体");
+        h.click_and_settle(Role::Button, "界面字体");
+        h.click_and_settle(Role::Button, "选择界面字体");
+        let dialog = h.only(Role::Dialog).rect();
+        let field = h.get(Role::TextInput, "搜索本机字体").rect();
+        h.scroll_at((dialog.x + 6., field.y), 0., 200.);
+        h.settle();
+        assert_eq!(
+            h.get(Role::TextInput, "搜索本机字体").rect(),
+            field,
+            "文字缩放 {scale}"
+        );
+        h.click_and_settle(Role::Button, "关闭字体选择");
+        assert!(!dir.path().join("settings.json").exists());
+    }
+}
+
+#[test]
+fn missing_family_discloses_the_fallback_without_overwriting_the_preference() {
+    let dir = tempdir().unwrap();
+    let missing = "未安装的中文字体 Sans SC";
+    crate::app::config::seed(dir.path(), serde_json::json!({"body_font":missing}));
+    let h = panel(dir.path());
+    let value = h.get(Role::Button, "选择正文字体");
+    let description = value.node.description().unwrap();
+    assert!(description.contains(missing) && description.contains("不可用"));
+    // 读屏说明保留全名，实际显示的状态和回退字体也必须能放进按钮。
+    let visible = h
+        .all(Role::Label)
+        .into_iter()
+        .find(|label| {
+            label
+                .name()
+                .is_some_and(|name| name.contains("不可用") && name.contains("跟随界面字体"))
+                && value.rect().intersect(label.rect()) == label.rect()
+        })
+        .unwrap();
+    let fonts = FontSystem::new(&crate::style::fonts()).unwrap();
+    let width = fonts.measure(body_font(OPTION_SIZE), visible.name().unwrap());
+    assert!(
+        width <= visible.rect().w,
+        "字体缺失提示会截断 {width} > {}",
+        visible.rect().w
+    );
+    assert_eq!(settings(dir.path()).body, missing);
 }
 
 #[test]

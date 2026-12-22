@@ -77,7 +77,7 @@ fn document_icon_search_and_refresh_handle_a_stale_install_record() {
         h.app.edition = Edition::Installed;
         search_settings(&mut h, query);
         h.get(Role::Button, "Markdown 文件关联");
-        // 测试进程不是安装版。只在进入文件管理时预置旧状态，点击后必须重新核对。
+        // 测试进程不是安装版。只在进入文件与链接时预置旧状态，点击后必须重新核对。
         h.app.preferences.panel.association = Some(Ok(Status::Registered));
         h.key_and_settle(Key::Enter);
         h.click_and_settle(Role::Button, "刷新图标");

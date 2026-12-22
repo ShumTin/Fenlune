@@ -10,7 +10,9 @@ use crate::app::shortcuts::sidebar_pressed;
 use crate::chrome::{self, TabInfo};
 use crate::file::is_markdown;
 use crate::reader::Heading;
-use crate::style::{Icon, Palette, ease_out, popup, tooltip};
+use crate::style::{
+    Icon, Palette, ease_out, fit_row, footer_height, interface_theme, popup, tooltip,
+};
 
 use self::fold::Fold;
 pub(crate) use self::menu::FILE_MENU;
@@ -40,7 +42,6 @@ const TREE_LEVELS: usize = 6;
 const OUTLINE_ROW: f32 = 34.;
 const GROUP_HEADER: f32 = 36.;
 const HEADER: f32 = 45.;
-pub(crate) const FOOTER: f32 = 32.;
 
 // 列表会随系统字号增高，整行底色和行内按钮也要使用同一高度。
 fn file_row_height(theme: Theme) -> f32 {
@@ -342,7 +343,7 @@ impl Sidebar {
         mut rename: Option<&mut Rename>,
     ) -> Option<SideAction> {
         self.prepare_folder_state(ui);
-        let room = ui.window_size().1.floor() - chrome::HEIGHT - HEADER - FOOTER - 1.;
+        let room = ui.window_size().1.floor() - chrome::HEIGHT - HEADER - footer_height(ui) - 1.;
         let row = file_row_height(ui.theme());
         let min = GROUP_HEADER + row + 6.;
         let limits = min..=(room - GROUP_HEADER - row).max(min);
@@ -392,6 +393,7 @@ impl Sidebar {
                     });
                     Icon::FOLDER_OPEN
                         .small_button(ui, "打开文件夹")
+                        .with(|button| button.sidebar_size())
                         .disabled(composing)
                         .clicked()
                 });
@@ -520,7 +522,7 @@ fn group_header(ui: &mut Ui<'_>, label: &str, open: &mut bool, turn: f32) {
         muted: colors.chrome,
         secondary: colors.chrome,
         control_height: GROUP_HEADER - 4.,
-        ..ui.theme()
+        ..fit_row(ui, GROUP_HEADER - 4.)
     };
     let state = if *open { "已展开" } else { "已收起" };
     let composing = !ui.input().preedit.is_empty();
@@ -550,8 +552,10 @@ fn group_header(ui: &mut Ui<'_>, label: &str, open: &mut bool, turn: f32) {
                 .items_center()
                 .gap(4)
                 .children(|ui| {
-                    Icon::disclosure(ui, colors.muted, ui.theme().font_size + 2., turn);
-                    ui.text(label).text_color(colors.muted).truncate();
+                    ui.with_theme(theme, |ui| {
+                        Icon::disclosure(ui, colors.muted, ui.theme().font_size + 2., turn);
+                        ui.text(label).text_color(colors.muted).truncate();
+                    })
                 });
         });
 }
@@ -676,7 +680,7 @@ impl Item<'_> {
                     return Some(ItemAction::Rename(RenameFocus::Row));
                 }
             }
-            if let Some(menu) = ui.with_theme(ui.theme().with_font_size(13.), |ui| {
+            if let Some(menu) = ui.with_theme(interface_theme(ui.theme()), |ui| {
                 popup::context_menu(ui, &link, |ui| kind.actions(ui, self.indent).1)
                     .or_else(|| popup::context_menu(ui, &row, |ui| kind.actions(ui, self.indent).1))
             }) {

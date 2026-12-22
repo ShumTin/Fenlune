@@ -339,7 +339,7 @@ impl<'a> Layout<'a> {
                     p.text(font, (rect.x + 0.8, span.top), part.text, ink);
                 }
             }
-            if part.link || part.target.is_some() {
+            if part.underline || part.target.is_some() {
                 p.rect(Rect::new(rect.x, rect.bottom() - 2., rect.w, 1.), ink);
             }
             if part.strike {

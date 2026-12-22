@@ -31,16 +31,16 @@ VIAddVersionKey "LegalCopyright" "Fenlune"
 !define MUI_TEXTCOLOR "1B2743"
 !define MUI_ABORTWARNING
 !define MUI_WELCOMEPAGE_TITLE "安装 Fenlune"
-!define MUI_WELCOMEPAGE_TEXT "为当前 Windows 用户安装 Fenlune。请先保存文稿并退出正在运行的安装版。$\r$\n$\r$\n安装版将设置、截图和恢复草稿保存在安装目录下的 data 文件夹。升级和卸载会保留这些数据。$\r$\n$\r$\n便携版沿用用户目录中的原有数据，两版互不迁移。"
+!define MUI_WELCOMEPAGE_TEXT "为当前 Windows 用户安装 Fenlune。请先保存文稿并退出正在运行的安装版。$\r$\n$\r$\n安装版将设置、图片和恢复草稿保存在安装目录下的 data 文件夹。升级和卸载会保留这些数据。$\r$\n$\r$\n便携版沿用用户目录中的原有数据，两版互不迁移。"
 !insertmacro MUI_PAGE_WELCOME
 !define MUI_PAGE_CUSTOMFUNCTION_PRE ChooseLocation
 !define MUI_DIRECTORYPAGE_TEXT_TOP "请选择当前用户可以写入的本机安装目录。Fenlune 会在该目录下的 data 文件夹中保存设置、图片和恢复草稿。"
 !insertmacro MUI_PAGE_DIRECTORY
-!define MUI_COMPONENTSPAGE_TEXT_TOP "选择快捷方式和 Markdown 文件菜单。安装不会更改默认应用。"
+!define MUI_COMPONENTSPAGE_TEXT_TOP "安装后可在开始菜单搜索 Fenlune。你还可以创建桌面快捷方式，或为 Markdown 文件添加右键菜单和打开方式。"
 !insertmacro MUI_PAGE_COMPONENTS
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_TITLE "Fenlune 已安装"
-!define MUI_FINISHPAGE_TEXT "安装版的数据保存在安装目录下的 data 文件夹。$\r$\n$\r$\n打开 Fenlune 后，可在「设置 → 文件管理」查看 .md 的默认应用状态。"
+!define MUI_FINISHPAGE_TEXT "从开始菜单搜索 Fenlune 即可打开。安装版的数据保存在安装目录下的 data 文件夹。$\r$\n$\r$\n可在「设置 → 文件与链接」查看 .md 的默认应用状态。"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\Fenlune.exe"
 !define MUI_FINISHPAGE_RUN_NOTCHECKED
 !define MUI_FINISHPAGE_RUN_TEXT "启动 Fenlune"
@@ -88,18 +88,6 @@ Var ErrorText
   ${EndIf}
 !macroend
 
-Section "Fenlune 主程序" Core
-  SectionIn RO
-  !insertmacro Prepare
-  File "/oname=Fenlune.exe" "${BIN}\Fenlune.exe"
-  File "/oname=LICENSE" "${BIN}\LICENSE"
-  File "/oname=NOTICE" "${BIN}\NOTICE"
-  WriteUninstaller "$PLUGINSDIR\Uninstall Fenlune.exe"
-  StrCpy $Markdown "omit"
-  ; 快捷方式的工作目录应当是安装目录，不能指向会话结束后消失的临时目录。
-  StrCpy $OUTDIR "$INSTDIR"
-SectionEnd
-
 !macro Link file
   ClearErrors
   CreateShortcut "$PLUGINSDIR\${file}" "$INSTDIR\Fenlune.exe" "" "$INSTDIR\Fenlune.exe" 0 SW_SHOWNORMAL "" "Fenlune"
@@ -110,7 +98,16 @@ SectionEnd
   ${EndIf}
 !macroend
 
-Section "开始菜单快捷方式" Start
+Section "主程序和开始菜单" Core
+  SectionIn RO
+  !insertmacro Prepare
+  File "/oname=Fenlune.exe" "${BIN}\Fenlune.exe"
+  File "/oname=LICENSE" "${BIN}\LICENSE"
+  File "/oname=NOTICE" "${BIN}\NOTICE"
+  WriteUninstaller "$PLUGINSDIR\Uninstall Fenlune.exe"
+  StrCpy $Markdown "omit"
+  ; 快捷方式的工作目录应当是安装目录，不能指向会话结束后消失的临时目录。
+  StrCpy $OUTDIR "$INSTDIR"
   !insertmacro Link "start.lnk"
 SectionEnd
 
@@ -118,7 +115,7 @@ Section /o "桌面快捷方式" Desktop
   !insertmacro Link "desktop.lnk"
 SectionEnd
 
-Section "Markdown 右键菜单和打开方式" Association
+Section "右键菜单和打开方式" Association
   StrCpy $Markdown "register"
 SectionEnd
 
@@ -128,8 +125,7 @@ Section -Deploy
 SectionEnd
 
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
-  !insertmacro MUI_DESCRIPTION_TEXT ${Core} "安装当前用户使用的 Fenlune。设置和恢复草稿保存在安装目录的 data 文件夹里。"
-  !insertmacro MUI_DESCRIPTION_TEXT ${Start} "在当前用户的开始菜单添加 Fenlune。"
+  !insertmacro MUI_DESCRIPTION_TEXT ${Core} "为当前用户安装 Fenlune 并添加到开始菜单。设置和恢复草稿保存在安装目录的 data 文件夹里。"
   !insertmacro MUI_DESCRIPTION_TEXT ${Desktop} "在当前用户的桌面添加 Fenlune。"
   !insertmacro MUI_DESCRIPTION_TEXT ${Association} "为 .md、.markdown 和 .mdown 添加「通过Fenlune打开」及打开方式。Windows 11 可在「显示更多选项」中找到该命令。"
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
@@ -156,10 +152,6 @@ Function .onInit
   ${EndIf}
   ${If} $Previous != ""
     ${GetParent} "$Previous" $INSTDIR
-    ReadRegStr $0 HKCU "${RECORD}" "StartHash"
-    ${If} $0 == ""
-      !insertmacro UnselectSection ${Start}
-    ${EndIf}
     ReadRegStr $0 HKCU "${RECORD}" "DesktopHash"
     ${If} $0 != ""
       !insertmacro SelectSection ${Desktop}

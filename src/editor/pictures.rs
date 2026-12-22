@@ -6,7 +6,7 @@ use fenlune_editor::splice;
 
 use crate::document::images;
 use crate::reader::Picture;
-use crate::style::{Icon, Palette, STANDARD_WIDTH, popup, tooltip};
+use crate::style::{Icon, Palette, STANDARD_WIDTH, interface_theme, popup, tooltip};
 
 pub(crate) use self::cache::Cache as ImageCache;
 use self::cache::{Preview, Source};
@@ -124,7 +124,7 @@ impl<'a> Gallery<'a> {
             if size.is_none() {
                 tooltip(ui, &area, &picture.target);
             }
-            let theme = ui.theme().with_font_size(13.);
+            let theme = interface_theme(ui.theme());
             let menu = ui.with_theme(theme, |ui| {
                 popup::context_menu(ui, &area, |ui| {
                     self.menu(ui, picture, path.as_deref(), size)
@@ -461,7 +461,7 @@ impl Editor {
     ) {
         let selected = source[range.clone()].replace('\n', " ");
         let alt = if selected.trim().is_empty() {
-            "截图"
+            "图片"
         } else {
             &selected
         };

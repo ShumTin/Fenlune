@@ -767,6 +767,37 @@ fn hidden_sidebar_leaves_only_the_toggle_and_settings_and_reclaims_tab_space() {
 }
 
 #[test]
+fn status_keeps_save_state_and_count_on_one_line_with_large_system_text() {
+    let setup = Setup::new()
+        .size(480, 300)
+        .theme(style::light())
+        .fonts(style::fonts());
+    let mut h = Harness::with(setup, Fenlune::with_draft());
+    h.type_and_settle(&"月".repeat(1057));
+    for scale in [1., 1.5, 2., 2.25] {
+        h.ctx.set_text_scale(TextScale::Fixed(scale));
+        h.settle();
+        let mut right = h.get(Role::Button, "设置").rect().right();
+        for label in ["未保存", "1057 字", "LF"] {
+            let area = h.get(Role::Label, label).rect();
+            assert!(
+                area.y >= 0. && area.bottom() <= 300.,
+                "{scale} {label} {area:?}"
+            );
+            assert!(
+                area.x >= right && area.right() <= 480.,
+                "{scale} {label} {area:?}"
+            );
+            right = area.right();
+        }
+    }
+    h.resize(1260, 630);
+    h.settle();
+    h.get(Role::Label, "行 1，列 1058");
+    h.get(Role::Label, "UTF-8");
+}
+
+#[test]
 fn caption_places_new_before_open_and_keeps_file_actions_inside_the_sidebar() {
     for theme in [style::light(), style::dark()] {
         let setup = Setup::new().size(960, 540).theme(theme);

@@ -1,4 +1,5 @@
 use std::fs;
+use std::time::Duration;
 
 use cpui::{Key, Shortcut};
 use cpui_test::{Harness, Role};
@@ -10,17 +11,49 @@ use crate::workflow::Flow;
 use super::{SettledInput, choose_path, draft, folder_link, select_view};
 
 fn edit_name(h: &mut Harness<Fenlune>, text: &str) {
-    h.click(Role::TextInput, "文件名");
-    h.key(Key::SelectAll);
+    h.double_click(Role::Label, "文件名");
     h.type_text(text);
     assert_eq!(h.get(Role::TextInput, "文件名").node.value(), Some(text));
+}
+
+#[test]
+fn one_click_never_renames_a_saved_file_and_hiding_the_label_keeps_the_heading() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("笔记.md");
+    let text = "# 稿件标题\n\n正文";
+    fs::write(&path, text).unwrap();
+    let mut h = Harness::new(Fenlune::start(Some(path.clone())));
+    h.resize(960, 660);
+    for mode in ["即时", "阅读视图", "源码视图", "分栏模式"] {
+        if mode != "即时" {
+            select_view(&mut h, mode);
+        }
+        h.click_and_settle(Role::Label, "文件名");
+        assert!(h.find(Role::TextInput, "文件名").is_none(), "{mode}");
+        let field = match mode {
+            "即时" | "阅读视图" => (Role::Label, "正文"),
+            _ => (Role::MultilineTextInput, "Markdown 源码"),
+        };
+        let top = |h: &Harness<Fenlune>| h.get(field.0, field.1).rect().y;
+        let original = top(&h);
+        h.app.tabs.editing.show_file_title = false;
+        h.settle();
+        assert!(h.find(Role::Label, "文件名").is_none());
+        assert!(top(&h) < original, "{mode}");
+        h.app.tabs.editing.show_file_title = true;
+        h.settle();
+        assert_eq!(top(&h), original);
+        assert_eq!(h.app.source(), text);
+        assert_eq!(h.app.tabs.current().document.path.as_ref(), Some(&path));
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+    }
 }
 
 #[test]
 fn draft_name_commits_on_blur_and_survives_cancelling_the_save_picker() {
     let mut h = draft("正文");
     h.resize(960, 600);
-    let field = h.get(Role::TextInput, "文件名").rect();
+    let field = h.get(Role::Label, "文件名").rect();
     let body = h.get(Role::MultilineTextInput, "当前段落").rect();
     assert!(field.bottom() < body.y && (field.x - body.x).abs() < 1.);
     edit_name(&mut h, "六月.笔记");
@@ -78,10 +111,7 @@ fn renaming_a_saved_file_preserves_its_bytes_and_unsaved_edits() {
     assert!(folder_link(&h, "旧名.一.MARKDOWN").rect().y > folder_link(&h, "新稿.md").rect().y);
     h.key(Key::End);
     h.type_text("补充");
-    assert_eq!(
-        h.get(Role::TextInput, "文件名").node.value(),
-        Some("旧名.一")
-    );
+    assert_eq!(h.get(Role::Label, "文件名").node.value(), Some("旧名.一"));
     edit_name(&mut h, "新名.二");
     h.click_and_settle(Role::MultilineTextInput, "当前段落");
     assert!(!original.exists());
@@ -108,7 +138,7 @@ fn title_uses_its_own_ime_and_commits_before_switching_tabs_or_saving() {
     let mut h = draft("甲");
     h.shortcut(Shortcut::command('n'));
     h.type_text("乙");
-    h.click(Role::TextInput, "文件名");
+    h.double_click(Role::Label, "文件名");
     h.key(Key::SelectAll);
     h.compose("yueguang");
     assert!(h.output().ime);
@@ -147,7 +177,7 @@ fn invalid_or_conflicting_names_never_replace_files() {
         assert!(matches!(h.app.flow, Flow::Notice(_)), "{bad}");
         h.click_and_settle(Role::Button, "知道了");
         assert_eq!(h.app.tabs.current().name(), "原稿.md");
-        assert_eq!(h.get(Role::TextInput, "文件名").node.value(), Some("原稿"));
+        assert_eq!(h.get(Role::Label, "文件名").node.value(), Some("原稿"));
         assert_eq!(fs::read_to_string(&file).unwrap(), "甲");
         assert_eq!(fs::read_to_string(&existing).unwrap(), "乙");
     }
@@ -170,6 +200,8 @@ fn title_escapes_or_commits_without_inserting_text_in_any_view() {
         edit_name(&mut h, "放弃");
         h.key_and_settle(Key::Escape);
         assert_eq!(h.app.tabs.current().name(), before);
+        // 间隔两次独立的双击，避免被输入系统识别为四连击。
+        h.advance(Duration::from_millis(600));
         edit_name(&mut h, mode);
         h.key_and_settle(Key::Enter);
         assert_eq!(h.app.tabs.current().name(), mode);
@@ -189,7 +221,7 @@ fn escape_cancels_the_title_before_closing_find() {
     edit_name(&mut h, "取消这次改名");
     h.key_and_settle(Key::Escape);
     assert_eq!(h.app.tabs.current().document.path.as_ref(), Some(&path));
-    assert_eq!(h.get(Role::TextInput, "文件名").node.value(), Some("原件"));
+    assert_eq!(h.get(Role::Label, "文件名").node.value(), Some("原件"));
     assert_eq!(
         h.get(Role::TextInput, "查找内容").node.value(),
         Some("查找词")
@@ -210,7 +242,8 @@ fn editing_the_title_after_a_find_hit_leaves_the_body_untouched() {
         h.shortcut_and_settle(Shortcut::command('f'));
         h.type_and_settle("原文");
         h.get(Role::Label, "1/1");
-        h.click_and_settle(Role::TextInput, "文件名");
+        h.double_click(Role::Label, "文件名");
+        h.settle();
         assert_eq!(h.focused().unwrap().name(), Some("文件名"), "{mode}");
         h.key(Key::SelectAll);
         h.type_text("新标题");

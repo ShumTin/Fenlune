@@ -148,7 +148,7 @@ fn long_directories_keep_the_actions_visible_at_minimum_size_and_copy_the_full_p
     h.ctx.set_text_scale(TextScale::Fixed(2.));
     h.settle();
     for (query, name, path) in [
-        ("统一目录", "截图", root.join("images")),
+        ("统一目录", "图片", root.join("images")),
         ("回收站目录", "回收站", root.join("trash")),
     ] {
         search(&mut h, query);
@@ -221,7 +221,7 @@ fn concurrent_editions_display_save_and_reset_their_own_directories() {
         assert!(h.find(Role::Button, "打开数据目录").is_none());
         assert!(h.find(Role::Button, "复制数据路径").is_none());
         for (query, button, dir) in [
-            ("统一目录", "复制截图路径", root.join("images")),
+            ("统一目录", "复制图片路径", root.join("images")),
             ("回收站目录", "复制回收站路径", root.join("trash")),
         ] {
             search(h, query);
@@ -257,7 +257,7 @@ fn concurrent_editions_display_save_and_reset_their_own_directories() {
         Some(custom.as_path())
     );
     assert_eq!(appearance_reset.tabs.trash.directory.as_ref(), Some(&bin));
-    for page in ["图片与截图", "文件管理"] {
+    for page in ["图片", "文件与链接"] {
         again.click_and_settle(Role::Button, page);
         again.click_and_settle(Role::Button, &format!("恢复{page}默认值"));
     }

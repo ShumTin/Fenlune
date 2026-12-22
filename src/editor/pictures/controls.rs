@@ -1,6 +1,8 @@
 use cpui::accesskit::Role;
 use cpui::{Color, Key, LineCap, Path, Response, StrokeStyle, Ui};
 
+use crate::style::interface_theme;
+
 use super::{Gallery, Icon, Palette, Picture, edit_markup};
 
 pub(super) struct Frame {
@@ -25,7 +27,7 @@ pub(super) fn outline(ui: &mut Ui<'_>, radius: f32) {
 
 impl Gallery<'_> {
     pub(super) fn controls(&mut self, ui: &mut Ui<'_>, picture: &Picture, frame: &Frame) {
-        let theme = ui.theme().with_font_size(13.);
+        let theme = interface_theme(ui.theme());
         let width = 32. * theme.text_scale;
         let short = frame.h < 36. * theme.text_scale + 24.;
         let compact = short || frame.w < width + 24.;

@@ -3,7 +3,7 @@ use std::fmt::Display;
 use std::hash::Hash;
 use std::rc::Rc;
 
-use cpui::{Align, Bitmap, Color, Frame, Id, Rect, Response, Side, Sizing, Theme, Ui};
+use cpui::{Align, Bitmap, Color, Frame, Id, Rect, Response, Side, Sizing, Theme, Ui, Widget};
 use cpui_render::Capture;
 
 use super::ease_out;
@@ -213,13 +213,95 @@ pub(crate) fn context_menu<'a, R>(
     })
 }
 
+// 让偏移作用于右键菜单本身，绘制、命中和无障碍区域一同移动。
+struct CascadingMenu<'a, F, R> {
+    target: &'a Response,
+    body: F,
+    choice: &'a mut Option<R>,
+    width: &'a mut f32,
+}
+
+impl<F, R> Widget for CascadingMenu<'_, F, R>
+where
+    F: FnOnce(&mut Ui<'_>) -> R,
+{
+    fn show(self, ui: &mut Ui<'_>) -> Response {
+        *self.choice = context_menu(ui, self.target, |ui| {
+            let choice = (self.body)(ui);
+            // 尚未测量时返回的是窗口宽度。菜单内边距左右各 4 像素。
+            let width = ui.available_width() + 8.;
+            if width <= ui.window_size().0 && width != *self.width {
+                *self.width = width;
+                // 放大字体或快捷键加宽菜单时，在同一帧按实测宽度重新定位。
+                ui.key(("menu-width", width.to_bits()), |ui| ui.available_width());
+            }
+            choice
+        });
+        *self.target
+    }
+}
+
+pub(crate) fn cascading_menu<R>(
+    ui: &mut Ui<'_>,
+    target: &Response,
+    body: impl FnOnce(&mut Ui<'_>) -> R,
+) -> Option<R> {
+    let key = ("cascading-menu", target.id());
+    let (mut x, mut width) = ui.local(key, || (0., 192.));
+    if target.secondary_clicked()
+        && let Some(point) = ui.pointer()
+    {
+        x = point.0;
+    }
+    let window = ui.window_size().0;
+    let dx = menu_offset(x, width, window, ui.theme().text_scale);
+    let mut choice = None;
+    ui.add(CascadingMenu {
+        target,
+        body,
+        choice: &mut choice,
+        width: &mut width,
+    })
+    .offset(dx, 0.);
+    if choice.is_some() {
+        ui.local_mut(key, || (x, width), |last| *last = (x, width));
+    }
+    choice
+}
+
+// CPUI 优先在指针右侧展开，放不下时翻到左侧。只补足较宽一侧缺少的空间。
+fn menu_offset(x: f32, width: f32, window: f32, scale: f32) -> f32 {
+    let gap = 4.;
+    let max = window - gap - width;
+    if max <= gap {
+        return 0.;
+    }
+    let start = if x > max && x - width >= gap {
+        x - width
+    } else {
+        x
+    };
+    let left = start.clamp(gap, max);
+    // 标准字号下最宽的插入子菜单约 228 像素，另留出面板间距和窗边距。
+    let room = (236. * scale).min(max - gap);
+    if left - gap > max - left {
+        (room - (left - gap)).max(0.)
+    } else {
+        ((max - left) - room).min(0.)
+    }
+}
+
 pub(crate) fn dropdown<'a, R>(
     ui: &mut Ui<'a>,
     target: &Response,
+    side: Side,
+    align: Align,
     body: impl FnOnce(&mut Ui<'a>) -> R,
 ) -> Option<R> {
     panel(ui, |ui, theme| {
         ui.dropdown_menu(target)
+            .side(side)
+            .align(align)
             .children(|ui| content(ui, theme, Kind::Menu, target.id(), body))
     })
 }

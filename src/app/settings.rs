@@ -17,7 +17,7 @@ use self::keys::{Capture, KeyClick};
 use self::store::{Look, MAX_FONT, MIN_FONT};
 use super::config::{self, Config};
 use super::shortcuts::{self, Binding, Group};
-use super::window::initial_bounds;
+use super::window::{Placement, initial_bounds};
 use super::{Edition, versions};
 
 mod about;
@@ -41,6 +41,7 @@ const SIZE: (f32, f32) = (960., 680.);
 const MIN: (f32, f32) = (660., 400.);
 const OPTION_SIZE: f32 = 14.;
 const HINT_SIZE: f32 = 13.;
+const INLINE_WIDTH: f32 = 450.;
 const PICKER: &str = "settings-image-directory";
 const TRASH_PICKER: &str = "settings-trash-directory";
 
@@ -101,11 +102,19 @@ impl Page {
             Self::Appearance => "外观",
             Self::Editor => "编辑器",
             Self::Keys => "快捷键",
-            Self::Files => "文件管理",
-            Self::Images => "图片与截图",
+            Self::Files => "文件与链接",
+            Self::Images => "图片",
             Self::History => "历史版本",
             Self::About => "关于",
         }
+    }
+
+    fn matches_title(self, term: &str) -> bool {
+        self.title().contains(term)
+            || matches!(
+                (self, term),
+                (Self::Files, "文件管理") | (Self::Images, "图片与截图")
+            )
     }
 
     fn icon(self) -> Icon {
@@ -139,6 +148,7 @@ enum Target {
     Interval,
     Lifetime,
     DefaultView,
+    ShowFileTitle,
     BodyWidth,
     LineSpacing,
     AutoPair,
@@ -173,6 +183,7 @@ impl Target {
             Self::DeleteMethod | Self::ConfirmDelete | Self::TrashDirectory => Page::Files,
             Self::History | Self::Interval | Self::Lifetime => Page::History,
             Self::DefaultView
+            | Self::ShowFileTitle
             | Self::BodyWidth
             | Self::LineSpacing
             | Self::AutoPair
@@ -195,6 +206,7 @@ struct Highlight {
 
 #[derive(Default)]
 struct Panel {
+    placement: Placement,
     page: Page,
     group: Group,
     query: String,
@@ -227,7 +239,7 @@ pub(super) struct Preferences {
     pub(super) browse_history: bool,
     pub(super) keymap: Keymap,
     panel: Panel,
-    applied_fonts: Families,
+    applied_fonts: Option<(Families, u64)>,
     pinch_size: Option<(Duration, f32)>,
 }
 
@@ -240,7 +252,7 @@ impl Default for Preferences {
             browse_history: false,
             keymap: shortcuts::parse([]),
             panel: Panel::default(),
-            applied_fonts: Families::default(),
+            applied_fonts: None,
             pinch_size: None,
         }
     }
@@ -555,6 +567,7 @@ impl Panel {
         draft: &mut Draft,
         data: Option<(&Path, Edition)>,
     ) -> Option<Page> {
+        self.placement.observe(ui);
         #[cfg(windows)]
         if self.caption_scale != ui.scale_factor() && caption::install(ui) {
             self.caption_scale = ui.scale_factor();
@@ -722,6 +735,8 @@ impl Panel {
         let theme = ui.theme();
         let colors = Palette::get(ui);
         let compact = ui.window_size().1 < 128. + 12. * theme.control_height;
+        // 高缩放下工作区可能比最小窗口还矮，先省去分隔线和留白，保留分类的点击高度。
+        let show_dividers = ui.window_size().1 >= MIN.1;
         let height = if compact {
             // 最小窗口配合 225% 文字时也要完整显示最后一项。
             (theme.control_height - 4.).clamp(30., 38.)
@@ -740,27 +755,30 @@ impl Panel {
             ui.column().w_fill().pt(start).gap(gap).children(|ui| {
                 let mut top = start;
                 let mut selected = start;
-                for page in Page::ALL {
+                let pages = Page::ALL.map(|page| {
                     if !compact && matches!(page, Page::Appearance | Page::Files) {
-                        let label = if page == Page::Appearance {
-                            "写作偏好"
+                        let (label, header) = if page == Page::Appearance {
+                            ("写作偏好", height - 8.)
                         } else {
-                            "文件与数据"
-                        };
-                        let header = if page == Page::Files {
-                            height + 8.
-                        } else {
-                            height - 8.
+                            ("文件与数据", height + 8.)
                         };
                         ui.row().h(header).px(10).pb(4).items_end().children(|ui| {
-                            ui.text(label).font_medium().text_color(colors.muted);
+                            ui.text(label).text_color(colors.muted);
                         });
                         top += header + gap;
-                    } else if page == Page::About || page == Page::Files {
+                    } else if show_dividers && matches!(page, Page::About | Page::Files) {
                         ui.column().w_fill().px(9).py(pad).children(divider);
                         top += 2. * pad + 1. + gap;
                     }
-                    let clicked = ui.with_theme(nav_theme, |ui| self.nav_button(ui, page));
+                    let current = self.query.trim().is_empty() && self.page == page;
+                    let clicked = ui.with_theme(nav_theme, |ui| {
+                        ui.button("")
+                            .w_fill()
+                            .ghost()
+                            .aria_label(page.title())
+                            .when(current, |button| button.aria_description("当前分类"))
+                            .clicked()
+                    });
                     if clicked && !composing {
                         self.page = page;
                         self.query.clear();
@@ -771,11 +789,13 @@ impl Panel {
                     if self.page == page {
                         selected = top;
                     }
+                    let y = top;
                     top += height + gap;
-                }
-                // 只移动底色，按钮的命中位置不跟着变。缩放和折叠组标题时直接对齐新布局。
+                    (page, y)
+                });
+                // 按钮先接收点击，再画移动底色和文字，避免选中底色覆盖字形。
                 if self.query.trim().is_empty() {
-                    let y = ui.key((compact, height.to_bits()), |ui| {
+                    let y = ui.key((compact, show_dividers, height.to_bits()), |ui| {
                         chrome::selection_position(ui, selected, top)
                     });
                     ui.row()
@@ -786,42 +806,34 @@ impl Panel {
                         .rounded(7)
                         .bg(colors.brand.alpha(0.14));
                 }
+                for (page, y) in pages {
+                    self.nav_label(ui, page, y, height);
+                }
             });
         });
     }
 
-    fn nav_button(&self, ui: &mut Ui<'_>, page: Page) -> bool {
+    fn nav_label(&self, ui: &mut Ui<'_>, page: Page, y: f32, height: f32) {
         let colors = Palette::get(ui);
-        let height = ui.theme().control_height;
         let selected = self.query.trim().is_empty() && self.page == page;
-        let name = page.title();
-        ui.stack().w_fill().h(height).children(|ui| {
-            let clicked = ui
-                .button("")
-                .w_fill()
-                .ghost()
-                .aria_label(name)
-                .when(selected, |button| button.aria_description("当前分类"))
-                .clicked();
-            ui.row()
-                .fill()
-                .items_center()
-                .pl(10)
-                .pr(3)
-                .gap(10)
-                .children(|ui| {
-                    let color = if selected { colors.brand } else { colors.muted };
-                    page.icon()
-                        .show_sized(ui, color, (ui.theme().font_size + 4.).min(22.));
-                    ui.text(name)
-                        .text_size(OPTION_SIZE)
-                        .truncate()
-                        .when(selected, |label| {
-                            label.font_semibold().text_color(colors.brand)
-                        });
-                });
-            clicked
-        })
+        ui.row()
+            .absolute()
+            .inset_x(0)
+            .top(y)
+            .h(height)
+            .items_center()
+            .pl(10)
+            .pr(3)
+            .gap(10)
+            .children(|ui| {
+                let color = if selected { colors.brand } else { colors.muted };
+                page.icon()
+                    .show_sized(ui, color, (ui.theme().font_size + 4.).min(22.));
+                ui.text(page.title())
+                    .text_size(OPTION_SIZE)
+                    .truncate()
+                    .when(selected, |label| label.text_color(colors.brand));
+            });
     }
 
     fn matches(&self, draft: &Draft, map: &Keymap) -> Vec<(&'static str, Target)> {
@@ -842,7 +854,7 @@ impl Panel {
             ("等宽字体", "代码 源码 monospace font", Target::MonoFont),
             (
                 "正文字号",
-                "字体 文字 大小 字体大小 阅读 编辑 字号与缩放 font size",
+                "字体 文字 大小 字体大小 阅读 编辑 字号与缩放 正文预览 字体预览 font size",
                 Target::Size,
             ),
             (
@@ -864,6 +876,11 @@ impl Panel {
                 "回车延续列表和引用",
                 "打开与输入 自动续写 任务列表 有序列表 无序列表 enter",
                 Target::ContinueLists,
+            ),
+            (
+                "显示文件名",
+                "正文排版 文稿标题 内联标题 双击 重命名 文件名 title",
+                Target::ShowFileTitle,
             ),
             (
                 "正文宽度",
@@ -903,13 +920,13 @@ impl Panel {
                 Target::TrashDirectory,
             ),
             (
-                "截图保存位置",
-                "随文稿存放 assets 粘贴截图 绝对路径 相对路径",
+                "图片保存位置",
+                "随文稿存放 assets 粘贴图片 粘贴截图 截图保存位置 绝对路径 相对路径",
                 Target::Location,
             ),
             (
                 "统一目录",
-                "粘贴截图 保存位置 路径 选择文件夹",
+                "粘贴图片 粘贴截图 保存位置 路径 选择文件夹",
                 Target::Directory,
             ),
             (
@@ -951,7 +968,7 @@ impl Panel {
                 Target::License,
             ),
         ] {
-            if !target.page().title().contains(&term)
+            if !target.page().matches_title(&term)
                 && !label.to_lowercase().contains(&term)
                 && !words.contains(&term)
             {
@@ -960,7 +977,7 @@ impl Panel {
             // 选项隐藏时，跳到能重新启用它的控件。
             let item = match target {
                 Target::Directory if draft.images.location == Location::Assets => {
-                    ("截图保存位置", Target::Location)
+                    ("图片保存位置", Target::Location)
                 }
                 Target::Interval | Target::Lifetime if !draft.history.enabled => {
                     ("历史版本 · 保留方式", Target::History)

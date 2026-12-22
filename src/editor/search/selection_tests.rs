@@ -4,8 +4,9 @@ use std::time::Duration;
 use cpui::accesskit::Toggled;
 use cpui::{Key, Shortcut, TextScale};
 use cpui_test::{Harness, Role, Setup};
+use tempfile::tempdir;
 
-use crate::app::Fenlune;
+use crate::app::{Fenlune, config};
 use crate::editor::View;
 use crate::style::{self, LineSpacing};
 use crate::tests::{SettledInput, draft};
@@ -322,6 +323,36 @@ fn case_insensitive_single_replace_expands_source_range_and_skips_inserted_match
     assert_eq!(h.app.source(), "前 新Straße Straße straße 后");
     h.click_and_settle(Role::Button, "替换");
     assert_eq!(h.app.source(), "前 新Straße 新Straße straße 后");
+}
+
+#[test]
+fn replace_keeps_the_current_match_visible_above_the_footer_in_a_short_window() {
+    for (scale, size) in [(1.5, 16), (2., 16), (2.25, 16), (2.25, 24)] {
+        let dir = tempdir().unwrap();
+        config::seed(dir.path(), serde_json::json!({"font_size": size}));
+        let mut app = Fenlune::with_draft();
+        app.restore_local(dir.path());
+        let setup = Setup::new()
+            .size(440, 300)
+            .theme(style::light())
+            .fonts(style::fonts());
+        let mut h = Harness::with(setup, app);
+        h.ctx.set_text_scale(TextScale::Fixed(scale));
+        h.type_and_settle("湖边\n\n岸边\n\n今晚有月亮。\n\n船已经靠岸。");
+        h.shortcut_and_settle(Shortcut::command('h'));
+        h.type_and_settle("月亮");
+        let replacement = h.get(Role::TextInput, "替换为").rect();
+        let status = h.get(Role::Label, "未保存").rect();
+        let line = h.get(Role::MultilineTextInput, "当前段落").rect();
+        assert!(
+            replacement.bottom() < line.y && line.bottom() <= status.y,
+            "{scale} {size} {replacement:?} {line:?} {status:?}"
+        );
+        h.click_and_settle(Role::TextInput, "替换为");
+        h.type_and_settle("星星");
+        h.click_and_settle(Role::Button, "替换");
+        assert!(h.app.source().contains("今晚有星星。"));
+    }
 }
 
 #[test]

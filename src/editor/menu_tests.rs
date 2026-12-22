@@ -146,7 +146,7 @@ fn title_menu_keeps_edits_in_the_name_until_confirmation() {
     h.ctx.set_locale(style::locale());
     h.type_and_settle("保留正文");
     let original = h.app.fenlune.tabs.current().title().to_owned();
-    h.click(Role::TextInput, "文件名");
+    h.double_click(Role::Label, "文件名");
     h.key(Key::SelectAll);
     h.type_text("临时名称");
     let open = |h: &mut Harness<PasteSample>| {
@@ -183,15 +183,97 @@ fn title_menu_keeps_edits_in_the_name_until_confirmation() {
     );
     h.key_and_settle(Key::Escape);
     assert_eq!(
-        h.get(Role::TextInput, "文件名").node.value(),
+        h.get(Role::Label, "文件名").node.value(),
         Some(original.as_str())
     );
     assert_eq!(h.app.source(), "保留正文");
 }
 
 #[test]
+fn narrow_context_submenus_leave_the_parent_actions_visible() {
+    let setup = Setup::new()
+        .size(440, 300)
+        .theme(style::dark())
+        .fonts(style::fonts());
+    let mut h = Harness::with(setup, Fenlune::with_draft());
+    h.ctx.set_locale(style::locale());
+    h.type_and_settle("清风徐来，水波不兴。");
+    for (width, height, scale) in [
+        (440, 300, 1.),
+        (440, 520, 1.5),
+        (596, 400, 1.25),
+        (680, 520, 2.),
+    ] {
+        h.resize(width, height);
+        h.ctx.set_text_scale(TextScale::Fixed(scale));
+        h.settle();
+        let field = h.get(Role::MultilineTextInput, "当前段落").rect();
+        for x in [
+            32.,
+            68.,
+            112.,
+            143.,
+            220.,
+            265.,
+            320.,
+            353.,
+            field.right() - 5.,
+        ] {
+            for (group, item) in [("段落", "引用"), ("插入", "分隔线"), ("格式", "高亮")]
+            {
+                h.secondary_click_at((x, field.y + 8.));
+                let initial = h.only(Role::Menu).rect();
+                h.settle();
+                let parent = h.only(Role::Menu).rect();
+                assert_eq!(initial, parent, "菜单出现后发生位移 {scale} {x}");
+                let first = h.get(Role::MenuItem, "剪切").rect();
+                let last = h.get(Role::MenuItem, "格式").rect();
+                assert!(
+                    parent.x >= 0. && parent.right() <= width as f32,
+                    "{x} {parent:?}"
+                );
+                assert!(
+                    first.y >= parent.y && last.bottom() <= parent.bottom(),
+                    "{parent:?}"
+                );
+                h.click_and_settle(Role::MenuItem, group);
+                let child = h.get(Role::MenuItem, item).rect();
+                if parent.w + child.w + 16. <= width as f32 {
+                    assert!(
+                        parent.right() <= child.x || child.right() <= parent.x,
+                        "{width} {scale} {x} {group} {parent:?} {child:?}"
+                    );
+                }
+                h.key_and_settle(Key::Escape);
+                assert!(h.find(Role::MenuItem, item).is_none(), "{x} {group}");
+                assert_eq!(h.only(Role::Menu).rect(), parent);
+                h.key_and_settle(Key::Escape);
+                assert!(h.all(Role::Menu).is_empty());
+            }
+        }
+    }
+}
+
+#[test]
+fn clicking_outside_the_repositioned_context_menu_dismisses_it() {
+    let mut h = draft("清风徐来，水波不兴。");
+    h.resize(440, 300);
+    h.settle();
+    let field = h.get(Role::MultilineTextInput, "当前段落").rect();
+    h.secondary_click_at((143., field.y + 8.));
+    h.settle();
+    let panel = h.only(Role::Menu).rect();
+    let outside = (152., field.y + 10.);
+    assert!(!panel.contains(outside.0, outside.1), "{panel:?}");
+    h.click_at(outside);
+    h.settle();
+    assert!(h.all(Role::Menu).is_empty());
+    assert_eq!(h.app.source(), "清风徐来，水波不兴。");
+}
+
+#[test]
 fn submenus_are_reachable_in_a_small_window() {
-    for scale in [1., 1.5] {
+    for scale in [1., 1.5, 2.25] {
         let setup = Setup::new()
             .size(440, 300)
             .theme(style::light())
@@ -206,26 +288,23 @@ fn submenus_are_reachable_in_a_small_window() {
             let rect = h.get(Role::MultilineTextInput, "当前段落").rect();
             h.secondary_click_at((rect.x + 76., rect.y + 8.));
             h.settle();
+            let last = h.get(Role::MenuItem, "格式").rect();
+            assert!(last.bottom() <= 300., "{scale} {last:?}");
             h.click_and_settle(Role::MenuItem, group);
             assert!(h.find(Role::MenuItem, "插入链接").is_none());
-            if h.get(Role::MenuItem, item).rect().bottom() > 300. {
-                let first = match group {
-                    "段落" => "任务列表",
-                    "插入" => "插入表格",
-                    _ => "粗体",
-                };
-                h.scroll_at(h.get(Role::MenuItem, first).center(), 0., 900.);
-                h.settle();
-            }
-            let item = h.get(Role::MenuItem, item).rect();
+            let bounds = h.get(Role::MenuItem, item).rect();
             assert!(
-                item.x >= 0. && item.right() <= 440. && item.y >= 0. && item.bottom() <= 300.,
-                "{item:?}"
+                bounds.x >= 0.
+                    && bounds.right() <= 440.
+                    && bounds.y >= 0.
+                    && bounds.bottom() <= 300.,
+                "{scale} {group} {bounds:?}"
             );
-            h.key_and_settle(Key::Escape);
-            h.key_and_settle(Key::Escape);
-            assert_eq!(h.app.source(), before);
+            h.click_and_settle(Role::MenuItem, item);
             assert!(h.all(Role::Menu).is_empty());
+            assert_ne!(h.app.source(), before, "{scale} {item}");
+            h.key_and_settle(Key::Undo);
+            assert_eq!(h.app.source(), before);
         }
     }
 }
@@ -236,12 +315,12 @@ fn every_paragraph_command_changes_the_target_once() {
         ("无序列表", "甲乙", "- 甲乙"),
         ("有序列表", "甲乙", "1. 甲乙"),
         ("任务列表", "甲乙", "- [ ] 甲乙"),
-        ("1级标题", "甲乙", "# 甲乙"),
-        ("2级标题", "甲乙", "## 甲乙"),
-        ("3级标题", "甲乙", "### 甲乙"),
-        ("4级标题", "甲乙", "#### 甲乙"),
-        ("5级标题", "甲乙", "##### 甲乙"),
-        ("6级标题", "甲乙", "###### 甲乙"),
+        ("一级标题", "甲乙", "# 甲乙"),
+        ("二级标题", "甲乙", "## 甲乙"),
+        ("三级标题", "甲乙", "### 甲乙"),
+        ("四级标题", "甲乙", "#### 甲乙"),
+        ("五级标题", "甲乙", "##### 甲乙"),
+        ("六级标题", "甲乙", "###### 甲乙"),
         ("正文", "## 甲乙", "甲乙"),
         ("引用", "甲乙", "> 甲乙"),
     ] {
@@ -289,7 +368,7 @@ fn right_click_on_another_paragraph_targets_only_that_paragraph() {
     h.secondary_click_at(point);
     h.settle();
     h.click_and_settle(Role::MenuItem, "段落");
-    h.click_and_settle(Role::MenuItem, "3级标题");
+    h.click_and_settle(Role::MenuItem, "三级标题");
     assert_eq!(h.app.source(), "### 首段\n\n末段");
     h.key(Key::Undo);
     assert_eq!(h.app.source(), "首段\n\n末段");
@@ -658,7 +737,7 @@ fn editor_shortcuts_are_inactive_outside_body_input() {
         let mut h = draft(original);
         match field {
             "文件名" => {
-                h.click(Role::TextInput, "文件名");
+                h.double_click(Role::Label, "文件名");
             }
             "查找" => {
                 h.shortcut(Shortcut::command('f'));

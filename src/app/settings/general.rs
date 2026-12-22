@@ -1,12 +1,12 @@
 use std::path::Path;
 
-use cpui::{Appearance, Theme, Ui};
+use cpui::{Appearance, Response, Theme, Ui};
 
 use crate::app::versions;
 use crate::document::images::{Location, RemoteImages, Settings};
 use crate::editor::{EditorSettings, View};
 use crate::file::trash::{DeleteMethod, TrashSettings};
-use crate::style::{BodyWidth, Icon, LineSpacing, Palette, tooltip};
+use crate::style::{BODY, BodyWidth, Icon, LineSpacing, Palette, tooltip};
 use crate::workflow::Reveal;
 
 use super::store::{Look, MAX_FONT, MIN_FONT};
@@ -60,15 +60,18 @@ impl Panel {
         ui.row().h(21);
         heading(ui, "字号与缩放");
         group(ui, |ui| {
-            self.setting(
+            self.setting_row(
                 ui,
                 Target::Size,
                 "正文字号",
-                "调整编辑和阅读视图中的文字大小（像素）。",
+                "编辑和阅读字号（像素）。",
                 |ui| {
                     font_size(ui, &mut look.font_size);
                 },
             );
+            // 搜索定位到滑块下方的样文，窄窗口也能同时看到控件和预览。
+            let preview = font_preview(ui, look.font_size);
+            self.reveal(ui, Target::Size, &preview);
             divider(ui);
             self.setting(
                 ui,
@@ -84,7 +87,7 @@ impl Panel {
     }
 
     pub(super) fn image_settings(&mut self, ui: &mut Ui<'_>, images: &mut Settings) {
-        heading(ui, "粘贴截图");
+        heading(ui, "粘贴图片");
         group(ui, |ui| {
             self.location(ui, images);
             if images.location == Location::Shared {
@@ -94,7 +97,7 @@ impl Panel {
         });
         directory_note(
             ui,
-            "更改保存位置只影响新截图，已有图片和文稿中的路径保持不变。",
+            "更改保存位置只影响之后粘贴的图片，已有图片和文稿中的路径保持不变。",
         );
         ui.row().h(21);
         heading(ui, "加载与隐私");
@@ -226,6 +229,17 @@ impl Panel {
         group(ui, |ui| {
             self.setting(
                 ui,
+                Target::ShowFileTitle,
+                "显示文件名",
+                "在正文上方显示文件名，双击可重命名。隐藏后仍保留正文中的标题。",
+                |ui| {
+                    ui.switch(&mut editing.show_file_title, "")
+                        .aria_label("显示文件名");
+                },
+            );
+            divider(ui);
+            self.setting(
+                ui,
                 Target::BodyWidth,
                 "正文宽度",
                 "设置最大宽度。窗口较窄时，正文会随可用空间折行。",
@@ -271,16 +285,29 @@ impl Panel {
         hint: &str,
         control: impl FnOnce(&mut Ui<'_>),
     ) {
+        let row = self.setting_row(ui, target, title, hint, control);
+        self.reveal(ui, target, &row);
+    }
+
+    fn setting_row(
+        &self,
+        ui: &mut Ui<'_>,
+        target: Target,
+        title: &str,
+        hint: &str,
+        control: impl FnOnce(&mut Ui<'_>),
+    ) -> Response {
         let colors = Palette::get(ui);
         // 开关和短按钮不需要为下拉框预留空间，窄窗也能把操作留在说明右侧。
         let inline_width = match target {
             Target::WheelZoom
+            | Target::ShowFileTitle
             | Target::AutoPair
             | Target::ContinueLists
             | Target::ConfirmDelete => 180.,
             #[cfg(windows)]
             Target::CheckUpdate | Target::Update => 160.,
-            _ => 450.,
+            _ => super::INLINE_WIDTH,
         };
         let stacked = ui.available_width() < inline_width * ui.theme().text_scale;
         let highlight = ui.theme().selection;
@@ -314,23 +341,23 @@ impl Panel {
                 });
                 control(ui);
             });
-        self.reveal(ui, target, &row);
+        row
     }
 
     fn location(&mut self, ui: &mut Ui<'_>, images: &mut Settings) {
         let hint = match images.location {
-            Location::Shared => "截图保存到统一目录，文稿中使用绝对路径。",
-            Location::Assets => "截图保存到文稿旁的 assets 文件夹，文稿中使用相对路径。",
+            Location::Shared => "图片保存到统一目录，文稿中使用绝对路径。",
+            Location::Assets => "图片保存到文稿旁的 assets 文件夹，文稿中使用相对路径。",
         };
         let options = [
             (Location::Shared, "统一目录"),
             (Location::Assets, "随文稿存放"),
         ];
-        self.setting(ui, Target::Location, "截图保存位置", hint, |ui| {
+        self.setting(ui, Target::Location, "图片保存位置", hint, |ui| {
             let width = (154. * ui.theme().text_scale).min(ui.available_width());
             ui.select(&mut images.location, &options)
                 .w(width)
-                .aria_label("截图保存位置");
+                .aria_label("图片保存位置");
         });
     }
 
@@ -340,14 +367,14 @@ impl Panel {
             ui,
             Target::Directory,
             "统一目录",
-            "截图",
+            "图片",
             images.shared(),
             |ui| {
                 browse = ui.button("选择文件夹…").outline().clicked();
             },
         );
         if browse {
-            self.pick_directory(ui, super::PICKER, "选择截图目录", images.shared());
+            self.pick_directory(ui, super::PICKER, "选择图片目录", images.shared());
         }
     }
 
@@ -430,6 +457,34 @@ fn theme(ui: &mut Ui<'_>, selected: &mut Appearance) {
                 tabs.item(Appearance::System, "跟随系统").icon(&system);
             });
     });
+}
+
+fn font_preview(ui: &mut Ui<'_>, size: i32) -> Response {
+    let colors = Palette::get(ui);
+    let (caption, sample) = if ui.available_width() < super::INLINE_WIDTH * ui.theme().text_scale {
+        ("预览", "清风 Aa 12")
+    } else {
+        ("正文预览", "清风徐来，水波不兴。  Aa 0123")
+    };
+    let (_, preview) = ui
+        .row()
+        .w_fill()
+        .items_center()
+        .gap(16)
+        .px(12)
+        .py(10)
+        .mb(12)
+        .rounded(6)
+        .bg(colors.paper)
+        .children_with_response(|ui| {
+            ui.text(caption)
+                .text_size(HINT_SIZE)
+                .text_color(colors.muted);
+            ui.with_theme(ui.theme().with_font_size(size), |ui| {
+                ui.text(sample).font(BODY).w_fill().line_clamp(2);
+            });
+        });
+    preview
 }
 
 fn font_size(ui: &mut Ui<'_>, value: &mut i32) {

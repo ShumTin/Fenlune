@@ -97,8 +97,7 @@ pub(super) fn line_end(
     Some(caret)
 }
 
-pub(super) fn draw_caret(ui: &mut Ui<'_>, field: &Response, caret: Rect) {
-    ui.set_ime_caret(field, caret);
+pub(super) fn draw_caret(ui: &mut Ui<'_>, caret: Rect) {
     let color = ui.theme().accent;
     let height = line_metrics(ui).0;
     ui.column()

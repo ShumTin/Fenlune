@@ -110,6 +110,7 @@ impl View {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct EditorSettings {
     pub default_view: View,
+    pub show_file_title: bool,
     pub auto_pair: bool,
     pub continue_lists: bool,
     pub layout: PageLayout,
@@ -119,6 +120,7 @@ impl Default for EditorSettings {
     fn default() -> Self {
         Self {
             default_view: View::default(),
+            show_file_title: true,
             auto_pair: true,
             continue_lists: true,
             layout: PageLayout::default(),
@@ -835,8 +837,8 @@ impl Editor {
         if matches!(self.view, View::Read | View::Split) {
             let index = reader.block_at(selection.caret);
             let list = page(ui, reader, limit, |ui, row| {
-                if row == 0 && self.view == View::Read {
-                    title.show_reading(ui, limit);
+                if row == 0 && self.view == View::Read && self.settings.show_file_title {
+                    title.show(ui, limit);
                 }
                 let link =
                     reader.blocks[row].show(ui, self.settings.layout.spacing, |ui, picture| {
@@ -957,10 +959,8 @@ impl Editor {
         };
         let (input, area) = pane.children_with_response(|ui| {
             source_area(ui, limit, pane_width, |ui| {
-                match self.view {
-                    View::Source => title.show(ui, limit),
-                    View::Split => title.show_reading(ui, limit),
-                    View::Live | View::Read => {}
+                if self.view.shows_source() && self.settings.show_file_title {
+                    title.show(ui, limit);
                 }
                 self.view.source_stack(ui, |ui| {
                     if windowed {

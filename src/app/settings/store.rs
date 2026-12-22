@@ -58,6 +58,7 @@ pub(super) fn preferences(
     };
     let editor = EditorSettings {
         default_view: data.default_view,
+        show_file_title: data.show_file_title,
         auto_pair: data.auto_pair,
         continue_lists: data.continue_lists,
         layout: PageLayout {
@@ -139,6 +140,9 @@ pub(super) fn save_editor(
     config::update(root, |data| {
         if settings.default_view != previous.default_view {
             data.default_view = settings.default_view;
+        }
+        if settings.show_file_title != previous.show_file_title {
+            data.show_file_title = settings.show_file_title;
         }
         if settings.auto_pair != previous.auto_pair {
             data.auto_pair = settings.auto_pair;

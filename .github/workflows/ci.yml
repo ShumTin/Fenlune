@@ -49,6 +49,10 @@ jobs:
               raise SystemExit("第三方声明已过期，请在仓库根目录运行 python -B packaging/windows/notices.py")
           '@ | python -B -
 
+      - name: 验证安装载荷取自当前构建
+        working-directory: packaging/windows
+        run: python -B -m unittest test_package
+
       - name: 运行工作区测试
         run: cargo test --workspace --locked
 

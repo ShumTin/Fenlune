@@ -16,8 +16,8 @@ use crate::tests::SettledInput;
 use super::{Look, MIN, minimum_window, panel, search_settings, window_id};
 
 const APPEARANCE: &str = "恢复外观默认值";
-const FILES: &str = "恢复文件管理默认值";
-const IMAGES: &str = "恢复图片与截图默认值";
+const FILES: &str = "恢复文件与链接默认值";
+const IMAGES: &str = "恢复图片默认值";
 const HISTORY: &str = "恢复历史版本默认值";
 
 fn reset_buttons(h: &Harness<Fenlune>) -> Vec<String> {
@@ -78,7 +78,7 @@ fn each_page_resets_only_its_preferences_and_leaves_files_and_registration_alone
     assert!(!reopened.app.preferences.history.enabled);
     assert_eq!(reopened.app.tabs.trash.method, DeleteMethod::Permanent);
 
-    h.click_and_settle(Role::Button, "图片与截图");
+    h.click_and_settle(Role::Button, "图片");
     assert!(h.find(Role::Button, "选择文件夹…").is_none());
     h.click_and_settle(Role::Button, IMAGES);
     let reopened = panel(root);
@@ -89,7 +89,7 @@ fn each_page_resets_only_its_preferences_and_leaves_files_and_registration_alone
     );
     assert!(!reopened.app.preferences.history.enabled);
 
-    h.click_and_settle(Role::Button, "文件管理");
+    h.click_and_settle(Role::Button, "文件与链接");
     #[cfg(windows)]
     let registration = h.app.preferences.panel.association.clone();
     h.click_and_settle(Role::Button, FILES);
@@ -149,8 +149,8 @@ fn reset_stays_on_its_page_at_minimum_size_and_search_and_about_have_none() {
         minimum_window(&mut h, scale);
         for (page, reset) in [
             ("外观", APPEARANCE),
-            ("文件管理", FILES),
-            ("图片与截图", IMAGES),
+            ("文件与链接", FILES),
+            ("图片", IMAGES),
             ("历史版本", HISTORY),
             ("编辑器", "恢复编辑器默认值"),
             ("快捷键", "恢复快捷键默认值"),
@@ -185,7 +185,7 @@ fn reset_stays_on_its_page_at_minimum_size_and_search_and_about_have_none() {
             assert!(!h.app.tabs.trash.confirm);
         }
         assert_eq!(h.app.tabs.editing, EditorSettings::default());
-        h.click_and_settle(Role::Button, "文件管理");
+        h.click_and_settle(Role::Button, "文件与链接");
         h.click_and_settle(Role::Button, FILES);
         assert!(h.app.tabs.trash.confirm);
         assert!(reset_buttons(&h).is_empty());
@@ -206,7 +206,7 @@ fn a_blocked_default_trash_folder_only_prevents_resetting_file_preferences() {
     let mut h = panel(root);
     h.click_and_settle(Role::Button, APPEARANCE);
     assert_eq!(panel(root).app.preferences.look, Look::default());
-    h.click_and_settle(Role::Button, "文件管理");
+    h.click_and_settle(Role::Button, "文件与链接");
     let before = fs::read(root.join("settings.json")).unwrap();
     h.click_and_settle(Role::Button, FILES);
     assert_eq!(reset_buttons(&h), [FILES]);
@@ -228,8 +228,8 @@ fn unreadable_json_does_not_reset_any_preferences() {
     fs::write(&json, [255, 254]).unwrap();
     for (page, reset) in [
         ("外观", APPEARANCE),
-        ("图片与截图", IMAGES),
-        ("文件管理", FILES),
+        ("图片", IMAGES),
+        ("文件与链接", FILES),
     ] {
         h.click_and_settle(Role::Button, page);
         h.click_and_settle(Role::Button, reset);

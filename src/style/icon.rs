@@ -29,7 +29,7 @@ impl<T> IconButton<T> {
     // 侧栏图标加大两像素。大字模式下按钮也要完整放进标题栏和底栏。
     pub fn sidebar_size(&mut self) {
         self.height = self.height.min(30.);
-        self.font_size = (self.font_size + 2.).min(self.height - 4.);
+        self.font_size += 2.;
     }
 }
 
@@ -39,7 +39,8 @@ impl<T: Display> Widget for IconButton<T> {
         let theme = Theme {
             spacing: 0.,
             control_height: self.height,
-            font_size: self.font_size,
+            // 图标槽比字号宽 2 像素，固定尺寸按钮的四边仍需各留至少 2 像素。
+            font_size: self.font_size.min(self.height - 6.),
             ..ui.theme()
         };
         let response = ui.with_theme(theme, |ui| {

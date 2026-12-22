@@ -1,12 +1,12 @@
 use std::path::{Path, PathBuf};
 
-use cpui::{App, AppControl, Appearance, Frame, Key, Rect, Ui, Waker, Window};
+use cpui::{App, AppControl, Appearance, Font, Frame, Key, Rect, Ui, Waker, Window};
 
 use crate::chrome::{self, SidebarLayout, TitleAction};
 use crate::editor::title::{FileTitle, TitleState};
 use crate::editor::{EditCommand, Editor, Gallery, ImageAction, ImageCache, PageMetrics, View};
-use crate::sidebar::{FOOTER, FileAction, Section, SideAction, Sidebar, Splitter};
-use crate::style::{Icon, Palette, ease_out, popup};
+use crate::sidebar::{FileAction, Section, SideAction, Sidebar, Splitter};
+use crate::style::{Icon, Palette, STATUS_SIZE, ease_out, footer_height, popup, text_metrics};
 use crate::tabs::{Tab, Tabs};
 use crate::workflow::{self, CloseTarget, Flow};
 
@@ -32,9 +32,39 @@ mod welcome;
 mod window;
 
 const NARROW: f32 = 700.0;
+const STATUS_GAP: f32 = 10.;
+const TOOLBAR_HEIGHT: f32 = 44.;
 pub(crate) const INITIAL_SIZE: (f32, f32) = (1100., 780.);
 pub(crate) const MIN_WINDOW_WIDTH: f32 = 440.;
 pub(crate) const MIN_WINDOW_HEIGHT: f32 = 300.;
+
+fn document_stats(ui: &mut Ui<'_>, tab: &Tab, state: &str, room: f32) {
+    let font = Font::ui(ui.theme().text_size(STATUS_SIZE));
+    let width = |text: &str| ui.font_system().measure(font, text).ceil();
+    let count = format!("{} 字", tab.characters);
+    let ending = tab.document.line_ending();
+    // 保存状态、弹性空白、字数和换行方式之间有三处间距。放不下时优先显示保存警告。
+    let free = room - width(state) - width(&count) - width(ending) - 3. * STATUS_GAP;
+    if free < 0. {
+        return;
+    }
+    let encoding = tab.document.encoding();
+    let location = free - width(encoding) - 2. * STATUS_GAP;
+    let position = if location > 0. {
+        let (row, col) = tab.position(tab.editor.caret());
+        let text = format!("行 {row}，列 {col}");
+        (width(&text) <= location).then_some(text)
+    } else {
+        None
+    };
+    ui.spacer();
+    ui.text(count);
+    if let Some(text) = position {
+        ui.text(text);
+        ui.text(encoding);
+    }
+    ui.text(ending);
+}
 
 enum DocumentAction {
     Edit(EditCommand),
@@ -231,10 +261,11 @@ impl Fenlune {
         );
         let line = Palette::get(ui).line;
         ui.row().w_fill().h(1).bg(line);
+        let height = footer_height(ui) - 1.;
         let trash = ui
             .row()
             .w_fill()
-            .h(FOOTER - 1.)
+            .h(height)
             .px(10)
             .items_center()
             .children(|ui| {
@@ -303,48 +334,50 @@ impl Fenlune {
         let colors = Palette::get(ui);
         let width = ui.available_width();
         // 齿轮随侧栏滑出后才移到状态栏，先逐渐为它让出空间。
-        let reserved = if reveal > 0. {
-            ((ui.theme().control_height_sm.min(30.) + 10.) * (1. - reveal)).round()
-        } else {
-            0.
-        };
-        let height = if self.delivery.busy() {
-            (ui.theme().control_height_sm + 6.).max(31.)
-        } else {
-            31.
-        };
+        let gear = ((ui.theme().control_height_sm.min(30.) + STATUS_GAP) * (1. - reveal)).round();
+        let reserved = if reveal > 0. { gear } else { 0. };
+        let mut height = footer_height(ui) - 1.;
+        if self.delivery.busy() {
+            height = height.max(ui.theme().control_height_sm + 6.);
+        }
         ui.row().w_fill().h(1).bg(colors.line);
         ui.row()
             .w_fill()
             .h(height)
             .pl(12. + reserved)
             .pr(12)
-            .gap(10)
+            .gap(STATUS_GAP)
             .items_center()
-            .text_size(12)
+            .text_size(STATUS_SIZE)
             .text_color(colors.muted)
             .children(|ui| {
                 if reveal == 0. {
                     self.settings(ui);
                 }
                 let tab = self.tabs.current();
+                let failure = self
+                    .recovery
+                    .as_ref()
+                    .filter(|r| tab.dirty_indicator && r.failed(tab.id));
+                let state = if failure.is_some() {
+                    "草稿备份失败，请手动保存"
+                } else if tab.dirty_indicator {
+                    "未保存"
+                } else if tab.document.path.is_none() {
+                    "新文稿"
+                } else {
+                    "已保存"
+                };
                 if tab.dirty_indicator {
                     ui.row().gap(6).items_center().children(|ui| {
                         ui.column().w(7).h(7).rounded_full().bg(colors.dirty);
-                        if let Some(recovery) = self.recovery.as_ref().filter(|r| r.failed(tab.id))
-                        {
-                            let label = ui.text("草稿备份失败，请手动保存").response();
-                            if let Some(dir) = recovery.directory() {
-                                crate::style::tooltip(ui, &label, dir.display());
-                            }
-                        } else {
-                            ui.text("未保存");
+                        let label = ui.text(state).truncate().response();
+                        if let Some(dir) = failure.and_then(Recovery::directory) {
+                            crate::style::tooltip(ui, &label, dir.display());
                         }
                     });
-                } else if tab.document.path.is_none() {
-                    ui.text("新文稿");
                 } else {
-                    ui.text("已保存");
+                    ui.text(state);
                 }
                 if self.delivery.visible() {
                     if self.delivery.status(ui) && !tab.is_start() {
@@ -352,36 +385,44 @@ impl Fenlune {
                     }
                     return;
                 }
-                ui.spacer();
-                ui.text(format_args!("{} 字", tab.characters));
-                if width >= 475. {
-                    let (row, col) = tab.position(tab.editor.caret());
-                    ui.text(format_args!("行 {row}，列 {col}"));
-                    ui.text(tab.document.encoding());
-                }
-                ui.text(tab.document.line_ending());
+                let dot = if tab.dirty_indicator { 13. } else { 0. };
+                let room = width - 24. - gear - dot;
+                document_stats(ui, tab, state, room);
             });
     }
 
     fn editor_controls(&mut self, ui: &mut Ui<'_>, previous: View) {
         let blocked = self.blocked();
         let line = Palette::get(ui).line;
-        ui.column().w_fill().h(44).disabled(blocked).children(|ui| {
-            let directions = self.navigation.directions(&self.tabs);
-            let tab = self.tabs.current_mut();
-            if let Some(command) = tab.editor.toolbar(ui, &tab.document, directions) {
-                self.pending = Some(DocumentAction::Title(TitleAction::File(command)));
-            }
-            if tab.editor.view != previous && editing(ui) {
-                self.pending = Some(DocumentAction::View(tab.editor.view));
-                tab.editor.view = previous;
-            }
-        });
+        ui.column()
+            .w_fill()
+            .h(TOOLBAR_HEIGHT)
+            .disabled(blocked)
+            .children(|ui| {
+                let directions = self.navigation.directions(&self.tabs);
+                let tab = self.tabs.current_mut();
+                if let Some(command) = tab.editor.toolbar(ui, &tab.document, directions) {
+                    self.pending = Some(DocumentAction::Title(TitleAction::File(command)));
+                }
+                if tab.editor.view != previous && editing(ui) {
+                    self.pending = Some(DocumentAction::View(tab.editor.view));
+                    tab.editor.view = previous;
+                }
+            });
         ui.row().w_fill().h(1).bg(line);
         let tab = self.tabs.current_mut();
         ui.key(("search", tab.id), |ui| {
             tab.editor
-                .search_bar(ui, &tab.document.source, tab.revision);
+                .search_bar(ui, &tab.document.source, tab.revision, |ui| {
+                    // 扣除标题栏、工具栏、状态栏和两条分隔线，至少保留一行命中正文。
+                    let body = ui.theme().with_font_size(self.preferences.look.font_size);
+                    ui.window_size().1
+                        - chrome::HEIGHT
+                        - TOOLBAR_HEIGHT
+                        - footer_height(ui)
+                        - 2.
+                        - text_metrics(ui, body.font_size).1
+                });
         });
     }
 

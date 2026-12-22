@@ -74,20 +74,20 @@ fn mute_persists_independently_of_deletion_and_resets_without_changing_the_assoc
         h.ctx.set_windows(window_id(), &[Window::MAIN, window_id()]);
         h.resize(SIZE.0, SIZE.1);
         h.settle();
-        h.click_and_settle(Role::Button, "文件管理");
+        h.click_and_settle(Role::Button, "文件与链接");
         let panel = &mut h.app.preferences.panel;
         panel.association = Some(Ok(Status::Registered));
         panel.default_app.check = Check::Other;
         h.frame();
         h.get(Role::Button, "设为默认");
-        h.click_and_settle(Role::Button, "恢复文件管理默认值");
+        h.click_and_settle(Role::Button, "恢复文件与链接默认值");
         assert_eq!(config::saved(dir.path())["hide_default_prompt"], false);
         assert_eq!(config::saved(dir.path())["font_size"], 18);
         assert_eq!(
             h.app.preferences.panel.association,
             Some(Ok(Status::Registered))
         );
-        assert!(h.find(Role::Button, "恢复文件管理默认值").is_none());
+        assert!(h.find(Role::Button, "恢复文件与链接默认值").is_none());
         let mut h = Harness::new(startup(dir.path(), Ok(false)));
         h.settle();
         h.get(Role::Button, "不再询问");

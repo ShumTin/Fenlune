@@ -186,7 +186,7 @@ fn a_renamed_recovery_keeps_its_new_title_and_image_directory_across_another_exi
     drop(h);
 
     let mut h = restore(root);
-    h.click(Role::TextInput, "文件名");
+    h.double_click(Role::Label, "文件名");
     h.key(Key::SelectAll);
     h.type_text("改名.二稿");
     h.key(Key::Enter);
@@ -580,7 +580,7 @@ fn title_changes_update_the_copy_and_undo_to_clean_retires_it() {
     h.type_text("写完再改名");
     checkpoint(&mut h);
     wait_for_writer(&mut h);
-    h.click(Role::TextInput, "文件名");
+    h.double_click(Role::Label, "文件名");
     h.key(Key::SelectAll);
     h.type_text("月光.草稿");
     h.key(Key::Enter);

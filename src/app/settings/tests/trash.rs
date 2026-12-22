@@ -16,7 +16,7 @@ fn opening_a_missing_trash_directory_reports_the_path_and_allows_retry() {
     let mut h = panel(root.path());
     let missing = root.path().join("已移走");
     h.app.tabs.trash.directory = Some(missing.clone());
-    h.click_and_settle(Role::Button, "文件管理");
+    h.click_and_settle(Role::Button, "文件与链接");
     let button = "打开回收站目录";
     assert!(!missing.exists());
     h.click(Role::Button, button);
@@ -77,11 +77,11 @@ fn trash_directory_is_ready_on_first_launch_and_changes_do_not_migrate_files() {
     let mut h = panel(&data);
     assert_eq!(h.app.tabs.trash.method, DeleteMethod::Fenlune);
     assert_eq!(h.app.tabs.trash.directory.as_ref(), Some(&chosen));
-    h.click_and_settle(Role::Button, "文件管理");
+    h.click_and_settle(Role::Button, "文件与链接");
     assert!(h.find(Role::Button, "恢复默认回收站目录").is_none());
     select_option(&mut h, "删除方式", "永久删除");
     assert_eq!(panel(&data).app.tabs.trash.method, DeleteMethod::Permanent);
-    h.click_and_settle(Role::Button, "恢复文件管理默认值");
+    h.click_and_settle(Role::Button, "恢复文件与链接默认值");
     let restored = panel(&data);
     assert_eq!(restored.app.tabs.trash.method, DeleteMethod::System);
     assert_eq!(restored.app.tabs.trash.directory.as_ref(), Some(&default));
@@ -98,7 +98,7 @@ fn trash_directory_is_ready_on_first_launch_and_changes_do_not_migrate_files() {
 fn confirmation_can_be_re_enabled_but_permanent_deletion_always_prompts() {
     let dir = tempdir().unwrap();
     let mut h = panel(dir.path());
-    h.click_and_settle(Role::Button, "文件管理");
+    h.click_and_settle(Role::Button, "文件与链接");
     assert!(h.app.tabs.trash.requires_confirmation());
     h.click_and_settle(Role::Switch, "删除前确认");
     assert!(!h.app.tabs.trash.requires_confirmation());
@@ -131,7 +131,7 @@ fn unusable_data_directory_or_config_does_not_redirect_trash_or_change_preferenc
     fs::write(&config, [255, 254]).unwrap();
     let mut h = panel(root.path());
     assert_eq!(h.app.tabs.trash.directory, None);
-    h.click_and_settle(Role::Button, "文件管理");
+    h.click_and_settle(Role::Button, "文件与链接");
     select_option(&mut h, "删除方式", "永久删除");
     assert_eq!(h.app.tabs.trash.method, DeleteMethod::System);
     assert_eq!(fs::read(&config).unwrap(), [255, 254]);

@@ -15,6 +15,35 @@ mod files;
 mod folders;
 
 #[test]
+fn long_path_hints_fit_beside_the_file_and_keep_the_full_accessible_path() {
+    let path = format!("笔记/{}正文.md", "沿途见闻/".repeat(72));
+    for (scale, theme) in [(1., style::light()), (2.25, style::dark())] {
+        let setup = Setup::new()
+            .size(440, 300)
+            .theme(theme)
+            .fonts(style::fonts());
+        let mut app = Fenlune::default();
+        app.sidebar.opened(Path::new(&path));
+        let mut h = Harness::with(setup, app);
+        h.ctx.set_text_scale(TextScale::Fixed(scale));
+        h.click_and_settle(Role::Button, "切换侧栏");
+        h.hover(Role::Link, "正文.md");
+        h.advance(Duration::from_millis(480));
+        h.settle();
+        let file = h.get(Role::Link, "正文.md");
+        assert_eq!(file.node.description(), Some(path.as_str()));
+        let tip = h.only(Role::Tooltip).rect();
+        let row = file.rect();
+        assert!(tip.x >= 0. && tip.right() <= 440., "{tip:?}");
+        assert!(tip.y >= 0. && tip.bottom() <= 300., "{tip:?}");
+        assert!(
+            tip.bottom() <= row.y || tip.y >= row.bottom(),
+            "{row:?} {tip:?}"
+        );
+    }
+}
+
+#[test]
 fn file_tips_follow_the_appearance_and_keep_normal_size_over_compact_rows() {
     let path = "notes/Fenlune/README.md";
     let fonts = FontSystem::new(&style::fonts()).unwrap();

@@ -1,10 +1,10 @@
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 
-use cpui::{Align, Key, Sizing, Ui};
+use cpui::{Align, Font, FontKind, FontSpec, Key, Sizing, TextAntialias, Ui};
 use cpui_render::{FontFamily, installed_fonts};
 
-use crate::style::{Families, Icon, Palette, popup, tooltip};
+use crate::style::{BODY, Families, Icon, Palette, metrics, popup, tooltip};
 
 use super::{Panel, Preferences, Target, divider, store};
 
@@ -46,6 +46,14 @@ impl Category {
         }
     }
 
+    fn kind(self) -> FontKind {
+        match self {
+            Self::Interface => FontKind::Ui,
+            Self::Body => BODY,
+            Self::Mono => FontKind::Mono,
+        }
+    }
+
     fn current(self, fonts: &Families) -> &str {
         match self {
             Self::Interface => &fonts.interface,
@@ -78,11 +86,20 @@ pub(super) struct Picker {
 
 impl Preferences {
     pub(in super::super) fn sync_fonts(&mut self, ui: &mut Ui<'_>) {
-        if self.applied_fonts != self.look.fonts {
-            self.applied_fonts = self.look.fonts.clone();
-            if self.applied_fonts.install(ui.font_system()).is_err() {
+        // 灰度抗锯齿避免小号中文笔画两侧的红蓝色边缘。
+        ui.set_text_antialias(TextAntialias::Grayscale);
+        let fonts = ui.font_system();
+        let (applied, revision) = self
+            .applied_fonts
+            .get_or_insert_with(|| (Families::default(), fonts.revision()));
+        // 窗口的字体系统重建后，即使设置没有变化也要重新应用。
+        if *applied != self.look.fonts || *revision != fonts.revision() {
+            if self.look.fonts.install(fonts).is_err() {
+                self.look.fonts.clone_from(applied);
                 ui.toast("无法加载所选字体，暂时沿用原字体").warning();
             } else {
+                applied.clone_from(&self.look.fonts);
+                *revision = fonts.revision();
                 ui.waker().wake();
             }
         }
@@ -102,6 +119,10 @@ impl Preferences {
         let choice = picker.show(ui, fonts);
         let dismissed = ui.dialog_dismissed(PICKER);
         if let Some(name) = choice {
+            if !name.is_empty() && FontSpec::Name(name.clone()).check().is_err() {
+                ui.toast("字体不可用，请选择其他本机字体").warning();
+                return;
+            }
             picker.category.apply(fonts, name);
         } else if !dismissed && ui.is_dialog_open(PICKER) {
             return;
@@ -121,32 +142,58 @@ impl Panel {
             let mut open = false;
             self.setting(ui, target, title, hint, |ui| {
                 let value = category.current(fonts);
-                let name = if value.is_empty() {
-                    category.default_name()
+                let (status, detail);
+                let (name, description) = if value.is_empty() {
+                    (category.default_name(), category.default_name())
+                } else if !ui.local(("font-available", value), || {
+                    FontSpec::Name(value.to_owned()).check().is_ok()
+                }) {
+                    // 长字体名会挤掉不可用提示，行内先说明回退方式，悬停和读屏保留完整名称。
+                    status = format!("字体不可用 · {}", category.default_name());
+                    detail = format!("{}（{value} 不可用）", category.default_name());
+                    (status.as_str(), detail.as_str())
                 } else {
-                    value
+                    (value, value)
                 };
-                let width = (224. * ui.theme().text_scale).min(ui.available_width());
-                let height = ui.theme().control_height;
+                let theme = ui.theme();
+                let room = ui.available_width();
+                let (width, align) = if room < super::INLINE_WIDTH * theme.text_scale {
+                    (room, Align::Start)
+                } else {
+                    (224. * theme.text_scale, Align::End)
+                };
                 let colors = Palette::get(ui);
-                ui.stack().w(width).h(height).children(|ui| {
+                ui.stack().w(width).h(theme.control_height).children(|ui| {
                     let response = ui
                         .button("")
                         .ghost()
                         .w_fill()
                         .aria_label(format!("选择{title}"))
-                        .aria_description(name)
+                        .aria_description(description)
                         .response();
-                    ui.row().fill().items_center().gap(8).px(8).children(|ui| {
-                        ui.text(name)
-                            .text_size(super::OPTION_SIZE)
-                            .w_fill()
-                            .text_align(Align::End)
-                            .truncate()
-                            .text_color(colors.muted);
-                        Icon::CHEVRON_RIGHT.show(ui, colors.muted);
-                    });
-                    tooltip(ui, &response, name);
+                    let inset = 8.;
+                    let icon = theme.font_size + 2.;
+                    ui.row()
+                        .fill()
+                        .items_center()
+                        .gap(inset)
+                        .px(inset)
+                        .children(|ui| {
+                            ui.text(name)
+                                .font(category.kind())
+                                .text_size(super::OPTION_SIZE)
+                                .w_fill()
+                                .text_align(align)
+                                .truncate()
+                                .text_color(colors.muted);
+                            Icon::CHEVRON_RIGHT.show_sized(ui, colors.muted, icon);
+                        });
+                    let font = Font::new(category.kind(), theme.text_size(super::OPTION_SIZE));
+                    if name != description
+                        || ui.font_system().measure(font, name) > width - 3. * inset - icon
+                    {
+                        tooltip(ui, &response, description);
+                    }
                     open = response.clicked();
                 });
             });
@@ -192,8 +239,16 @@ impl Picker {
         }
         let (_, title, _) = self.category.row();
         let current = self.category.current(fonts);
-        let scale = ui.theme().text_scale;
-        let height = (ui.window_size().1 - 188. - (scale - 1.).max(0.) * 100.).clamp(72., 360.);
+        let theme = ui.theme();
+        // 扣除弹窗外边距与边框、上下内边距、三段间隔、标题和两行控件，列表只占完整行。
+        let title_size = (theme.font_size + theme.font_size_heading) / 2.;
+        let (line, _) = metrics(ui, Font::ui(title_size));
+        let room =
+            ui.window_size().1 - 34. - theme.spacing * 11. - line - 2. * theme.control_height;
+        // CPUI 会给列表行高应用一次系统文字缩放。
+        let row = theme.with_text_scale(1.).control_height + 4.;
+        let scaled = theme.control_height + 4.;
+        let height = (room.min(360.) / scaled).floor().max(1.) * scaled;
         popup::dialog(ui, PICKER, format!("选择{title}"))
             .children(|ui| {
                 if Icon::X
@@ -256,7 +311,6 @@ impl Picker {
                     return Some(names[0].to_owned());
                 }
                 let mut choice = None;
-                let row = ui.theme().control_height + 6.;
                 ui.key(&term, |ui| {
                     ui.list(names.len())
                         .h(height)

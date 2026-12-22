@@ -13,7 +13,7 @@ from notices import EMBEDDED, ROOT, TARGET, notices
 HERE = Path(__file__).resolve().parent
 VERSION = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
 NAME = f"Fenlune-{VERSION}-windows-x64"
-BINS = ROOT / "target/release"
+BINS = ROOT / "target" / TARGET / "release"
 APP = "Fenlune.exe"
 ENGINE = "fenlune-setup.exe"
 SETUP = f"{NAME}-setup.exe"
@@ -28,8 +28,9 @@ def build():
     for directory in [ROOT, Path.home(), Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo"))]:
         flags.extend(f"--remap-path-prefix={s}=." for s in [str(directory), directory.as_posix()])
     env = dict(os.environ, CARGO_ENCODED_RUSTFLAGS="\x1f".join(flags), CARGO_TARGET_DIR=str(ROOT / "target"))
+    # 显式指定目标后 Cargo 会多建一层目录。构建、测试和取包必须使用同一目标，避免读到旧的同版本程序。
     for args in [["build", "--bins", "--tests", "--jobs", "3"], ["test", "--quiet"]]:
-        subprocess.run(["cargo", *args, "--release", "--locked"], cwd=ROOT, env=env, check=True)
+        subprocess.run(["cargo", *args, "--target", TARGET, "--release", "--locked"], cwd=ROOT, env=env, check=True)
 
 
 def inspect(name, content):

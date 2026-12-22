@@ -468,7 +468,7 @@ impl<'a> Projection<'a> {
                     background: styles
                         .contains(&InlineStyle::Highlight)
                         .then(|| crate::reader::highlight_color(ui)),
-                    link: styles.contains(&InlineStyle::Link),
+                    underline: styles.contains(&InlineStyle::Link),
                     code: styles.contains(&InlineStyle::Code),
                     ..Default::default()
                 };
@@ -569,5 +569,47 @@ impl<'a> Projection<'a> {
             &self.text,
             &self.code,
         )
+    }
+
+    // 只替换用于排版的片段。原始字节位置和选区仍交给输入框处理提交或取消。
+    pub fn preedit_layout<'s>(
+        &'s self,
+        ui: &mut Ui<'_>,
+        highlights: &[TextHighlight],
+        range: &Range<usize>,
+        text: &'s str,
+    ) -> mixed::Layout<'s> {
+        let mut pending = Some(Fragment {
+            text,
+            underline: true,
+            code: self
+                .code
+                .iter()
+                .any(|span| span.start <= range.start && range.start <= span.end),
+            ..Default::default()
+        });
+        let mut parts = Vec::new();
+        let mut start = 0;
+        for part in self.highlighted(ui, highlights) {
+            let end = start + part.text.len();
+            if start < range.start {
+                parts.push(Fragment {
+                    text: &part.text[..range.start.min(end) - start],
+                    ..part
+                });
+            }
+            if end >= range.start {
+                parts.extend(pending.take());
+            }
+            if end > range.end {
+                parts.push(Fragment {
+                    text: &part.text[range.end.saturating_sub(start)..],
+                    ..part
+                });
+            }
+            start = end;
+        }
+        parts.extend(pending);
+        mixed::Layout::live(ui, &parts)
     }
 }

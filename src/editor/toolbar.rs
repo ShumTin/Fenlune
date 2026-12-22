@@ -1,10 +1,10 @@
-use cpui::{Side, Theme, Ui};
+use cpui::{Align, Font, Side, Theme, Ui};
 
 use crate::app::Directions;
 use crate::app::shortcuts::Binding;
 use crate::document::Document;
 use crate::reader::html::Html;
-use crate::style::{Icon, Palette, menu_row, popup, tooltip};
+use crate::style::{Icon, fit_row, menu_row, metrics, popup, tooltip};
 use crate::workflow::{Command, ExportFormat};
 
 use super::format::Mark;
@@ -17,15 +17,21 @@ const EMPHASIS: [(Icon, &str, Mark, Binding); 2] = [
     (Icon::ITALIC, "斜体", Mark::Inline("*"), Binding::Italic),
 ];
 
-const MORE_MARKS: [(Icon, &str, Mark, Binding); 3] = [
-    (Icon::TEXT_QUOTE, "引用", Mark::Quote, Binding::Quote),
+const MORE_MARKS: [(Icon, &str, Mark, Binding); 4] = [
     (Icon::LIST, "无序列表", Mark::Bullet, Binding::Bullet),
+    (
+        Icon::LIST_ORDERED,
+        "有序列表",
+        Mark::Ordered,
+        Binding::Ordered,
+    ),
     (
         Icon::CODE_XML,
         "行内代码",
         Mark::Inline("`"),
         Binding::InlineCode,
     ),
+    (Icon::QUOTE, "引用", Mark::Quote, Binding::Quote),
 ];
 
 impl View {
@@ -71,59 +77,48 @@ impl Editor {
         document: &Document,
         directions: Directions,
     ) -> Option<Command> {
-        let colors = Palette::get(ui);
         let theme = Theme {
-            foreground: colors.muted,
             control_height_sm: 28.,
             spacing: 2.,
             ..ui.theme()
         };
         ui.with_theme(theme, |ui| {
-            ui.row()
-                .w_fill()
-                .h(44)
-                .px(12)
-                .items_center()
-                .gap(2)
-                .children(|ui| {
-                    let width = ui.available_width();
-                    let action = ui
-                        .row()
-                        .gap(2)
-                        .items_center()
-                        .disabled(self.view == View::Read)
-                        .children(|ui| self.editing_buttons(ui, &document.source, width));
-                    ui.spacer();
-                    self.view_button(ui);
-                    let more = Icon::ELLIPSIS_VERTICAL
-                        .small_button(ui, "更多操作")
-                        .response();
-                    // 短窗在按钮左侧使用完整的垂直空间，避免末项被下方的滚动视口截断。
-                    let side = if ui.window_size().1
-                        < more.rect().bottom() + ui.theme().row_height * 10. + 56.
-                    {
-                        Side::Left
-                    } else {
-                        Side::Bottom
-                    };
-                    popup::popover(ui, &more, side, |ui| {
-                        let mut menu = ui.theme();
-                        let extra = if directions.back || directions.forward {
-                            38.
-                        } else {
-                            0.
-                        };
-                        let room = ((ui.window_size().1 - 56. - extra) / 10.).floor();
-                        menu.row_height = menu.row_height.min(room.max(menu.font_size + 6.));
-                        ui.with_theme(menu, |ui| {
-                            ui.column()
-                                .min_w(184)
-                                .children(|ui| self.document_menu(ui, document, directions))
-                        })
+            ui.row().fill().px(12).items_center().gap(2).children(|ui| {
+                let width = ui.available_width();
+                let action = ui
+                    .row()
+                    .gap(2)
+                    .items_center()
+                    .disabled(self.view == View::Read)
+                    .children(|ui| self.editing_buttons(ui, &document.source, width));
+                ui.spacer();
+                self.view_button(ui);
+                let more = Icon::ELLIPSIS_VERTICAL
+                    .small_button(ui, "更多操作")
+                    .response();
+                // 短窗在按钮左侧使用完整的垂直空间，避免末项被下方的滚动视口截断。
+                let extra = if directions.back || directions.forward {
+                    38.
+                } else {
+                    0.
+                };
+                let height = ui.window_size().1 - 56. - extra;
+                let side = if height < more.rect().bottom() + ui.theme().row_height * 10. {
+                    Side::Left
+                } else {
+                    Side::Bottom
+                };
+                popup::popover(ui, &more, side, |ui| {
+                    let menu = fit_row(ui, height / 10.);
+                    ui.with_theme(menu, |ui| {
+                        ui.column()
+                            .min_w(184)
+                            .children(|ui| self.document_menu(ui, document, directions))
                     })
-                    .flatten()
-                    .or(action)
                 })
+                .flatten()
+                .or(action)
+            })
         })
     }
 
@@ -155,7 +150,7 @@ impl Editor {
         }
         let line = ui.theme().border;
         ui.column().w(1).h(15).mx(6).bg(line);
-        let mark = if width >= 465. {
+        let mark = if width >= 495. {
             marks(ui)
         } else {
             narrow_marks(ui).or(highlight(ui))
@@ -221,15 +216,15 @@ impl Editor {
                     ),
                 ] {
                     let hint = binding.hint(ui, label);
-                    if ui
+                    let button = ui
                         .button(label)
                         .small()
                         .ghost()
                         .w_fill()
-                        .tooltip(hint)
                         .disabled(!enabled)
-                        .clicked()
-                    {
+                        .response();
+                    tooltip(ui, &button, hint);
+                    if button.clicked() {
                         action = Some(command);
                         ui.close_popover();
                     }
@@ -297,7 +292,7 @@ impl Editor {
 
 fn headings(ui: &mut Ui<'_>) -> Option<Mark> {
     let mut chosen = None;
-    for (_, icon, mark, binding) in HEADING_ITEMS {
+    for (icon, mark, binding) in HEADING_ITEMS {
         if binding.menu(ui, icon).clicked() {
             chosen = Some(mark);
         }
@@ -327,10 +322,26 @@ fn mark_buttons(ui: &mut Ui<'_>, items: &[(Icon, &str, Mark, Binding)]) -> Optio
     chosen
 }
 
-fn marks(ui: &mut Ui<'_>) -> Option<Mark> {
+fn heading_menu(ui: &mut Ui<'_>) -> Option<Mark> {
     let button = Icon::HEADING_1.small_button(ui, "标题").response();
-    popup::dropdown(ui, &button, headings)
-        .flatten()
+    let rows = HEADING_ITEMS.len();
+    // 短窗下改从按钮右侧展开，给菜单留出整窗高度和上下边距。
+    let height = ui.window_size().1 - 24.;
+    let theme = ui.theme();
+    let (line, _) = metrics(ui, Font::ui(theme.font_size));
+    let side = if button.rect().bottom() + rows as f32 * theme.row_height.max(line) > height {
+        Side::Right
+    } else {
+        Side::Bottom
+    };
+    let theme = fit_row(ui, height / rows as f32);
+    ui.with_theme(theme, |ui| {
+        popup::dropdown(ui, &button, side, Align::Start, headings).flatten()
+    })
+}
+
+fn marks(ui: &mut Ui<'_>) -> Option<Mark> {
+    heading_menu(ui)
         .or(mark_buttons(ui, &EMPHASIS))
         .or(highlight(ui))
         .or(mark_buttons(ui, &MORE_MARKS))
@@ -338,17 +349,24 @@ fn marks(ui: &mut Ui<'_>) -> Option<Mark> {
 
 fn narrow_marks(ui: &mut Ui<'_>) -> Option<Mark> {
     let button = Icon::ELLIPSIS.small_button(ui, "更多格式").response();
-    popup::dropdown(ui, &button, |ui| {
-        let mut chosen = menu_row(ui, Some(Icon::CHEVRON_RIGHT), |ui| {
-            let image = Icon::HEADING_1.bitmap(ui, ui.theme().foreground);
-            popup::submenu(ui, "标题", &image, headings).flatten()
-        });
-        for (icon, label, mark, binding) in EMPHASIS.into_iter().chain(MORE_MARKS) {
-            if binding.labeled_menu(ui, icon, label).clicked() {
-                chosen = Some(mark);
-            }
-        }
-        chosen
+    // 在按钮下方居中展开，让标题子菜单能并排显示，短窗按实际剩余高度分配行高。
+    let rows = 1 + EMPHASIS.len() + MORE_MARKS.len();
+    let height = ui.window_size().1 - button.rect().bottom() - 24.;
+    let theme = fit_row(ui, height / rows as f32);
+    ui.with_theme(theme, |ui| {
+        popup::dropdown(ui, &button, Side::Bottom, Align::Center, compact_items).flatten()
     })
-    .flatten()
+}
+
+fn compact_items(ui: &mut Ui<'_>) -> Option<Mark> {
+    let mut chosen = menu_row(ui, Some(Icon::CHEVRON_RIGHT), |ui| {
+        let image = Icon::HEADING_1.bitmap(ui, ui.theme().foreground);
+        popup::submenu(ui, "标题", &image, headings).flatten()
+    });
+    for (icon, label, mark, binding) in EMPHASIS.into_iter().chain(MORE_MARKS) {
+        if binding.labeled_menu(ui, icon, label).clicked() {
+            chosen = Some(mark);
+        }
+    }
+    chosen
 }

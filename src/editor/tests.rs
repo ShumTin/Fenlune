@@ -20,8 +20,11 @@ fn toolbar_highlight_and_link_preserve_the_selection_in_all_editors() {
         h.type_text("前文月光");
         let italic = h.get(Role::Button, "斜体").rect();
         let highlight = h.get(Role::Button, "高亮").rect();
+        let bullet = h.get(Role::Button, "无序列表").rect();
+        let ordered = h.get(Role::Button, "有序列表").rect();
         let quote = h.get(Role::Button, "引用").rect();
-        assert!(italic.right() <= highlight.x && highlight.right() <= quote.x);
+        assert!(italic.right() <= highlight.x && highlight.right() <= bullet.x);
+        assert!(bullet.right() <= ordered.x && ordered.right() <= quote.x);
         h.shortcut(Shortcut::new(Key::Left).shift());
         h.shortcut(Shortcut::new(Key::Left).shift());
         h.click(Role::Button, "高亮");
@@ -40,6 +43,71 @@ fn toolbar_highlight_and_link_preserve_the_selection_in_all_editors() {
         assert_eq!(h.app.source(), "前文月光");
         assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some("月光"));
     }
+}
+
+#[test]
+fn ordered_list_works_in_wide_and_compact_toolbars_and_undo_restores_markdown() {
+    for width in [960, 440] {
+        let mut h = Harness::new(Fenlune::with_draft_in(View::Source));
+        h.resize(width, 480);
+        let original = "**甲**\n- 乙\n> 丙";
+        h.type_text(original);
+        h.key(Key::SelectAll);
+        if width == 440 {
+            h.click(Role::Button, "更多格式");
+            h.click(Role::MenuItem, "有序列表");
+        } else {
+            h.click(Role::Button, "有序列表");
+        }
+        assert_eq!(h.app.source(), "1. **甲**\n2. 乙\n3. 丙");
+        h.key(Key::Undo);
+        assert_eq!(h.app.source(), original);
+        assert_eq!(h.key(Key::Copy).clipboard.as_deref(), Some(original));
+    }
+}
+
+#[test]
+fn compact_list_and_quote_actions_fit_the_shortest_window() {
+    for scale in [1., 1.5, 2., 2.25] {
+        let mut h = Harness::new(Fenlune::with_draft());
+        h.resize(440, 300);
+        h.ctx.set_text_scale(TextScale::Fixed(scale));
+        h.type_and_settle("笔记");
+        h.click_and_settle(Role::Button, "更多格式");
+        let bullet = h.get(Role::MenuItem, "无序列表").rect();
+        let ordered = h.get(Role::MenuItem, "有序列表").rect();
+        let quote = h.get(Role::MenuItem, "引用").rect();
+        assert!(bullet.y >= 0. && bullet.bottom() <= ordered.y);
+        assert!(
+            ordered.bottom() <= quote.y && quote.bottom() <= 300. && quote.right() <= 440.,
+            "缩放 {scale}，有序列表 {ordered:?}，引用 {quote:?}"
+        );
+        h.click_and_settle(Role::MenuItem, "引用");
+        assert_eq!(h.app.source(), "> 笔记");
+    }
+}
+
+#[test]
+fn compact_heading_submenu_leaves_room_for_parent_shortcuts() {
+    let mut overlaps = Vec::new();
+    for scale in [1., 1.25, 1.5, 2., 2.25] {
+        let mut h = Harness::new(Fenlune::with_draft());
+        h.resize(440, 300);
+        h.ctx.set_text_scale(TextScale::Fixed(scale));
+        h.type_and_settle("笔记");
+        h.click_and_settle(Role::Button, "更多格式");
+        h.click_and_settle(Role::MenuItem, "标题");
+        let parent = h.get(Role::MenuItem, "加粗").rect();
+        let child = h.get(Role::MenuItem, "一级标题").rect();
+        let last = h.get(Role::MenuItem, "六级标题").rect();
+        assert!(child.x >= 0. && child.y >= 0. && last.right() <= 440. && last.bottom() <= 300.);
+        if parent.w + child.w + 32. <= 440. && parent.intersect(child).w > 0. {
+            overlaps.push((scale, parent, child));
+        }
+        h.click_and_settle(Role::MenuItem, "六级标题");
+        assert_eq!(h.app.source(), "###### 笔记");
+    }
+    assert!(overlaps.is_empty(), "子菜单遮挡上级快捷键 {overlaps:?}");
 }
 
 #[test]
@@ -160,7 +228,14 @@ fn toolbar_image_in_draft_uses_file_stem_and_narrow_toolbar_keeps_insertions_vis
     assert_eq!(h.app.source(), format!("甲![风景]({target})乙"));
     h.resize(960, 680);
     h.click_and_settle(Role::Button, "阅读视图");
-    for name in ["高亮", "插入链接", "插入图片", "插入表格"] {
+    for name in [
+        "高亮",
+        "有序列表",
+        "引用",
+        "插入链接",
+        "插入图片",
+        "插入表格",
+    ] {
         assert!(h.get(Role::Button, name).node.is_disabled());
     }
 }

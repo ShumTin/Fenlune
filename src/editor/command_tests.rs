@@ -470,7 +470,7 @@ fn fenced_code_rejects_formatting_and_continues_only_indentation() {
         .editor
         .jump(raw.find("示例").unwrap() + "示例".len());
     h.settle();
-    for action in ["加粗", "引用", "无序列表"] {
+    for action in ["加粗", "引用", "无序列表", "有序列表"] {
         h.click(Role::Button, action);
         assert_eq!(h.app.source(), raw, "{action}");
     }

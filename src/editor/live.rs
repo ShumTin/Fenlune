@@ -7,7 +7,9 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::reader::table::Cell;
 use crate::reader::{Block, Bullet, LinkTarget, Reader, TextHighlight, highlighted_text, hit};
-use crate::style::{CODE_SCALE, Palette, code_line_height, link_tooltip, text_metrics};
+use crate::style::{
+    CODE_SCALE, Palette, code_line_height, hover_tip_hidden, link_tooltip, text_metrics,
+};
 
 use super::inline::{self, Projection};
 use super::menu::Request;
@@ -534,19 +536,7 @@ fn watch_link_motion(ui: &mut Ui<'_>) {
 fn show_link_hint(ui: &mut Ui<'_>, link: LinkTarget<'_>, anchor: Rect) {
     let now = ui.elapsed();
     let since = ui.local("link-hover", || now);
-    let dismiss = ui.input().down
-        || ui.input().released
-        || ui.input().secondary
-        || ui.key_pressed(Key::Escape);
-    let hidden = ui.local_mut(
-        ("closed-link", link.start),
-        || false,
-        |closed| {
-            *closed |= dismiss;
-            *closed
-        },
-    );
-    if hidden {
+    if hover_tip_hidden(ui, link.start) {
         return;
     }
     let wait = Duration::from_millis(100).saturating_sub(now - since);
@@ -897,7 +887,9 @@ impl<'a> Paragraph<'a> {
                     .mb(spacing.min(0.))
                     .children_with_response(|ui| {
                         if index == 0 {
-                            title.show(ui, limit);
+                            if self.settings.show_file_title {
+                                title.show(ui, limit);
+                            }
                             ui.column().h(pad);
                         }
                         ui.column()
@@ -1324,12 +1316,20 @@ impl<'a> Paragraph<'a> {
             .highlights(area, Palette::get(ui))
             .filter_map(|hit| projection.highlight(hit));
         let composed = projection.uses_body_layout(self.body_font);
+        let preedit = (composed
+            && previous.is_some_and(|field| field.focused())
+            && !ui.input().preedit.is_empty())
+        .then(|| ui.input().preedit.clone());
         // 原生输入框自行叠加选区。混排段落在自绘层合并选区和查找命中。
         let selected =
             composed.then(|| expected.start.min(expected.end)..expected.start.max(expected.end));
+        let visible_selection = selected.as_ref().filter(|_| preedit.is_none());
         let highlights =
-            TextHighlight::with_selection(hits, selected.as_ref(), ui.theme().selection);
-        let body = composed.then(|| projection.layout(ui, &highlights));
+            TextHighlight::with_selection(hits, visible_selection, ui.theme().selection);
+        let body = selected.as_ref().map(|range| match &preedit {
+            Some(text) => projection.preedit_layout(ui, &highlights, range, text),
+            None => projection.layout(ui, &highlights),
+        });
         let height = match &body {
             Some(layout) => Some(layout.height() + advance - line),
             None => previous
@@ -1355,15 +1355,22 @@ impl<'a> Paragraph<'a> {
         let mut caret = edge;
         if let Some(layout) = body {
             layout.overlay(ui);
-            if let Some(range) = selected.filter(|s| !s.is_empty()) {
-                selection::gaps(ui, &layout.selected_rows(&range));
+            if let Some(range) = visible_selection.filter(|s| !s.is_empty()) {
+                selection::gaps(ui, &layout.selected_rows(range));
             }
             if input.focused() && caret.is_none() {
-                let pos = if ui.input().preedit.is_empty() {
-                    expected.end
-                } else {
-                    expected.start.min(expected.end)
-                };
+                let mut pos = expected.end;
+                if let Some(text) = &preedit {
+                    // 候选框锚定替换起点，输入光标跟随拼音串内的转换位置。
+                    pos = expected.start.min(expected.end);
+                    let offset = ui
+                        .input()
+                        .preedit_cursor
+                        .map(|(_, end)| end)
+                        .filter(|&end| text.is_char_boundary(end))
+                        .unwrap_or(text.len());
+                    wrap::draw_caret(ui, layout.cursor(ui.font_system(), pos + offset).0);
+                }
                 caret = Some(layout.cursor(ui.font_system(), pos).0);
             }
         } else {
@@ -1379,11 +1386,12 @@ impl<'a> Paragraph<'a> {
             }
         }
         let caret = caret.map(|rect| {
-            wrap::draw_caret(ui, &input, rect);
+            ui.set_ime_caret(&input, rect);
+            if preedit.is_none() {
+                wrap::draw_caret(ui, rect);
+            }
             let area = input.rect();
-            let pos = Rect::new(area.x + rect.x, area.y + rect.y, rect.w, rect.h);
-            preedit(ui, pos, ui.theme());
-            pos
+            Rect::new(area.x + rect.x, area.y + rect.y, rect.w, rect.h)
         });
         Field {
             input,

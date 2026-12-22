@@ -178,10 +178,11 @@ fn upgrade_retires_only_an_unmodified_guide_and_rolls_back_its_receipt_on_failur
 }
 
 #[test]
-fn upgrade_adds_documents_to_an_older_installation_without_document_records() {
+fn upgrade_adds_missing_documents_and_start_menu_entry_without_enabling_desktop() {
     let hive = Hive::new();
     let user = hive.user;
-    let locations = paths(hive.path());
+    let mut locations = paths(hive.path());
+    locations.programs.push("Programs");
     let new = media(hive.path(), "new");
     fs::create_dir_all(locations.folder.join("data")).unwrap();
     let mut previous = Changes::new(user);
@@ -198,9 +199,45 @@ fn upgrade_adds_documents_to_an_older_installation_without_document_records() {
     previous.commit();
     locations.deploy(user, &new, Markdown::Omit, "new").unwrap();
     assert_documents(&locations.folder, &new);
+    let start = locations.programs.join("Fenlune.lnk");
+    let shortcut = fs::read(&start).unwrap();
+    assert_eq!(shortcut, fs::read(new.join("start.lnk")).unwrap());
+    assert_eq!(
+        user.read(INSTALL, "StartHash").unwrap(),
+        Some(digest(&shortcut).unwrap())
+    );
+    assert!(!locations.desktop.join("Fenlune.lnk").exists());
     locations.remove(user).unwrap();
+    assert!(!start.exists());
     assert!(locations.folder.join("data").is_dir());
     assert_eq!(locations.folder.read_dir().unwrap().count(), 1);
+}
+
+#[test]
+fn missing_start_menu_shortcut_aborts_install_and_preserves_previous_version() {
+    let hive = Hive::new();
+    let user = hive.user;
+    let locations = paths(hive.path());
+    let incomplete = media(hive.path(), "incomplete");
+    fs::rename(incomplete.join("start.lnk"), incomplete.join("desktop.lnk")).unwrap();
+    let install = || locations.deploy(user, &incomplete, Markdown::Omit, "incomplete");
+    assert!(install().is_err());
+    assert!(read_record(&user).unwrap().is_none());
+    assert!(!locations.folder.join(APP).exists());
+    let old = media(hive.path(), "old");
+    locations.deploy(user, &old, Markdown::Omit, "old").unwrap();
+    let hash = user.read(INSTALL, "StartHash").unwrap();
+    assert!(install().is_err());
+    assert_eq!(user.read(INSTALL, "StartHash").unwrap(), hash);
+    assert_eq!(
+        fs::read(locations.programs.join("Fenlune.lnk")).unwrap(),
+        b"start.lnk/old"
+    );
+    assert_eq!(
+        fs::read(locations.folder.join(APP)).unwrap(),
+        b"Fenlune.exe/old"
+    );
+    assert!(!locations.desktop.join("Fenlune.lnk").exists());
 }
 
 #[test]

@@ -2,7 +2,7 @@ use std::fs;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use cpui::{FileDialog, FileDialogOutcome, Ui};
+use cpui::{Align, FileDialog, FileDialogOutcome, Side, Ui};
 
 use crate::app::Fenlune;
 use crate::app::shortcuts::Binding;
@@ -14,7 +14,7 @@ use crate::editor::{ImageAction, ImagePreview, Link, LinkDecision, image_referen
 use crate::file::{self, FileError};
 use crate::reader::Picture;
 use crate::sidebar::Entry;
-use crate::style::{Icon, popup};
+use crate::style::{Icon, fit_row, popup};
 
 pub(crate) use self::delivery::{Delivery, Format as ExportFormat};
 #[cfg(windows)]
@@ -184,19 +184,24 @@ pub(crate) fn file_menu(ui: &mut Ui<'_>, tab: &TabInfo<'_>) -> Option<Command> {
         .with(|b| b.sidebar_size())
         .response();
     let mut command = None;
-    popup::dropdown(ui, &trigger, |ui| {
-        for (action, label, icon, binding) in commands() {
-            if action == Command::Settings {
-                ui.menu_separator();
+    popup::dropdown(ui, &trigger, Side::Bottom, Align::Start, |ui| {
+        let items = commands();
+        let height = ui.window_size().1 - trigger.rect().bottom() - 28.;
+        let theme = fit_row(ui, height / items.len() as f32);
+        ui.with_theme(theme, |ui| {
+            for (action, label, icon, binding) in items {
+                if action == Command::Settings {
+                    ui.menu_separator();
+                }
+                if binding
+                    .labeled_menu(ui, icon, label)
+                    .disabled(!action.enabled(tab))
+                    .clicked()
+                {
+                    command = Some(action);
+                }
             }
-            if binding
-                .labeled_menu(ui, icon, label)
-                .disabled(!action.enabled(tab))
-                .clicked()
-            {
-                command = Some(action);
-            }
-        }
+        });
     });
     command
 }
@@ -364,7 +369,7 @@ impl Fenlune {
                             .insert_screenshot(ui, &tab.document.source, range, &target);
                     }
                     Err(err) => {
-                        self.flow = Flow::Notice(format!("无法保存截图，正文未更改。\n{err}"))
+                        self.flow = Flow::Notice(format!("无法保存图片，正文未更改。\n{err}"))
                     }
                 }
             }

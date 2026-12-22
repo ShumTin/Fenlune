@@ -288,7 +288,7 @@ fn html_without_text_and_partial_live_selections_keep_surrounding_markup() {
 fn title_and_code_do_not_interpret_clipboard_styles() {
     with_html("<b>新</b>", || {
         let mut h = draft("保留正文");
-        h.click(Role::TextInput, "文件名");
+        h.double_click(Role::Label, "文件名");
         h.key(Key::SelectAll);
         paste(&mut h, Shortcut::command('v'), "新");
         assert_eq!(h.get(Role::TextInput, "文件名").node.value(), Some("新"));

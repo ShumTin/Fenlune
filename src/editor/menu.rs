@@ -4,8 +4,8 @@ use cpui::{Action as _, Font, Key, KeyCode, Response, Shortcut, Ui};
 use fenlune_editor::{Edit, splice};
 
 use crate::app::shortcuts::Binding;
-use crate::reader::{Reader, hit};
-use crate::style::{Icon, menu_row, popup, tooltip};
+use crate::reader::{Block, Reader, hit};
+use crate::style::{Icon, fit_row, interface_theme, menu_row, popup, tooltip};
 
 use super::commands::LineAction;
 use super::format::{HEADINGS, Mark};
@@ -107,77 +107,76 @@ fn formats() -> [Item; 5] {
     ]
 }
 
-pub(super) const HEADING_ITEMS: [(&str, Icon, Mark, Binding); 6] = [
+pub(super) const HEADING_ITEMS: [(Icon, Mark, Binding); 6] = [
     (
-        "1级标题",
         Icon::HEADING_1,
         Mark::Heading(HEADINGS[0]),
         Binding::Heading1,
     ),
     (
-        "2级标题",
         Icon::HEADING_2,
         Mark::Heading(HEADINGS[1]),
         Binding::Heading2,
     ),
     (
-        "3级标题",
         Icon::HEADING_3,
         Mark::Heading(HEADINGS[2]),
         Binding::Heading3,
     ),
     (
-        "4级标题",
         Icon::HEADING_4,
         Mark::Heading(HEADINGS[3]),
         Binding::Heading4,
     ),
     (
-        "5级标题",
         Icon::HEADING_5,
         Mark::Heading(HEADINGS[4]),
         Binding::Heading5,
     ),
     (
-        "6级标题",
         Icon::HEADING_6,
         Mark::Heading(HEADINGS[5]),
         Binding::Heading6,
     ),
 ];
 
-fn paragraph_items() -> impl Iterator<Item = (&'static str, Icon, Mark, Binding)> {
+fn paragraph_items() -> impl Iterator<Item = (Icon, Mark, Binding)> {
     [
-        ("无序列表", Icon::LIST, Mark::Bullet, Binding::Bullet),
-        (
-            "有序列表",
-            Icon::LIST_ORDERED,
-            Mark::Ordered,
-            Binding::Ordered,
-        ),
-        ("任务列表", Icon::SQUARE_CHECK, Mark::Task, Binding::Task),
+        (Icon::LIST, Mark::Bullet, Binding::Bullet),
+        (Icon::LIST_ORDERED, Mark::Ordered, Binding::Ordered),
+        (Icon::SQUARE_CHECK, Mark::Task, Binding::Task),
     ]
     .into_iter()
     .chain(HEADING_ITEMS)
     .chain([
-        ("正文", Icon::ALIGN_LEFT, Mark::Text, Binding::Paragraph),
-        ("引用", Icon::QUOTE, Mark::Quote, Binding::Quote),
+        (Icon::ALIGN_LEFT, Mark::Text, Binding::Paragraph),
+        (Icon::QUOTE, Mark::Quote, Binding::Quote),
     ])
 }
 
 fn paragraphs(ui: &mut Ui<'_>, context: &Context<'_>) -> Option<EditCommand> {
+    // 除去窗口和面板边距，以及两条分隔线，让末尾的正文和引用也能直接点到。
+    let height = (ui.window_size().1 - 36.) / paragraph_items().count() as f32;
+    ui.with_theme(fit_row(ui, height), |ui| paragraph_choices(ui, context))
+}
+
+fn paragraph_choices(ui: &mut Ui<'_>, context: &Context<'_>) -> Option<EditCommand> {
     let current = Mark::at(context.source, &context.selection, context.reader);
     // 混选正文和代码时仍允许处理正文，具体变换逐行跳过代码。
     let disabled = current.is_none()
         && context.reader.block_at(context.selection.start)
             == context.reader.block_at(context.selection.end);
     let mut choice = None;
-    for (label, icon, mark, binding) in paragraph_items() {
+    for (icon, mark, binding) in paragraph_items() {
         if matches!(mark, Mark::Heading("# ") | Mark::Quote) {
             ui.menu_separator();
         }
         let selected = current == Some(mark);
         if menu_row(ui, selected.then_some(Icon::CHECK), |ui| {
+            let label = match binding {
+                Binding::Paragraph => "正文",
+                _ => binding.label(),
+            };
             let button = binding.labeled_menu(ui, icon, label).disabled(disabled);
             if selected {
                 button.aria_description("当前段落类型").clicked()
@@ -192,26 +191,31 @@ fn paragraphs(ui: &mut Ui<'_>, context: &Context<'_>) -> Option<EditCommand> {
 }
 
 fn commands(ui: &mut Ui<'_>, items: &[Item]) -> Option<EditCommand> {
-    let mut choice = None;
     // 窄窗放大文字时将快捷键换行，给父菜单保留可点击的区域。
     let stacked = ui.window_size().0 < 400. * ui.theme().text_scale;
-    for item in items {
-        let shortcut = item.binding.key(ui);
-        let label = match item.binding {
-            Binding::Table => "插入表格",
-            binding => binding.label(),
-        };
-        let button = item.icon.menu(ui, label);
-        let button = match shortcut {
-            Some(key) if stacked => button.description(key),
-            Some(key) => button.shortcut(key),
-            None => button,
-        };
-        if button.clicked() {
-            choice = Some(item.command);
+    let row = (ui.window_size().1 - 18.) / items.len() as f32;
+    // 双行菜单项上下各有 6 像素内边距，两行间隔 1 像素。
+    let line = if stacked { (row - 13.) / 2. } else { row };
+    ui.with_theme(fit_row(ui, line), |ui| {
+        let mut choice = None;
+        for item in items {
+            let shortcut = item.binding.key(ui);
+            let label = match item.binding {
+                Binding::Table => "插入表格",
+                binding => binding.label(),
+            };
+            let button = item.icon.menu(ui, label);
+            let button = match shortcut {
+                Some(key) if stacked => button.description(key),
+                Some(key) => button.shortcut(key),
+                None => button,
+            };
+            if button.clicked() {
+                choice = Some(item.command);
+            }
         }
-    }
-    choice
+        choice
+    })
 }
 
 pub(super) fn submenu<T>(
@@ -339,8 +343,7 @@ fn context_menu<R>(
     field: &Response,
     items: impl FnOnce(&mut Ui<'_>) -> R,
 ) -> Option<R> {
-    // 菜单统一使用界面字号，不跟随标题或正文字号放大。
-    let theme = ui.theme().with_font_size(13.);
+    let theme = interface_theme(ui.theme());
     ui.with_theme(theme, |ui| popup::context_menu(ui, field, items))
 }
 
@@ -380,50 +383,65 @@ impl Context<'_> {
         target: &Response,
         splice: impl FnOnce(Range<usize>, &str) -> Edit,
     ) -> Option<Option<Request>> {
-        context_menu(ui, target, |ui| {
-            let mut image = None;
-            let edit = clipboard_items(
-                ui,
-                self.source,
-                &self.selection,
-                Binding::key,
-                |ui, range| {
-                    let text = paste::clipboard(ui, self.source, self.reader, range);
-                    if text.as_deref().is_none_or(str::is_empty) {
-                        image = paste::screenshot(ui, self.reader, range);
-                    }
-                    text
-                },
-            );
-            if image.is_some() {
-                return image;
-            }
-            let clicked = &self.reader.blocks[self.reader.block_at(self.at)];
-            if self.at <= clicked.range.end && clicked.copy_code_item(ui) {
-                return Some(Request::Select(self.selection));
+        let theme = interface_theme(ui.theme());
+        ui.with_theme(theme, |ui| {
+            popup::cascading_menu(ui, target, |ui| {
+                let clicked = &self.reader.blocks[self.reader.block_at(self.at)];
+                // 代码块多一项复制操作。更长的表格菜单仍按行列操作分组滚动。
+                let rows = if clicked.is_code() { 9. } else { 8. };
+                let theme = fit_row(ui, (ui.window_size().1 - 28.) / rows);
+                ui.with_theme(theme, |ui| self.items(ui, clicked, splice))
+            })
+        })
+    }
+
+    fn items(
+        self,
+        ui: &mut Ui<'_>,
+        clicked: &Block,
+        splice: impl FnOnce(Range<usize>, &str) -> Edit,
+    ) -> Option<Request> {
+        let mut image = None;
+        let edit = clipboard_items(
+            ui,
+            self.source,
+            &self.selection,
+            Binding::key,
+            |ui, range| {
+                let text = paste::clipboard(ui, self.source, self.reader, range);
+                if text.as_deref().is_none_or(str::is_empty) {
+                    image = paste::screenshot(ui, self.reader, range);
+                }
+                text
+            },
+        );
+        if image.is_some() {
+            return image;
+        }
+        if self.at <= clicked.range.end && clicked.copy_code_item(ui) {
+            return Some(Request::Select(self.selection));
+        }
+        ui.menu_separator();
+        let block = if let Some(position) = Position::at(self.reader, &(self.at..self.at)) {
+            if let Some(edit) = position.menu(ui, self.source, &self.selection) {
+                return Some(Request::Replace(edit));
             }
             ui.menu_separator();
-            let block = if let Some(position) = Position::at(self.reader, &(self.at..self.at)) {
-                if let Some(edit) = position.menu(ui, self.source, &self.selection) {
-                    return Some(Request::Replace(edit));
-                }
-                ui.menu_separator();
-                None
-            } else {
-                let paragraph = submenu(ui, "段落", Icon::PILCROW, |ui| paragraphs(ui, &self));
-                let insert = submenu(ui, "插入", Icon::SQUARE_PLUS, |ui| {
-                    commands(ui, &insertions())
-                });
-                paragraph.or(insert)
-            };
-            let format = submenu(ui, "格式", Icon::TYPE, |ui| commands(ui, &formats()));
-            if let Some(command) = block.or(format) {
-                return Some(Request::Command(command, self.selection));
-            }
-            edit.map(|edit| match edit {
-                ClipboardEdit::Select(range) => Request::Select(range),
-                ClipboardEdit::Replace(range, text) => Request::Replace(splice(range, &text)),
-            })
+            None
+        } else {
+            let paragraph = submenu(ui, "段落", Icon::PILCROW, |ui| paragraphs(ui, &self));
+            let insert = submenu(ui, "插入", Icon::SQUARE_PLUS, |ui| {
+                commands(ui, &insertions())
+            });
+            paragraph.or(insert)
+        };
+        let format = submenu(ui, "格式", Icon::TYPE, |ui| commands(ui, &formats()));
+        if let Some(command) = block.or(format) {
+            return Some(Request::Command(command, self.selection));
+        }
+        edit.map(|edit| match edit {
+            ClipboardEdit::Select(range) => Request::Select(range),
+            ClipboardEdit::Replace(range, text) => Request::Replace(splice(range, &text)),
         })
     }
 }
@@ -566,7 +584,7 @@ impl Editor {
         if let Some(action) = TableAction::shortcut(ui) {
             return Some(EditCommand::Table(action));
         }
-        if let Some((_, _, mark, _)) = paragraph_items().find(|item| item.3.pressed(ui)) {
+        if let Some((_, mark, _)) = paragraph_items().find(|(_, _, binding)| binding.pressed(ui)) {
             return Some(EditCommand::Format(mark));
         }
         insertions()

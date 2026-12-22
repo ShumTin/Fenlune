@@ -1,3 +1,4 @@
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -149,6 +150,8 @@ impl Locations {
                 ))
             })?;
         }
+        fs::create_dir_all(&self.programs)
+            .map_err(|err| io::Error::other(format!("无法创建开始菜单目录。{err}")))?;
         let association = Association::installed(self.folder.join(APP));
         let mut files = Files::default();
         let mut changes = Changes::new(user);
@@ -167,7 +170,7 @@ impl Locations {
         for item in self.items() {
             let source = media.join(item.source);
             let owner = receipt(item.receipt)?;
-            if item.source.ends_with(".lnk") && !source.try_exists()? {
+            if item.source == "desktop.lnk" && !source.try_exists()? {
                 if let Some(hash) = owner {
                     files.retire(&item.target, &hash)?;
                     changes.remove_matching(Entry::new(INSTALL, item.receipt, hash))?;

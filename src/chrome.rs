@@ -8,7 +8,7 @@ use cpui::{
 
 use crate::app::shortcuts::Binding;
 use crate::file;
-use crate::style::{Icon, Palette, ease_out, menu_row, popup, reveal_opacity, tooltip};
+use crate::style::{Icon, Palette, ease_out, fit_row, menu_row, popup, reveal_opacity, tooltip};
 use crate::workflow::{Command, file_menu};
 
 pub(crate) const HEIGHT: f32 = 41.0;
@@ -329,6 +329,7 @@ fn tab_strip(
     let viewport = count * width + 2.0 * FLARE;
     let left = selected as f32 * width;
     let indicator = (selection_position(ui, selected as f32, count) * width).round();
+    let theme = fit_row(ui, TAB_HEIGHT - 3.);
     let (action, area) = ui
         .scroll()
         .flex_row()
@@ -349,7 +350,9 @@ fn tab_strip(
                         .fill()
                         .px(FLARE)
                         .pt(HEIGHT - TAB_HEIGHT)
-                        .children(|ui| tab_row(ui, tabs, selected, width, indicator))
+                        .children(|ui| {
+                            ui.with_theme(theme, |ui| tab_row(ui, tabs, selected, width, indicator))
+                        })
                 })
         });
     // 仅在选中页、排序或可见宽度变化时跟随，用户可以手动滚动到其他标签。

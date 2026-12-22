@@ -1,9 +1,11 @@
 use std::fmt::Display;
+use std::hash::Hash;
+use std::time::Duration;
 
 use cpui::accesskit::Role;
 use cpui::{
-    Color, Element, Font, FontKind, FontSet, FontSpec, FontStack, FontSystem, Locale, Motion,
-    Place, Rect, Response, Sizing, Text, Theme, Ui, Widget,
+    Color, Font, FontKind, FontSet, FontSpec, FontStack, FontSystem, Locale, Motion, Place, Rect,
+    Response, Side, Sizing, Theme, Ui, Widget,
 };
 use cpui_render::Renderer;
 #[cfg(all(test, windows))]
@@ -16,6 +18,13 @@ mod icon;
 pub(crate) mod popup;
 
 pub(crate) const CODE_SCALE: f32 = 0.85;
+pub(crate) const STATUS_SIZE: f32 = 12.;
+
+// 状态栏和侧栏底边共用分隔线。大字模式下为完整的一行文字留出上下间距。
+pub(crate) fn footer_height(ui: &Ui<'_>) -> f32 {
+    let font = Font::ui(ui.theme().text_size(STATUS_SIZE));
+    (metrics(ui, font).0 + 7.).max(32.)
+}
 
 // 横轴匀速，纵轴为 Winc 的三次缓出。反向、重绘和关闭动效都交给 CPUI。
 pub(crate) fn ease_out(seconds: f32) -> Motion {
@@ -28,14 +37,72 @@ pub(crate) fn reveal_opacity(share: f32) -> f32 {
     t * t * (3. - 2. * t)
 }
 
+// 正文、标题和紧凑控件中的浮层沿用界面字号，保留系统文字缩放。
+pub(crate) fn interface_theme(base: Theme) -> Theme {
+    let theme = base.with_font_size(13);
+    Theme {
+        font_size_sm: theme.font_size,
+        ..theme
+    }
+}
+
+// 固定高度的标签和菜单先收紧行间距，文字本身放不下时才按可用行高调整字号。
+pub(crate) fn fit_row(ui: &Ui<'_>, height: f32) -> Theme {
+    let mut theme = ui.theme();
+    let room = height.floor().max(1.);
+    let (line, _) = metrics(ui, Font::ui(theme.font_size));
+    if line > room {
+        let base = theme.font_size / theme.text_scale;
+        theme = theme.with_font_size((base * room / line).floor().max(1.));
+    }
+    theme.row_height = theme.row_height.min(room);
+    theme
+}
+
 pub(crate) fn tooltip(ui: &mut Ui<'_>, target: &Response, text: impl Display) {
-    ui.tooltip_with(target, &text).children(|ui| {
-        tooltip_content(ui, &text);
+    tooltip_at(ui, target, text, Side::Bottom);
+}
+
+pub(crate) fn tooltip_at(ui: &mut Ui<'_>, target: &Response, text: impl Display, side: Side) {
+    // 只暂停鼠标悬停，仍由 CPUI 提供读屏描述和键盘焦点提示。
+    let hidden = target.hovered() && hover_tip_hidden(ui, target.id());
+    let tip = ui.tooltip_with(target, &text).side(side);
+    let tip = if hidden {
+        tip.delay(Duration::MAX)
+    } else {
+        tip
+    };
+    tip.children(|ui| {
+        tooltip_content(ui, target.rect(), &text);
     });
 }
 
-fn tooltip_content<'u, 'a>(ui: &'u mut Ui<'a>, text: impl Display) -> Element<'u, 'a, Text> {
-    let theme = ui.theme();
+// 只在指针停留于同一目标时保留状态。移开后，下一次悬停可再次显示提示。
+pub(crate) fn hover_tip_hidden(ui: &mut Ui<'_>, key: impl Hash) -> bool {
+    let input = ui.input();
+    let dismiss = input.down
+        || input.released
+        || input.secondary
+        || !input.keys.is_empty()
+        || !input.shortcuts.is_empty()
+        || !input.text.is_empty()
+        || !input.preedit.is_empty();
+    ui.local_mut(
+        ("hidden-tip", key),
+        || false,
+        |hidden| {
+            *hidden |= dismiss;
+            *hidden
+        },
+    )
+}
+
+fn tooltip_content(ui: &mut Ui<'_>, anchor: Rect, text: impl Display) {
+    let theme = interface_theme(ui.theme());
+    let (line, advance) = metrics(ui, Font::ui(theme.font_size));
+    // 给上下内边距、锚点和窗口边缘各留 4 像素。长路径只截断显示，保留完整的无障碍描述。
+    let room = anchor.y.max(ui.window_size().1 - anchor.bottom()) - 16.;
+    let lines = 1 + ((room - line) / advance) as u32;
     let edge = theme.tooltip.mix(theme.tooltip_foreground, 0.22);
     // 阴影会画进圆角所在的方形区域，需要在同一层用底色盖住内侧。
     ui.column()
@@ -45,7 +112,13 @@ fn tooltip_content<'u, 'a>(ui: &'u mut Ui<'a>, text: impl Display) -> Element<'u
         .rounded_sm()
         .border(1, edge)
         .shadow(6, 0, theme.shadow);
-    ui.text(text).text_sm().text_color(theme.tooltip_foreground)
+    ui.with_theme(theme, |ui| {
+        ui.text(text)
+            .text_sm()
+            .text_color(theme.tooltip_foreground)
+            .w(Sizing::Percent(1.))
+            .line_clamp(lines.min(6));
+    });
 }
 
 // 正文里的多个链接共用一个段落控件，按各自的文字位置放置提示框。
@@ -57,19 +130,17 @@ struct LinkTooltip<'a> {
 impl Widget for LinkTooltip<'_> {
     fn show(self, ui: &mut Ui<'_>) -> Response {
         let theme = ui.theme();
-        let (width, height) = ui.window_size();
-        let (line, advance) = metrics(ui, Font::ui(theme.font_size_sm));
-        // 预留上下内边距各 4 像素，以及 CPUI 在链接和窗口两端各留的 4 像素。
-        let room = self.anchor.y.max(height - self.anchor.bottom()) - 16.;
-        let lines = 1 + ((room - line) / advance) as u32;
+        let width = ui.window_size().0;
         ui.overlay(Place::Below(self.anchor))
             .max_w((320. * theme.text_scale).min(width - 8.))
             .px(8)
             .py(4)
             .children_with_response(|ui| {
-                tooltip_content(ui, format_args!("Ctrl + 单击打开链接\n{}", self.address))
-                    .w(Sizing::Percent(1.))
-                    .line_clamp(lines);
+                tooltip_content(
+                    ui,
+                    self.anchor,
+                    format_args!("Ctrl + 单击打开链接\n{}", self.address),
+                );
             })
             .1
     }
@@ -199,7 +270,7 @@ impl Families {
     pub(crate) fn font_set(&self) -> FontSet {
         let mut set = fonts();
         if !self.interface.is_empty() {
-            set.ui.push(FontSpec::Name(self.interface.clone()));
+            set.ui.insert(0, FontSpec::Name(self.interface.clone()));
         }
         if !self.body.is_empty() {
             set.add(FontStack::proportional(vec![FontSpec::Name(
@@ -215,6 +286,13 @@ impl Families {
 
 pub(crate) fn fonts() -> FontSet {
     let mut set = FontSet::default();
+    #[cfg(windows)]
+    {
+        // 西文和简体中文分别使用 Windows 界面字体，用户指定的字体始终排在它们前面。
+        set.ui
+            .extend(["Segoe UI", "Microsoft YaHei UI"].map(|name| FontSpec::Name(name.into())));
+        set.cjk_language = Some("zh-CN".into());
+    }
     let families = [
         "Cascadia Mono",
         "Consolas",
@@ -283,7 +361,7 @@ impl Palette {
     }
 
     fn theme(self, base: Theme) -> Theme {
-        let base = base.with_accent(self.accent).with_font_size(13);
+        let base = interface_theme(base.with_accent(self.accent));
         Theme {
             background: self.paper,
             foreground: self.ink,
@@ -294,7 +372,6 @@ impl Palette {
             border_strong: self.edge,
             secondary: self.mist,
             secondary_foreground: self.ink,
-            font_size_sm: base.font_size,
             ..base
         }
     }

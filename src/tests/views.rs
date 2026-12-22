@@ -2,7 +2,7 @@ use std::fs;
 use std::time::{Duration, Instant};
 
 use cpui::accesskit::Toggled;
-use cpui::{Key, Shortcut};
+use cpui::{Key, Shortcut, TextScale};
 use cpui_test::{Harness, Role, Setup};
 use tempfile::tempdir;
 
@@ -69,6 +69,42 @@ fn view_tooltip_explains_the_current_view_and_the_actual_click_target() {
 }
 
 #[test]
+fn typing_in_find_dismisses_a_parked_toolbar_tip_until_the_pointer_returns() {
+    let setup = Setup::new().size(960, 540).scale(1.).theme(style::dark());
+    let mut h = Harness::with(setup, Fenlune::with_draft());
+    h.type_and_settle("月光");
+    h.hover(Role::Button, "阅读视图");
+    h.advance(Duration::from_millis(400));
+    h.only(Role::Tooltip);
+    let hint = h
+        .get(Role::Button, "阅读视图")
+        .node
+        .description()
+        .unwrap()
+        .to_owned();
+
+    h.shortcut_and_settle(Shortcut::command('h'));
+    h.get(Role::TextInput, "替换为");
+    assert!(h.all(Role::Tooltip).is_empty());
+    h.type_and_settle("月");
+    h.advance(Duration::from_secs(2));
+    assert_eq!(h.get(Role::TextInput, "查找内容").node.value(), Some("月"));
+    assert!(h.all(Role::Tooltip).is_empty());
+    assert_eq!(
+        h.get(Role::Button, "阅读视图").node.description(),
+        Some(hint.as_str())
+    );
+    h.key_and_settle(Key::Escape);
+    assert!(h.find(Role::TextInput, "查找内容").is_none());
+    assert_eq!(h.app.source(), "月光");
+
+    h.move_to((10., 180.));
+    h.hover(Role::Button, "阅读视图");
+    h.advance(Duration::from_millis(400));
+    h.only(Role::Tooltip);
+}
+
+#[test]
 fn view_menu_keys_choose_the_view_without_editing_the_document() {
     let mut h = Harness::new(Fenlune::with_draft());
     h.type_text("第一行\n第二行");
@@ -80,6 +116,30 @@ fn view_menu_keys_choose_the_view_without_editing_the_document() {
         assert_eq!(h.app.tabs.current().editor.view, expected);
         assert!(h.all(Role::MenuItemCheckBox).is_empty());
         assert_eq!(h.app.source(), "第一行\n第二行");
+    }
+}
+
+#[test]
+fn short_windows_keep_the_last_file_and_document_actions_in_view_at_large_text_sizes() {
+    for (theme, scale) in [(style::light(), 1.5), (style::dark(), 2.25)] {
+        let setup = Setup::new()
+            .size(440, 300)
+            .theme(theme)
+            .fonts(style::fonts());
+        let mut h = Harness::with(setup, Fenlune::with_draft());
+        h.ctx.set_text_scale(TextScale::Fixed(scale));
+        h.settle();
+        h.click_and_settle(Role::Button, "更多操作");
+        let last = h.get(Role::MenuItem, REVEAL).rect();
+        assert!(last.y >= 0. && last.bottom() <= 300., "{scale} {last:?}");
+        h.click_and_settle(Role::MenuItem, "查找");
+        h.get(Role::TextInput, "查找内容");
+        h.key_and_settle(Key::Escape);
+        h.click_and_settle(Role::Button, "切换侧栏");
+        h.click_and_settle(Role::Button, "文件");
+        let last = h.get(Role::MenuItem, "设置").rect();
+        assert!(last.y >= 0. && last.bottom() <= 300., "{scale} {last:?}");
+        assert_eq!(h.click(Role::MenuItem, "设置").open_windows.len(), 1);
     }
 }
 
