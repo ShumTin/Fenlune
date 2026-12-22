@@ -2,7 +2,7 @@
 
 Fenlune 是一款本地 Markdown 编辑器。可以直接打开已有的笔记文件夹，离线写作、阅读和导出文稿，无需注册账号。初次试用请先备份重要文稿和图片。
 
-本版[尚未发布](../../CHANGELOG.md#未发布)。正在使用 `0.4.0-beta.1` 的用户可查阅[该版本的试用说明](https://github.com/ShumTin/Fenlune/releases/tag/v0.4.0-beta.1)。
+请从 [GitHub 预发布页](https://github.com/ShumTin/Fenlune/releases/tag/v0.4.0-beta.2) 下载安装版或便携版，页面列出了两份文件的大小和 SHA-256。
 
 ## 这次有哪些变化
 

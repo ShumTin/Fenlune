@@ -29,16 +29,16 @@
 
 ## Getting started
 
-**[0.4.0-beta.1](https://github.com/ShumTin/Fenlune/releases/tag/v0.4.0-beta.1)** is the published preview for Windows x64. Both downloads are unsigned. Back up important documents and images before trying it. The app and release notes are in Simplified Chinese.
+**[0.4.0-beta.2](https://github.com/ShumTin/Fenlune/releases/tag/v0.4.0-beta.2)** is a preview for Windows x64. Both downloads are unsigned. Back up important documents and images before trying it. The app and [release notes](packaging/windows/Beta发布说明.md) are in Simplified Chinese.
 
-Choose one file from [GitHub Releases](https://github.com/ShumTin/Fenlune/releases). To try the [upcoming changes](packaging/windows/Beta发布说明.md), [run from source](#run-from-source).
+To upgrade from an earlier beta, save your work, exit Fenlune and download the new version manually. Choose one file from [GitHub Releases](https://github.com/ShumTin/Fenlune/releases/tag/v0.4.0-beta.2).
 
-- **Installer.** Run `Fenlune-0.4.0-beta.1-windows-x64-setup.exe` to install for the current Windows user. File Explorer integration and Open with registration are optional.
+- **Installer.** Run `Fenlune-0.4.0-beta.2-windows-x64-setup.exe` to install for the current Windows user. Installing or upgrading adds Fenlune to the Start menu. The desktop shortcut, File Explorer integration and Open with registration are optional.
 - **Portable.** Run `Fenlune.exe` directly. Settings and drafts stay in `%LOCALAPPDATA%\Fenlune` when you move the executable.
 
 The installed edition keeps its data in the `data` folder under the installation directory. Each edition has its own settings, history and recovery copies. The installer preserves any default app you’ve chosen. See [file associations in Chinese](docs/GUIDE.md#双击打开-markdown).
 
-**[0.4.0-beta.2 (unreleased)](CHANGELOG.md#未发布)** adds a Start menu entry on every install and upgrade. The desktop shortcut remains optional. Double-click the filename above the document to rename it, or hide it under Settings → Editor (编辑器). Preview body text as you adjust its size under Appearance (外观).
+Double-click the filename above the document to rename it, or hide it under Settings → Editor (编辑器). Preview body text as you adjust its size under Appearance (外观).
 
 ## From notes to a finished document
 
