@@ -841,8 +841,8 @@ impl Editor {
                     title.show(ui, limit);
                 }
                 let link =
-                    reader.blocks[row].show(ui, self.settings.layout.spacing, |ui, picture| {
-                        gallery.show(ui, picture);
+                    reader.blocks[row].show(ui, self.settings.layout.spacing, |ui, pictures| {
+                        gallery.show(ui, pictures);
                     });
                 if let Some(address) = link {
                     self.open_link = Some(address);

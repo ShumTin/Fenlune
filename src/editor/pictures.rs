@@ -1,7 +1,7 @@
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use cpui::{Bitmap, ClipboardImage, CursorIcon, Key, Rect, Response, Ui};
+use cpui::{Align, Bitmap, ClipboardImage, CursorIcon, Key, Rect, Response, Ui};
 use fenlune_editor::splice;
 
 use crate::document::images;
@@ -56,10 +56,45 @@ impl<'a> Gallery<'a> {
         }
     }
 
-    pub(super) fn show(&mut self, ui: &mut Ui<'_>, picture: &Picture) -> Rect {
-        ui.key(("picture", picture.span.start, &picture.target), |ui| {
-            let path = images::resolve(self.note, &picture.target);
-            let remote = images::remote_url(&picture.target);
+    pub(super) fn show(&mut self, ui: &mut Ui<'_>, pictures: &[Picture]) -> Rect {
+        let available = ui.available_width().clamp(1., self.viewport);
+        let first = &pictures[0];
+        let Some(html) = &first.html else {
+            return self.picture(ui, first, available);
+        };
+        // 一组徽章按原尺寸排在同一行，容不下时整枚换行。点击区域仍由各自的图片响应。
+        let row = ui.flow().w_fill().gap(6).items_center();
+        let row = match html.align {
+            Align::Center => row.justify_center(),
+            Align::End => row.justify_end(),
+            _ => row,
+        };
+        row.children(|ui| {
+            let mut bounds = self.picture(ui, first, available);
+            for picture in &pictures[1..] {
+                let next = self.picture(ui, picture, available);
+                let x = bounds.x.min(next.x);
+                let y = bounds.y.min(next.y);
+                bounds = Rect::new(
+                    x,
+                    y,
+                    bounds.right().max(next.right()) - x,
+                    bounds.bottom().max(next.bottom()) - y,
+                );
+            }
+            bounds
+        })
+    }
+
+    fn picture(&mut self, ui: &mut Ui<'_>, picture: &Picture, available: f32) -> Rect {
+        let html = picture.html.as_deref();
+        let target = html
+            .and_then(|image| image.dark.as_deref())
+            .filter(|_| ui.theme().is_dark())
+            .unwrap_or(&picture.target);
+        ui.key(("picture", picture.span.start, target), |ui| {
+            let path = images::resolve(self.note, target);
+            let remote = images::remote_url(target);
             let preview = match (&path, remote) {
                 (Some(file), _) => self.cache.get(ui, Source::Local(file.clone())),
                 (_, Some(url)) => self.cache.get(ui, Source::Remote(url.to_owned())),
@@ -70,16 +105,34 @@ impl<'a> Gallery<'a> {
             } else {
                 &picture.alt
             };
-            let available = ui.available_width().clamp(1., self.viewport);
             let (area, size) = match &preview {
                 Preview::Ready(bitmap) => {
-                    let line = min_height(ui);
-                    let (area, width) = ui
-                        .column()
-                        .w_fill()
-                        .min_h(line)
-                        .children(|ui| self.bitmap(ui, picture, bitmap, label, available));
+                    let (area, width) = if html.is_some() {
+                        self.bitmap(ui, picture, bitmap, label, available)
+                    } else {
+                        let line = min_height(ui);
+                        ui.column()
+                            .w_fill()
+                            .min_h(line)
+                            .children(|ui| self.bitmap(ui, picture, bitmap, label, available))
+                    };
                     (area, Some((width, available)))
+                }
+                Preview::Loading
+                    if let Some(width) = picture.width
+                        && let Some(height) = html.and_then(|image| image.height)
+                        && height <= 1024 =>
+                {
+                    let (w, h) = images::fitted((width, height), None, available);
+                    (
+                        ui.stack()
+                            .size(w, h)
+                            .rounded(4)
+                            .bg_muted()
+                            .children_with_response(|_| {})
+                            .1,
+                        None,
+                    )
                 }
                 Preview::Deferred => (network_button(ui, label, "加载网络图片"), None),
                 Preview::Loading => (placeholder(ui, label, "正在载入"), None),
@@ -89,10 +142,12 @@ impl<'a> Gallery<'a> {
                 Preview::Missing => (placeholder(ui, label, "图片不可用"), None),
             };
             let selected = selected_or_editing(picture, &self.selection);
+            let link = html.and_then(|image| image.link.as_deref());
+            let follow = link.filter(|_| self.view != View::Live || ui.input().command);
             if area.hovered() || area.pressed() || area.secondary_clicked() {
                 if !self.captured && (size.is_some() || remote.is_some() || self.view != View::Read)
                 {
-                    if selected && size.is_some() && area.hovered() {
+                    if selected && size.is_some() && area.hovered() && follow.is_none() {
                         Icon::zoom_cursor(ui);
                     } else {
                         ui.set_cursor(CursorIcon::Pointer);
@@ -102,6 +157,9 @@ impl<'a> Gallery<'a> {
             }
             if area.clicked() && self.request.is_none() {
                 self.request = match preview {
+                    Preview::Ready(_) if let Some(url) = follow => {
+                        Some(Request::OpenLink(url.to_owned()))
+                    }
                     Preview::Ready(bitmap) if selected => {
                         let preview = match path.as_deref() {
                             Some(file) => ImagePreview::new(bitmap, file),
@@ -122,12 +180,18 @@ impl<'a> Gallery<'a> {
                 self.captured = true;
             }
             if size.is_none() {
-                tooltip(ui, &area, &picture.target);
+                tooltip(ui, &area, target);
+            } else if let Some(url) = link {
+                if self.view == View::Live {
+                    tooltip(ui, &area, format_args!("Ctrl + 单击打开链接\n{url}"));
+                } else {
+                    tooltip(ui, &area, url);
+                }
             }
             let theme = interface_theme(ui.theme());
             let menu = ui.with_theme(theme, |ui| {
                 popup::context_menu(ui, &area, |ui| {
-                    self.menu(ui, picture, path.as_deref(), size)
+                    self.menu(ui, picture, target, path.as_deref(), size)
                 })
             });
             if let Some(choice) = menu {
@@ -144,12 +208,18 @@ impl<'a> Gallery<'a> {
         &self,
         ui: &mut Ui<'_>,
         picture: &Picture,
+        target: &str,
         path: Option<&Path>,
         size: Option<(f32, f32)>,
     ) -> Option<Request> {
-        if self.view != View::Read {
+        if self.view != View::Read && picture.html.is_some() {
+            if Icon::CODE_XML.menu(ui, "编辑 HTML 源码").clicked() {
+                return Some(edit_markup(picture));
+            }
+            ui.menu_separator();
+        } else if self.view != View::Read {
             if size.is_none()
-                && images::remote_url(&picture.target).is_some()
+                && images::remote_url(target).is_some()
                 && Icon::CODE_XML.menu(ui, "编辑图片链接").clicked()
             {
                 return Some(edit_markup(picture));
@@ -187,7 +257,7 @@ impl<'a> Gallery<'a> {
             if let Some(file) = path {
                 ui.copy_text(file.to_string_lossy());
             } else {
-                ui.copy_text(&picture.target);
+                ui.copy_text(target);
             }
         }
         if Icon::FOLDER_OPEN
@@ -213,10 +283,16 @@ impl<'a> Gallery<'a> {
         if ui.input().cancel || ui.key_pressed(Key::Escape) {
             grip = None;
         }
-        let width = grip.and_then(|g| g.width(ui, available)).or(picture.width);
+        let width = grip
+            .and_then(|g| g.width(ui, available))
+            .or_else(|| picture.display_width(bitmap.size(), available));
         let (w, h) = images::fitted(bitmap.size(), width, available);
         let selected = selected_or_editing(picture, &self.selection) || grip.is_some();
-        let radius = 5_f32.min(w.min(h) / 4.);
+        let radius = if picture.html.is_some() {
+            0.
+        } else {
+            5_f32.min(w.min(h) / 4.)
+        };
         let (handle, area) = ui.stack().w(w).h(h).children_with_response(|ui| {
             if selected {
                 controls::outline(ui, radius);
@@ -235,6 +311,10 @@ impl<'a> Gallery<'a> {
                 available,
                 visible: selected || state.hovered,
             };
+            // HTML 的宽高和路径由原标签管理，不套用 Markdown 的替换与缩放语法。
+            if picture.html.is_some() {
+                return None;
+            }
             if self.view != View::Read && frame.visible && grip.is_none() {
                 ui.key("actions", |ui| self.controls(ui, picture, &frame));
             }
@@ -433,12 +513,17 @@ impl Editor {
         };
         let selection = self.selection();
         let range = selection.start.min(selection.end)..selection.start.max(selection.end);
-        if let Some(picture) = reader.blocks[reader.block_at(range.start)]
+        let block = &reader.blocks[reader.block_at(range.start)];
+        if let Some(picture) = block
             .pictures
             .iter()
             .find(|p| selected_or_editing(p, &range))
         {
-            let end = picture.span.end;
+            let end = if block.is_html() {
+                block.range.end
+            } else {
+                picture.span.end
+            };
             ui.take_key(Key::Escape);
             self.select_document(ui, &input, end..end);
             self.activate();

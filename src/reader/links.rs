@@ -1,8 +1,69 @@
 use std::collections::HashMap;
+use std::ops::Range;
+use std::sync::Arc;
 
 use percent_encoding::percent_decode_str;
 
-use super::Heading;
+use super::markup::inline::Mark;
+use super::{Body, Heading, Picture, markup};
+
+pub(crate) enum Reference {
+    Image(String),
+    Link(String),
+}
+
+pub(crate) type References = Vec<(Range<usize>, Reference)>;
+
+fn image_targets(items: &mut References, picture: Picture) {
+    items.push((picture.span.clone(), Reference::Image(picture.target)));
+    if let Some(dark) = picture.html.and_then(|html| html.dark) {
+        items.push((picture.span, Reference::Image(dark)));
+    }
+}
+
+// 检查只使用实际参与排版的地址，跳过脚本、代码示例及未能配对的标签。
+pub(crate) fn block_targets(source: &str, span: Range<usize>, items: &mut References) {
+    let Some(blocks) = markup::blocks(source, span) else {
+        return;
+    };
+    for block in blocks {
+        let mut previous = None;
+        if let Body::Prose(_, runs) = block.body {
+            for run in runs {
+                if let Some(url) = run.target
+                    && previous.as_ref().is_none_or(|p| !Arc::ptr_eq(p, &url))
+                {
+                    items.push((run.span, Reference::Link(url.to_string())));
+                    previous = Some(url);
+                }
+            }
+        }
+        for picture in block.pictures {
+            if let Some(url) = picture.html.as_ref().and_then(|html| html.link.as_ref()) {
+                items.push((picture.span.clone(), Reference::Link(url.to_string())));
+            }
+            image_targets(items, picture);
+        }
+    }
+}
+
+pub(crate) fn inline_targets(source: &str, spans: &[Range<usize>], items: &mut References) {
+    let Some(marks) = markup::inline::parse(source, spans.iter().cloned()) else {
+        return;
+    };
+    for (span, mark) in spans.iter().zip(marks) {
+        match mark {
+            Mark::Open(name, ref format)
+                if name == "a"
+                    && let Some(url) = &format.link =>
+            {
+                items.push((span.clone(), Reference::Link(url.to_string())));
+            }
+            Mark::Image(picture) => image_targets(items, *picture),
+            _ => {}
+        }
+    }
+}
 
 pub(crate) fn web_address(address: &str) -> bool {
     let Some((scheme, rest)) = address.split_once("://") else {
@@ -40,6 +101,17 @@ pub(crate) fn external(address: &str) -> bool {
         }
         _ => false,
     }
+}
+
+pub(super) fn safe_link(address: &str) -> bool {
+    if external(address) {
+        return true;
+    }
+    let address = address.trim();
+    !address.is_empty()
+        && !address.starts_with("//")
+        && !address.contains(['\\', ':'])
+        && !address.contains(char::is_control)
 }
 
 fn slug(title: &str) -> String {

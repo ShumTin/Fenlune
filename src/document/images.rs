@@ -1,12 +1,14 @@
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::sync::atomic::AtomicBool;
 #[cfg(windows)]
 use std::sync::atomic::Ordering;
 
 use cpui::Bitmap;
 use percent_encoding::percent_decode_str;
+use resvg::{tiny_skia, usvg};
 
 use crate::file::local_path;
 use crate::reader::links;
@@ -146,7 +148,50 @@ fn decode(bytes: &[u8]) -> Option<Bitmap> {
     if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
         return Bitmap::from_webp(bytes).ok();
     }
-    None
+    svg(bytes)
+}
+
+fn svg(bytes: &[u8]) -> Option<Bitmap> {
+    // 字体库只在绘制第一张含文字的图时扫描一次。外部图像和嵌套数据均不交给解析器加载。
+    static FONTS: LazyLock<usvg::FontdbResolver> = LazyLock::new(usvg::FontdbResolver::system);
+    if bytes.len() > 4 * 1024 * 1024 {
+        return None;
+    }
+    let xml = std::str::from_utf8(bytes).ok()?;
+    let options = usvg::roxmltree::ParsingOptions {
+        nodes_limit: 50_000,
+        allow_dtd: false,
+        ..Default::default()
+    };
+    let doc = usvg::roxmltree::Document::parse_with_options(xml, options).ok()?;
+    if !doc.root_element().has_tag_name("svg") {
+        return None;
+    }
+    let resolvers = usvg::Resolvers {
+        image_href: usvg::ImageHrefResolver {
+            resolve_data: Box::new(|_, _, _, _| None),
+            resolve_string: Box::new(|_, _, _| None),
+        },
+        font: &*FONTS,
+    };
+    let opt = usvg::Options {
+        max_depth: 64,
+        ..Default::default()
+    };
+    let tree = usvg::Tree::from_xmltree(&doc, &opt, &resolvers).ok()?;
+    let size = tree.size().to_int_size();
+    let (w, h) = (size.width(), size.height());
+    // 与图片缓存的预算相配，先限制像素再分配画布。
+    if w.max(h) > 8192 || w * h > 12 * 1024 * 1024 {
+        return None;
+    }
+    let mut pixmap = tiny_skia::Pixmap::new(w, h)?;
+    resvg::render(
+        &tree,
+        tiny_skia::Transform::identity(),
+        &mut pixmap.as_mut(),
+    );
+    Bitmap::from_rgba(w, h, pixmap.take_demultiplied())
 }
 
 pub(crate) fn fitted(

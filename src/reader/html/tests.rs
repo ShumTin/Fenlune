@@ -37,7 +37,7 @@ fn math_is_embedded_locally_in_both_formats_and_errors_remain_literal() {
 }
 
 #[test]
-fn only_plain_break_tags_in_table_cells_become_line_breaks() {
+fn plain_breaks_render_in_prose_and_cells_preserving_code_and_attributes() {
     let page = render(
         "段外<br>文字\n\n| 名称 | 内容 |\n|---|---|\n\
          | A<br>B | 甲<BR />乙<br/>丙 |\n| `<br>` | <br data-x='abc'> |",
@@ -46,9 +46,9 @@ fn only_plain_break_tags_in_table_cells_become_line_breaks() {
     );
     assert!(page.contains("A<br />\nB"));
     assert!(page.contains("甲<br />\n乙<br />\n丙"));
-    assert_eq!(page.matches("<br />").count(), 3);
+    assert_eq!(page.matches("<br />").count(), 4);
     assert!(page.contains("<code>&lt;br&gt;</code>"));
-    assert!(page.contains("段外&lt;br&gt;文字"));
+    assert!(page.contains("段外<br />\n文字"));
     assert!(page.contains("&lt;br data-x="));
     assert!(!page.contains("<br data-x="));
 }
@@ -80,7 +80,7 @@ fn exported_page_keeps_structure_marks_and_only_safe_links() {
         "<table>",
         "<code class=\"language-rs\">x &lt; y",
         "&lt;script&gt;",
-        "&lt;b&gt;字",
+        "<b>字</b>",
         "坏地址",
         "数据",
         "</body>\n</html>",
@@ -95,10 +95,85 @@ fn exported_page_keeps_structure_marks_and_only_safe_links() {
         "<script>",
         "javascript:",
         "data:text/html",
-        "<b>字",
         "<img src=\"http",
     ] {
         assert!(!page.contains(forbidden));
+    }
+}
+
+#[test]
+fn readme_exports_three_distinct_links_with_local_badge_images() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let raw = include_str!("../../../README.md");
+    let row = raw
+        .split("\n\n")
+        .find(|s| s.contains("badge-license.svg"))
+        .unwrap();
+    let result = Html::Offline
+        .generate(
+            row,
+            "徽章",
+            Some(&root.join("README.md")),
+            &Control::default(),
+        )
+        .unwrap();
+    let page = String::from_utf8(result.bytes).unwrap();
+    let body = page.split_once("<main>").unwrap().1;
+    assert_eq!(body.matches("src=\"data:image/png;base64,").count(), 3);
+    assert_eq!(body.matches("</a> <a href=").count(), 2);
+    for segment in ["main/LICENSE", "rust-2024/index.html", "DEEIX-AI/cpui"] {
+        assert!(body.contains(&format!("{segment}\"><img ")));
+    }
+}
+
+#[test]
+fn safe_html_is_rebuilt_for_online_and_offline_export() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let raw = concat!(
+        "<h1 align='center' onclick='run()'>测试 &amp; 文字</h1>\n\n",
+        "<p style='text-align: center; color:red'><a href='#测试--文字'>",
+        "<img src='docs/images/badges.svg' width='142' alt='说明' onerror='run()'></a></p>\n\n",
+        "<p><a href='java&#x73;cript:run()'>普通文字</a></p>\n\n",
+        "链接 <a href='a.md'>文档</a> 和 <strong>粗体</strong><br>末尾\n\n",
+        "<img alt='远程' src='https://example.org/a.svg'>"
+    );
+    for kind in [Html::Standard, Html::Offline] {
+        let file = kind
+            .generate(
+                raw,
+                "样稿",
+                Some(&root.join("README.md")),
+                &Control::default(),
+            )
+            .unwrap();
+        assert_eq!(file.missing_image, None);
+        let page = String::from_utf8(file.bytes).unwrap();
+        let body = page.split_once("<main>").unwrap().1;
+        for part in [
+            "<h1 align=\"center\" id=\"测试--文字\">测试 &amp; 文字</h1>",
+            "<p align=\"center\"><a href=\"#",
+            "width=\"142\" src=\"data:image/png;base64,",
+            "<a href=\"a.md\">文档</a>",
+            "<strong>粗体</strong><br />",
+            "普通文字",
+        ] {
+            assert!(body.contains(part), "{part}");
+        }
+        for bad in [
+            "onclick",
+            "onerror",
+            "javascript:",
+            "run()",
+            "color:red",
+            "<script",
+        ] {
+            assert!(!body.contains(bad), "{bad}");
+        }
+        assert_eq!(
+            body.contains("src=\"https://example.org/a.svg\""),
+            kind == Html::Standard
+        );
+        assert_eq!(body.contains("查看网络图片"), kind == Html::Offline);
     }
 }
 

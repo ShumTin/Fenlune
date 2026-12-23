@@ -12,8 +12,9 @@ use crate::document::images;
 use crate::file;
 
 use super::formula::{Export, Mode, currency_range};
-use super::{InlineStyle, Picture, Reader, events, links, outline, table};
+use super::{InlineStyle, Picture, Reader, events, is_inline, links, markup, outline, table};
 
+mod tags;
 #[cfg(test)]
 mod tests;
 
@@ -120,6 +121,12 @@ impl Media<'_> {
         }
         if let Some(width) = picture.width {
             write!(tag, "\" width=\"{width}").unwrap();
+        } else if let Some(html) = &picture.html {
+            if let Some(percent) = html.percent {
+                write!(tag, "\" style=\"width:{}%", percent * 100.).unwrap();
+            } else if let Some(height) = html.height {
+                write!(tag, "\" style=\"height:{height}px").unwrap();
+            }
         }
         if images::remote_url(&picture.target).is_some() {
             if self.kind == Html::Offline {
@@ -206,9 +213,28 @@ fn body<'a>(
     let mut link = false;
     let mut in_cell = false;
     let mut nested = 0;
+    let mut pending = Vec::new();
     while let Some((mut event, span)) = input.next() {
         control.check()?;
+        if !pending.is_empty() && !is_inline(&event) {
+            tags::inline(source, &mut result, &pending, media);
+            pending.clear();
+        }
         match &mut event {
+            Event::Start(Tag::HtmlBlock) if nested == 0 => {
+                if let Some(blocks) = markup::blocks(source, span) {
+                    input.find(|(e, _)| *e == Event::End(TagEnd::HtmlBlock));
+                    for block in blocks {
+                        let id = block
+                            .is_heading()
+                            .then(|| anchors.next())
+                            .flatten()
+                            .map(|(_, id)| id);
+                        tags::block(block, id, &mut result, media);
+                    }
+                    continue;
+                }
+            }
             Event::InlineMath(_) if currency_range(source, &span) => {
                 event = Event::Text(source[span].into());
             }
@@ -263,7 +289,7 @@ fn body<'a>(
                 link = false;
                 if let Some(fragment) = dest_url.strip_prefix('#').and_then(links::fragment) {
                     *dest_url = format!("#{fragment}").into();
-                } else if *link_type != LinkType::Email && !safe_link(dest_url) {
+                } else if *link_type != LinkType::Email && !links::safe_link(dest_url) {
                     continue;
                 }
                 link = true;
@@ -274,9 +300,17 @@ fn body<'a>(
                 }
                 link = false;
             }
-            // 仅在单元格内将无属性的换行标签转为换行事件，其余原始 HTML 始终作为文字。
             Event::InlineHtml(tag) if in_cell && table::is_line_break(tag) => {
                 event = Event::HardBreak;
+            }
+            Event::InlineHtml(text) if !in_cell => {
+                // 先按文字转义，等同段的行内标签全部配对后再替换为允许的格式。
+                pending.push(tags::Pending {
+                    index: result.len(),
+                    span,
+                    link,
+                });
+                event = Event::Text(std::mem::replace(text, "".into()));
             }
             Event::Html(text) | Event::InlineHtml(text) => {
                 event = Event::Text(std::mem::replace(text, "".into()));
@@ -296,6 +330,9 @@ fn body<'a>(
         }
         result.push(event);
     }
+    if !pending.is_empty() {
+        tags::inline(source, &mut result, &pending, media);
+    }
     Ok(result)
 }
 
@@ -304,17 +341,6 @@ fn push_indent(events: &mut Vec<Event<'_>>, line: &str) {
     if count > 0 {
         events.push(Event::Text("\u{a0}".repeat(count).into()));
     }
-}
-
-fn safe_link(address: &str) -> bool {
-    if links::external(address) {
-        return true;
-    }
-    let address = address.trim();
-    !address.is_empty()
-        && !address.starts_with("//")
-        && !address.contains(['\\', ':'])
-        && !address.contains(char::is_control)
 }
 
 fn delimiters(source: &str) -> Vec<(usize, &'static str)> {

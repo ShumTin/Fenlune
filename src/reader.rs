@@ -19,6 +19,7 @@ pub(crate) mod hit;
 pub(crate) mod html;
 pub(crate) mod links;
 mod marks;
+mod markup;
 pub(crate) mod mixed;
 #[path = "pdf.rs"]
 pub(crate) mod pdf;
@@ -41,6 +42,7 @@ pub(crate) struct Block {
     pub(crate) bullet: Option<Bullet>,
     pub(crate) inline: Vec<Inline>,
     pub(crate) pictures: Vec<Picture>,
+    html_align: Option<Align>,
     body: Body,
     depth: usize,
     marker: Option<String>,
@@ -265,10 +267,9 @@ impl Run {
         Some(formula::Expression { mode: *mode, tex })
     }
 
-    // 普通段落开头的一到三个空格会被 Markdown 略过，保留它们的原文位置和可见宽度。
-    fn indentation(source: &str, span: Range<usize>) -> Self {
+    fn plain(span: Range<usize>, text: String) -> Self {
         Self {
-            text: source[span.clone()].to_owned(),
+            text,
             span,
             bold: false,
             italic: false,
@@ -393,7 +394,26 @@ pub(crate) fn events(source: &str) -> Peekable<OffsetIter<'_>> {
 pub(crate) fn outline(source: &str) -> Vec<Heading> {
     let mut events = events(source);
     let mut headings = Vec::new();
+    let mut nested = 0;
     while let Some((event, mut range)) = events.next() {
+        match &event {
+            Event::Start(Tag::Item | Tag::BlockQuote(_)) => nested += 1,
+            Event::End(TagEnd::Item | TagEnd::BlockQuote(_)) => nested -= 1,
+            _ => {}
+        }
+        if matches!(event, Event::Start(Tag::HtmlBlock)) {
+            events.find(|(event, _)| *event == Event::End(TagEnd::HtmlBlock));
+            if nested == 0
+                && let Some(blocks) = markup::blocks(source, range)
+            {
+                for block in blocks {
+                    if let Body::Prose(Some(level), runs) = block.body {
+                        headings.push(Heading::new(block.range.start, level, &runs));
+                    }
+                }
+            }
+            continue;
+        }
         if !matches!(event, Event::Start(Tag::Heading { .. })) {
             continue;
         }
@@ -489,6 +509,7 @@ impl Reader {
                 bullet: None,
                 inline: Vec::new(),
                 pictures: Vec::new(),
+                html_align: None,
                 body,
                 depth: 0,
                 marker: None,
@@ -579,6 +600,15 @@ impl Reader {
                 }
                 Event::Start(Tag::HtmlBlock) => {
                     events.find(|(event, _)| *event == Event::End(TagEnd::HtmlBlock));
+                    if lists.is_empty()
+                        && quotes == 0
+                        && let Some(parsed) = markup::blocks(source, range.clone())
+                        && parsed.first()?.range.start >= previous_end
+                    {
+                        previous_end = parsed.last()?.range.end;
+                        blocks.extend(parsed);
+                        continue;
+                    }
                     Body::Literal(
                         source
                             .get(range.clone())?
@@ -624,6 +654,7 @@ impl Reader {
                 range,
                 inline,
                 pictures,
+                html_align: None,
                 body,
                 depth: lists.len(),
                 marker: marker.take(),
@@ -655,7 +686,8 @@ fn preserve_indent(source: &str, range: Range<usize>, runs: &mut Vec<Run>) {
                 .take_while(|&b| b == b' ')
                 .count();
             if spaces > 0 {
-                runs.push(Run::indentation(source, start..start + spaces));
+                // 保留 Markdown 略过的段首空格及其原文位置。
+                runs.push(Run::plain(start..start + spaces, " ".repeat(spaces)));
             }
         }
         start = run.span.end;
@@ -726,7 +758,7 @@ fn code_block(kind: CodeBlockKind<'_>, events: &mut Peekable<OffsetIter<'_>>) ->
     }))
 }
 
-fn is_inline(event: &Event<'_>) -> bool {
+pub(crate) fn is_inline(event: &Event<'_>) -> bool {
     let tag = match event {
         Event::Start(tag) => tag.to_end(),
         Event::End(tag) => *tag,
@@ -935,6 +967,7 @@ fn prose<'a>(
             && last.link == run.link
             && last.target == run.target
             && last.style == run.style
+            && run.style != Style::Raw
             && run.math().is_none()
             && last.span.end == run.span.start
             && last.span.len() == last.text.len()
@@ -945,6 +978,9 @@ fn prose<'a>(
         } else {
             runs.push(run);
         }
+    }
+    if !in_cell && runs.iter().any(|run| run.style == Style::Raw) {
+        markup::inline::decorate(source, &mut runs, pictures);
     }
     if source.get(range.clone())?.contains("==") {
         marks::highlight(source, &mut runs, inline);
@@ -957,6 +993,14 @@ fn prose<'a>(
 const QUOTE_PADDING: f32 = 6.;
 
 impl Block {
+    pub(crate) fn is_html(&self) -> bool {
+        self.html_align.is_some()
+    }
+
+    fn align(&self) -> Align {
+        self.html_align.unwrap_or(Align::Start)
+    }
+
     pub(crate) fn is_heading(&self) -> bool {
         matches!(self.body, Body::Prose(Some(_), _))
     }
@@ -999,7 +1043,7 @@ impl Block {
     }
 
     pub(crate) fn editable(&self) -> bool {
-        matches!(self.body, Body::Prose(..))
+        !self.is_html() && matches!(self.body, Body::Prose(..))
     }
 
     pub(crate) fn formulas(
@@ -1051,7 +1095,7 @@ impl Block {
         &self,
         ui: &mut Ui<'_>,
         spacing: LineSpacing,
-        mut image: impl FnMut(&mut Ui<'_>, &Picture),
+        mut images: impl FnMut(&mut Ui<'_>, &[Picture]),
     ) -> Option<String> {
         if let Some(row) = self.table_row() {
             return row.reading(ui);
@@ -1060,16 +1104,20 @@ impl Block {
         let mut draw = |ui: &mut Ui<'_>| {
             self.layout(ui, spacing, &[], |ui, heading, runs| {
                 if self.pictures.is_empty() {
-                    clicked = show_prose(ui, spacing, heading, runs);
+                    clicked = show_prose(ui, spacing, heading, runs, self.align());
+                } else if self.picture_row() {
+                    images(ui, &self.pictures);
                 } else {
                     ui.column().w_fill().gap(8).children(|ui| {
                         for part in self.parts(runs) {
                             match part {
                                 picture::Part::Text(runs) => {
-                                    clicked =
-                                        show_prose(ui, spacing, heading, runs).or(clicked.take());
+                                    clicked = show_prose(ui, spacing, heading, runs, self.align())
+                                        .or(clicked.take());
                                 }
-                                picture::Part::Image(picture) => image(ui, picture),
+                                picture::Part::Image(picture) => {
+                                    images(ui, std::slice::from_ref(picture))
+                                }
                             }
                         }
                     });
@@ -1128,10 +1176,18 @@ impl Block {
         self.live_body(ui, &local, |ui, heading, runs| {
             let (_, area) = ui.stack().w_fill().children_with_response(|ui| {
                 let parts = live_fragments(ui, heading, runs, source, highlights);
-                if parts.iter().any(Fragment::needs_layout) {
-                    mixed::Layout::live(ui, &parts).label(ui);
+                if parts.iter().any(Fragment::needs_layout)
+                    || self.is_html() && parts.iter().any(|part| part.weight == Weight::Overprint)
+                {
+                    mixed::Layout::new(
+                        ui,
+                        &parts,
+                        (ui.theme().font_size * 1.5).round(),
+                        self.align(),
+                    )
+                    .label(ui);
                 } else {
-                    draw_fragments(ui, &parts);
+                    draw_fragments(ui, &parts).text_align(self.align());
                 }
             });
             Some(area)
@@ -1339,6 +1395,7 @@ fn show_prose(
     spacing: LineSpacing,
     heading: Option<HeadingLevel>,
     runs: &[Run],
+    align: Align,
 ) -> Option<String> {
     let theme = ui.theme();
     let base = theme.font_size / theme.text_scale;
@@ -1346,7 +1403,7 @@ fn show_prose(
         Some(level) => heading_metrics(base, level),
         None => (base, spacing.reading(base)),
     };
-    reading_text(ui, heading, runs, metrics, Align::Start)
+    reading_text(ui, heading, runs, metrics, align)
 }
 
 // CPUI 0.4 会合并两端都是非 ASCII 字符的同字体片段，后段可能从前段起点绘制。

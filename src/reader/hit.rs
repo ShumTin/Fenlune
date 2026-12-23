@@ -31,10 +31,12 @@ impl<'a> Content<'a> {
 
     fn formula_layout(self, ui: &Ui<'_>, width: f32, advance: f32) -> Option<mixed::Layout<'a>> {
         let (heading, runs, align) = match self {
-            Self::Preview(Block {
-                body: Body::Prose(heading, runs),
-                ..
-            }) => (*heading, runs, Align::Start),
+            Self::Preview(
+                block @ Block {
+                    body: Body::Prose(heading, runs),
+                    ..
+                },
+            ) => (*heading, runs, block.align()),
             Self::Cell(cell, align) => (None, &cell.runs, align),
             _ => return None,
         };
@@ -105,7 +107,7 @@ impl<'a> Paragraph<'a> {
                 (None, crate::style::body_font(size))
             }
             Content::Cell(..) => (None, crate::style::body_font(size)),
-            Content::Preview(block) if block.editable() => {
+            Content::Preview(block) if block.editable() || block.is_html() => {
                 (Some(block), crate::style::body_font(size))
             }
             Content::Preview(block) => (Some(block), Font::mono(size)),
@@ -167,6 +169,9 @@ impl<'a> Paragraph<'a> {
     fn inset(&self, content: Content<'_>, width: f32, line: &Range<usize>) -> f32 {
         match content {
             Content::Cell(_, align) => line_inset(align, width, self.width(line.clone())),
+            Content::Preview(block) if block.is_html() => {
+                line_inset(block.align(), width, self.width(line.clone()))
+            }
             _ => 0.,
         }
     }
@@ -394,7 +399,7 @@ impl Piece {
     }
 }
 
-pub(super) fn line_inset(align: Align, width: f32, text: f32) -> f32 {
+pub(crate) fn line_inset(align: Align, width: f32, text: f32) -> f32 {
     let extra = (width - text).max(0.);
     match align {
         Align::Center => extra / 2.,

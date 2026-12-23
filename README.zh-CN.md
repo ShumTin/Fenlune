@@ -9,7 +9,9 @@
 <p align="center"><a href="README.md">English</a> · <strong>简体中文</strong></p>
 
 <p align="center">
-  <img src="docs/images/badges.svg" alt="Apache 2.0 许可 · Rust 2024 · CPUI">
+  <a href="https://github.com/ShumTin/Fenlune/blob/main/LICENSE"><img src="docs/images/badge-license.svg" width="121" height="22" alt="Apache 2.0 许可"></a>
+  <a href="https://doc.rust-lang.org/edition-guide/rust-2024/index.html"><img src="docs/images/badge-rust.svg" width="81" height="22" alt="Rust 2024"></a>
+  <a href="https://github.com/DEEIX-AI/cpui"><img src="docs/images/badge-cpui.svg" width="70" height="22" alt="界面框架 CPUI"></a>
 </p>
 
 <p align="center">
@@ -52,6 +54,8 @@
 [起始页](docs/images/welcome.png) · [表格与大纲](docs/images/table.png) · [外观设置](docs/images/settings.png)
 
 按 `Ctrl+E` 在即时、阅读和分栏模式之间切换。在右上角的更多菜单里还可以选择源码视图。
+
+开发版支持 [README 常用 HTML 和静态 SVG](docs/GUIDE.md#readme-中的-html)。在阅读和分栏预览里单击徽章跳转，即时模式下按住 `Ctrl` 单击。
 
 ![深色分栏模式，左侧编辑 Markdown，右侧预览公式和带语法高亮的 Rust 代码](docs/images/split.png)
 

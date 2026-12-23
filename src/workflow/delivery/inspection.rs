@@ -9,6 +9,7 @@ use pulldown_cmark::{Event, Tag, TagEnd};
 
 use crate::document::images;
 use crate::file;
+use crate::reader::links::{Reference, References};
 use crate::reader::{events, links, outline};
 use crate::style::{Palette, popup, tooltip};
 use crate::workflow::files::close_button;
@@ -162,6 +163,43 @@ impl Checks {
     }
 }
 
+fn references(source: &str, control: &Control) -> Result<References, String> {
+    let mut result = Vec::new();
+    let mut inline = Vec::new();
+    let mut depth = 0;
+    let mut nested = 0;
+    for (event, span) in events(source) {
+        control.check()?;
+        if !inline.is_empty() && !crate::reader::is_inline(&event) {
+            if !matches!(event, Event::End(TagEnd::TableCell)) {
+                links::inline_targets(source, &inline, &mut result);
+            }
+            inline.clear();
+        }
+        match event {
+            Event::Start(Tag::Item | Tag::BlockQuote(_)) => nested += 1,
+            Event::End(TagEnd::Item | TagEnd::BlockQuote(_)) => nested -= 1,
+            Event::Start(Tag::HtmlBlock) if nested == 0 => {
+                links::block_targets(source, span, &mut result);
+            }
+            Event::InlineHtml(_) if depth == 0 => inline.push(span),
+            Event::Start(Tag::Image { dest_url, .. }) => {
+                depth += 1;
+                if depth == 1 {
+                    result.push((span, Reference::Image(dest_url.into_string())));
+                }
+            }
+            Event::End(TagEnd::Image) => depth -= 1,
+            Event::Start(Tag::Link { dest_url, .. }) if depth == 0 => {
+                result.push((span, Reference::Link(dest_url.into_string())));
+            }
+            _ => {}
+        }
+    }
+    result.sort_by_key(|(span, _)| span.start);
+    Ok(result)
+}
+
 impl Report {
     pub(super) fn scan(
         source: &str,
@@ -172,26 +210,16 @@ impl Report {
         let mut items = Vec::new();
         let mut last = 0;
         let mut line = 1;
-        let mut depth = 0;
-        for (event, span) in events(source) {
+        for (span, reference) in references(source, control)? {
             control.check()?;
-            let (kind, state, target) = match event {
-                Event::Start(Tag::Image { dest_url, .. }) => {
-                    depth += 1;
-                    if depth > 1 {
-                        continue;
-                    }
+            let (kind, state, target) = match reference {
+                Reference::Image(dest_url) => {
                     (Kind::Image, checks.image(note, &dest_url), dest_url)
                 }
-                Event::End(TagEnd::Image) => {
-                    depth -= 1;
-                    continue;
-                }
-                Event::Start(Tag::Link { dest_url, .. }) if depth == 0 => {
+                Reference::Link(dest_url) => {
                     let (kind, state) = checks.link(source, note, &dest_url);
                     (kind, state, dest_url)
                 }
-                _ => continue,
             };
             // 同一路径只访问一次，重复引用仍各自提供行号和定位入口。
             line += source[last..span.start]
@@ -323,6 +351,42 @@ mod tests {
     use tempfile::tempdir;
 
     use super::{Checks, Control, Kind, Report, State};
+
+    #[test]
+    fn html_checks_cover_image_links_and_theme_sources_but_skip_literal_examples() {
+        let dir = tempdir().unwrap();
+        let note = dir.path().join("文稿.md");
+        let input = concat!(
+            "<h1>标题</h1>\n\n",
+            "<p><a href='#标题'><img src='missing.svg'></a></p>\n\n",
+            "<picture>\n<source media='(prefers-color-scheme: dark)' srcset='night.png'>\n",
+            "<img src='day.png'>\n</picture>\n\n",
+            "正文 <a href='second.md'>下一页</a>\n\n",
+            "<script><img src='private.png'></script>"
+        );
+        let report = Report::scan(input, Some(&note), &Control::default()).unwrap();
+        assert_eq!(report.items.len(), 5);
+        assert!(
+            report
+                .items
+                .iter()
+                .any(|i| i.kind == Kind::Heading && i.state == State::Available)
+        );
+        assert_eq!(
+            report
+                .items
+                .iter()
+                .filter(|i| i.state == State::Missing)
+                .count(),
+            4
+        );
+        assert!(
+            report
+                .items
+                .iter()
+                .any(|i| i.label == "missing.svg" && i.line == 3)
+        );
+    }
 
     #[test]
     fn each_reference_keeps_its_location_but_a_shared_file_is_only_read_once() {

@@ -9,7 +9,9 @@
 <p align="center"><strong>English</strong> · <a href="README.zh-CN.md">简体中文</a></p>
 
 <p align="center">
-  <img src="docs/images/badges.svg" alt="Apache 2.0 license · Rust 2024 · CPUI">
+  <a href="https://github.com/ShumTin/Fenlune/blob/main/LICENSE"><img src="docs/images/badge-license.svg" width="121" height="22" alt="License Apache 2.0"></a>
+  <a href="https://doc.rust-lang.org/edition-guide/rust-2024/index.html"><img src="docs/images/badge-rust.svg" width="81" height="22" alt="Rust 2024"></a>
+  <a href="https://github.com/DEEIX-AI/cpui"><img src="docs/images/badge-cpui.svg" width="70" height="22" alt="UI CPUI"></a>
 </p>
 
 <p align="center">
@@ -52,6 +54,8 @@ Use `Ctrl+N` to start a draft, `Ctrl+O` to open a local file and `Ctrl+S` to sav
 [Start screen](docs/images/welcome.png) · [Tables and outline](docs/images/table.png) · [Appearance settings](docs/images/settings.png)
 
 Press `Ctrl+E` to cycle through live editing, reading and split views. The menu in the upper right also offers a source view.
+
+The development build renders common README HTML and static SVGs. Click a linked badge in reading or split preview, or use `Ctrl+click` in live editing.
 
 ![Dark split view showing Markdown on the left and rendered math and highlighted Rust code on the right](docs/images/split.png)
 

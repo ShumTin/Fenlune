@@ -68,6 +68,7 @@ impl Block {
         removed: usize,
     ) -> Option<Self> {
         if !matches!(self.body, Body::Prose(None, _))
+            || self.html_align.is_some()
             || self.depth != 0
             || self.quotes != 0
             || inserted.start < self.range.start
@@ -146,6 +147,7 @@ impl Block {
             inline: self.inline[marks].to_vec(),
             pictures: self.pictures[photos].to_vec(),
             body: Body::Prose(None, body),
+            html_align: self.html_align,
             depth: if first { self.depth } else { 0 },
             marker: if first { self.marker.clone() } else { None },
             quotes: self.quotes,
@@ -154,7 +156,7 @@ impl Block {
 
     // Markdown 会合并一次回车两侧的正文。单独排版图片行，避免后续输入被挤到图上方。
     pub(crate) fn picture_parts(&self, source: &str) -> Option<Vec<Self>> {
-        if self.pictures.is_empty() || self.depth != 0 {
+        if self.pictures.is_empty() || self.depth != 0 || self.html_align.is_some() {
             return None;
         }
         let mut cuts = Vec::new();
@@ -217,6 +219,7 @@ impl Block {
         };
         let [run] = runs.as_slice() else { return None };
         (self.depth == 0
+            && self.html_align.is_none()
             && self.quotes == 0
             && self.inline.is_empty()
             && run.style == Style::Plain

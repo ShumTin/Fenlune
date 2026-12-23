@@ -185,6 +185,7 @@ pub(super) fn parse(
             bullet: None,
             inline,
             pictures: Vec::new(),
+            html_align: None,
             body: Body::TableRow(Box::new(TableRow {
                 index,
                 cells,

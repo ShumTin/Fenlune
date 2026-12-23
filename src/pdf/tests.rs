@@ -6,6 +6,47 @@ use tempfile::tempdir;
 
 use super::{Block, Letter, Pictures, Reader, export, render};
 
+#[test]
+fn readme_badges_share_one_centered_pdf_line() {
+    let note = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("README.md");
+    let source = include_str!("../../README.md");
+    let row = source
+        .split("\n\n")
+        .find(|s| s.contains("badge-license.svg"))
+        .unwrap();
+    let file = render(row, Some(&note)).unwrap();
+    let pdf = String::from_utf8_lossy(&file);
+    let positions: Vec<Vec<f32>> = pdf
+        .lines()
+        .filter_map(|line| {
+            line.strip_suffix(" cm")?
+                .split_ascii_whitespace()
+                .map(|s| s.parse().ok())
+                .collect()
+        })
+        .collect();
+    assert_eq!(positions.len(), 3);
+    assert!(
+        positions
+            .windows(2)
+            .all(|pair| pair[0][4] + pair[0][0] < pair[1][4] && pair[0][5] == pair[1][5])
+    );
+    assert!((positions[0][4] + positions[2][4] + positions[2][0] - super::WIDTH).abs() < 0.01);
+}
+
+#[test]
+fn centered_html_uses_searchable_text_and_rasterized_svg() {
+    let note = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("README.md");
+    let raw = "<h1 align='center'>Fenlune</h1>\n\n<p align='center'><img src='docs/images/badges.svg' width='200'></p>";
+    let reader = Reader::parse(raw);
+    let title: String = letters(&reader.blocks[0]).iter().map(|ch| ch.ch).collect();
+    assert_eq!(title, "Fenlune");
+    let file = render(raw, Some(&note)).unwrap();
+    let pdf = String::from_utf8_lossy(&file);
+    assert_eq!(pdf.matches("/Im0 Do").count(), 1);
+    assert!(pdf.contains("150 0 0 ") && pdf.contains(" 222.5 "));
+}
+
 fn letters(block: &Block) -> Vec<Letter> {
     super::letters(block, &Pictures::default())
 }

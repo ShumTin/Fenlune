@@ -503,7 +503,13 @@ fn image_hit(
     Some(if before { span.start } else { span.end })
 }
 
-fn image_caret(ui: &mut Ui<'_>, rect: Rect, span: &Range<usize>, at: usize) -> Option<Rect> {
+fn image_caret(
+    ui: &mut Ui<'_>,
+    rect: Rect,
+    span: &Range<usize>,
+    at: usize,
+    inset: f32,
+) -> Option<Rect> {
     let line = line_metrics(ui).0;
     let (left, top) = if at == span.start {
         (-3., 0.)
@@ -516,7 +522,7 @@ fn image_caret(ui: &mut Ui<'_>, rect: Rect, span: &Range<usize>, at: usize) -> O
         let color = ui.theme().accent;
         ui.column()
             .absolute()
-            .left(left)
+            .left(left + inset)
             .top(top + IMAGE_PADDING)
             .size(1.5, line)
             .bg(color);
@@ -725,6 +731,7 @@ impl<'a> Paragraph<'a> {
                 let row = &self.rows[index];
                 let block = row.block(self.reader);
                 let mut style = match block {
+                    Some(b) if b.is_html() && index == self.index && !document_selection => theme,
                     Some(b) => theme.with_font_size(b.live_size(base)),
                     None => theme,
                 };
@@ -911,26 +918,45 @@ impl<'a> Paragraph<'a> {
                                         && selected.start < picture.span.end
                                         && selected.end > picture.span.start
                                 };
+                                let raw_html = block.is_html()
+                                    && index == self.index
+                                    && !document_selection
+                                    && selected.start < block.range.end
+                                    && selected.end > block.range.start;
                                 let collapsed = block.images_only(self.source)
+                                    && !raw_html
                                     && !block.pictures.iter().any(editing)
                                     && highlight.is_none();
                                 let result = if collapsed {
                                     // 首行还包含文稿标题下的留白，不能用隐藏的图片说明测算光标。
-                                    picture_edge = block.pictures.first().map(|p| p.span.start);
+                                    picture_edge = if block.is_html() {
+                                        Some(block.range.start)
+                                    } else {
+                                        block.pictures.first().map(|p| p.span.start)
+                                    };
                                     (None, None)
                                 } else {
                                     show(ui)
                                 };
-                                for picture in &block.pictures {
+                                let count = if block.picture_row() {
+                                    block.pictures.len()
+                                } else {
+                                    1
+                                };
+                                for group in block.pictures.chunks(count) {
+                                    let picture = &group[0];
                                     ui.column()
                                         .w_fill()
                                         .max_w(limit)
                                         .py(IMAGE_PADDING)
                                         .children(|ui| {
-                                            let rect = gallery.show(ui, picture);
-                                            if let Some(at) =
-                                                image_hit(ui, rect, &picture.span, pointer)
-                                            {
+                                            let rect = gallery.show(ui, group);
+                                            let edge = if block.is_html() && collapsed {
+                                                &block.range
+                                            } else {
+                                                &picture.span
+                                            };
+                                            if let Some(at) = image_hit(ui, rect, edge, pointer) {
                                                 picture_edge = Some(at);
                                             }
                                             if collapsed
@@ -939,11 +965,20 @@ impl<'a> Paragraph<'a> {
                                                 && selected.is_empty()
                                                 && picture_caret.is_none()
                                             {
+                                                let inset =
+                                                    picture.html.as_ref().map_or(0., |image| {
+                                                        hit::line_inset(
+                                                            image.align,
+                                                            ui.available_width(),
+                                                            rect.w,
+                                                        )
+                                                    });
                                                 picture_caret = image_caret(
                                                     ui,
                                                     rect,
-                                                    &picture.span,
+                                                    edge,
                                                     selected.start,
+                                                    inset,
                                                 );
                                             }
                                         });
@@ -1193,8 +1228,8 @@ impl<'a> Paragraph<'a> {
         previous: Option<Response>,
         projection: &Projection<'_>,
     ) -> Field {
-        if let Some(block) =
-            block.filter(|b| !b.plain_text(self.source) && b.formulas().next().is_none())
+        if let Some(block) = block
+            .filter(|b| !b.is_html() && !b.plain_text(self.source) && b.formulas().next().is_none())
         {
             let (line, advance) = line_metrics(ui);
             ui.column()
@@ -1208,11 +1243,18 @@ impl<'a> Paragraph<'a> {
         ui.key("paragraph", |ui| {
             ui.column().w_fill().children(|ui| {
                 let mut body = ui.stack().w_fill().mt(margin);
-                if block.is_some_and(Block::is_code) {
+                if block.is_some_and(|b| b.is_code() || b.is_html()) {
                     body = body.px(code_pad).bg_muted().rounded(6);
                 }
                 let field = body.children(|ui| self.input(ui, previous, projection));
                 projection.formula_preview(ui);
+                if let Some(block) = block.filter(|b| b.is_html() && b.pictures.is_empty()) {
+                    let theme = ui.theme();
+                    let size = block.live_size(theme.font_size / theme.text_scale);
+                    ui.with_theme(theme.with_font_size(size), |ui| {
+                        block.show_live(ui, self.source, &[]);
+                    });
+                }
                 field
             })
         })

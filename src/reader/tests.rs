@@ -6,6 +6,100 @@ use super::{Body, InlineStyle, Reader, Style, outline, source_lines};
 mod updates;
 
 #[test]
+fn readme_html_keeps_links_pictures_and_heading_positions() {
+    for source in [
+        include_str!("../../README.md"),
+        include_str!("../../README.zh-CN.md"),
+    ] {
+        let reader = Reader::parse(source);
+        let heads = outline(source);
+        assert_eq!(heads[0].title, "Fenlune");
+        assert_eq!(heads[0].offset, source.find("<h1").unwrap());
+        assert_eq!(reader.headings(), Some(heads));
+        let pictures = reader
+            .blocks
+            .iter()
+            .flat_map(|b| &b.pictures)
+            .take(6)
+            .collect::<Vec<_>>();
+        assert_eq!(pictures.len(), 6);
+        assert_eq!(pictures[0].width, Some(120));
+        assert_eq!(pictures[0].target, "assets/fenlune.svg");
+        assert_eq!(pictures[5].target, "docs/images/editor.png");
+        let badges = &reader.blocks[reader.block_at(pictures[1].span.start)].pictures;
+        assert_eq!(badges.len(), 3);
+        for (picture, url) in badges.iter().zip([
+            "https://github.com/ShumTin/Fenlune/blob/main/LICENSE",
+            "https://doc.rust-lang.org/edition-guide/rust-2024/index.html",
+            "https://github.com/DEEIX-AI/cpui",
+        ]) {
+            assert_eq!(picture.html.as_ref().unwrap().link.as_deref(), Some(url));
+        }
+        for photo in pictures {
+            assert!(source[photo.span.clone()].starts_with("<img "));
+        }
+        let label = source.find("<a href=\"README").unwrap();
+        let at = label + source[label..].find('>').unwrap() + 1;
+        assert!(
+            reader.blocks[reader.block_at(at)]
+                .link_at(at)
+                .unwrap()
+                .address
+                .starts_with("README")
+        );
+    }
+}
+
+#[test]
+fn inline_html_coexists_with_markdown_and_falls_back_to_source_for_unclosed_tags() {
+    let source = "前 <strong>粗 <i>斜</i></strong> <mark>重点</mark> <code>原样</code><br> <a href='路.md'>路</a> 后";
+    let reader = Reader::parse(source);
+    let block = &reader.blocks[0];
+    let Body::Prose(_, runs) = &block.body else {
+        panic!()
+    };
+    assert!(runs.iter().any(|r| r.bold && r.italic && r.text == "斜"));
+    assert!(runs.iter().any(|r| r.marked && r.text == "重点"));
+    assert!(
+        runs.iter()
+            .any(|r| r.style == Style::Code && r.text == "原样")
+    );
+    assert!(runs.iter().any(|r| r.text == "\n"));
+    assert_eq!(
+        block.link_at(source.rfind('路').unwrap()).unwrap().address,
+        "路.md"
+    );
+    let literal = "示例 <b>未完成";
+    let h = Harness::new(Reader::parse(literal));
+    h.get(Role::Label, literal);
+    let protected = Reader::parse(
+        "\x60<img src='x.png'>\x60\n\n~~~html\n<p><img src='a.png'></p>\n~~~\n\n<iframe><img src='b.png'></iframe>",
+    );
+    assert!(protected.blocks.iter().all(|b| b.pictures.is_empty()));
+}
+
+#[test]
+fn html_blocks_keep_unicode_offsets_and_ignore_untrusted_targets() {
+    let text = "开始\n\n<div align='right'>\n<h2>潮汐 &amp; 月亮</h2>\n<p><b>甲</b> <a href='read.md'>乙🌙</a><br>丙</p>\n</div>\n\n<p><a href='javascript:run()'>坏链接</a></p>\n\n<script>alert(1)</script>";
+    let mut reader = Reader::parse(text);
+    assert_eq!(reader.headings(), Some(outline(text)));
+    assert_eq!(outline(text)[0].title, "潮汐 & 月亮");
+    let pos = text.find("乙").unwrap();
+    let block = &reader.blocks[reader.block_at(pos)];
+    assert_eq!(block.align(), cpui::Align::End);
+    assert_eq!(block.link_at(pos).unwrap().address, "read.md");
+    assert!(!reader.blocks[reader.block_at(text.find("坏链接").unwrap())].has_links());
+    assert!(matches!(
+        reader.blocks.last().unwrap().body,
+        Body::Literal(_)
+    ));
+    let mut edited = text.to_owned();
+    edited.insert(0, '新');
+    assert!(reader.try_edit(&edited, 0.."新".len(), 0));
+    assert_eq!(reader, Reader::parse(&edited));
+}
+
+#[test]
 fn inserting_plain_text_keeps_every_source_range_equal_to_a_full_parse() {
     let mut source = concat!(
         "# 月下手记\n\n普通文字。\n\n- **粗 *斜🌙*** 和 [文档](a(b))\n",
@@ -422,8 +516,10 @@ impl App for Reader {
     fn ui(&mut self, ui: &mut Ui<'_>) {
         ui.column().fill().children(|ui| {
             for block in &self.blocks {
-                block.show(ui, Default::default(), |ui, picture| {
-                    ui.text(format_args!("{}（{}）", picture.alt, picture.target));
+                block.show(ui, Default::default(), |ui, pictures| {
+                    for picture in pictures {
+                        ui.text(format_args!("{}（{}）", picture.alt, picture.target));
+                    }
                 });
             }
         });
@@ -512,7 +608,7 @@ fn reading_table_wraps_inside_the_column_without_overlapping_the_next_row() {
 }
 
 #[test]
-fn reading_only_activates_markdown_links_and_keeps_html_literal() {
+fn reading_preserves_script_source_without_activating_it() {
     let table = "| 甲 |\n|---|\n| **乙** |";
     let html = "<script>alert(1)</script>";
     let source =

@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use cpui::Align;
 use pdf_writer::types::TextRenderingMode;
 use pdf_writer::{Content, Pdf, Rect, Ref, Str};
 
@@ -10,6 +11,7 @@ use crate::file;
 use self::fonts::Fonts;
 use self::pictures::{Embedded, Pictures};
 use super::formula::{Dimensions, Mode};
+use super::hit::line_inset;
 use super::picture::Part;
 use super::{Block, Body, Reader, Run};
 
@@ -125,7 +127,18 @@ fn letters(block: &Block, pictures: &Pictures) -> Vec<Letter> {
 
 enum Segment<'a> {
     Text(Vec<Letter>),
-    Image(&'a Embedded, Option<u32>),
+    Pictures(Vec<Placed<'a>>, Align),
+}
+
+struct Placed<'a> {
+    image: &'a Embedded,
+    w: f32,
+    h: f32,
+}
+
+fn left_edge(block: &Block) -> f32 {
+    let inset = block.depth.saturating_sub(1) + block.quotes;
+    MARGIN + inset.min(6) as f32 * 16.
 }
 
 fn segments<'a>(block: &Block, pictures: &'a Pictures, note: Option<&Path>) -> Vec<Segment<'a>> {
@@ -137,6 +150,8 @@ fn segments<'a>(block: &Block, pictures: &'a Pictures, note: Option<&Path>) -> V
     }
     let mut items = Vec::new();
     let mut text = marker(block);
+    let available = (WIDTH - MARGIN - left_edge(block)) / 0.75;
+    let grouped = block.picture_row();
     for part in block.parts(runs) {
         match part {
             Part::Text(runs) => prose(&mut text, block, runs, pictures),
@@ -145,7 +160,20 @@ fn segments<'a>(block: &Block, pictures: &'a Pictures, note: Option<&Path>) -> V
                     if !text.is_empty() {
                         items.push(Segment::Text(std::mem::take(&mut text)));
                     }
-                    items.push(Segment::Image(image, picture.width));
+                    let width = picture.display_width(image.size, available);
+                    let (w, h) = images::fitted(image.size, width, available);
+                    let scale = 0.75_f32.min((HEIGHT - MARGIN * 2.) / h);
+                    let placed = Placed {
+                        image,
+                        w: w * scale,
+                        h: h * scale,
+                    };
+                    let align = picture.html.as_ref().map_or(block.align(), |img| img.align);
+                    if grouped && let Some(Segment::Pictures(row, _)) = items.last_mut() {
+                        row.push(placed);
+                    } else {
+                        items.push(Segment::Pictures(vec![placed], align));
+                    }
                 } else {
                     let fallback = format!("{}（{}）", picture.alt, picture.target);
                     append(&mut text, &fallback, Format::default());
@@ -279,8 +307,7 @@ impl Layout<'_> {
     }
 
     fn block(&mut self, block: &Block, items: Vec<Segment<'_>>) {
-        let inset = block.depth.saturating_sub(1) + block.quotes;
-        let left = MARGIN + inset.min(6) as f32 * 16.;
+        let left = left_edge(block);
         let width = WIDTH - MARGIN - left;
         let size = match &block.body {
             Body::Prose(Some(level), _) => {
@@ -307,23 +334,42 @@ impl Layout<'_> {
             }
             match item {
                 Segment::Text(text) => self.lines(block, &text, left, size),
-                Segment::Image(image, requested) => self.picture(image, requested, left),
+                Segment::Pictures(images, align) => self.image_rows(&images, left, align),
             }
         }
         self.y -= if block.depth > 0 { 3. } else { 9. };
     }
 
-    fn picture(&mut self, image: &Embedded, requested: Option<u32>, left: f32) {
-        let (w, h) = images::fitted(image.size, requested, (WIDTH - MARGIN - left) / 0.75);
-        let scale = 0.75_f32.min((HEIGHT - MARGIN * 2.) / h);
-        let (w, h) = (w * scale, h * scale);
-        self.reserve(h);
-        self.y -= h;
-        self.content
-            .save_state()
-            .transform([w, 0., 0., h, left, self.y])
-            .x_object(image.name())
-            .restore_state();
+    fn image_rows(&mut self, mut images: &[Placed<'_>], left: f32, align: Align) {
+        const GAP: f32 = 4.5;
+        let width = WIDTH - MARGIN - left;
+        while let Some(first) = images.first() {
+            let (mut count, mut used, mut height) = (1, first.w, first.h);
+            for pic in &images[1..] {
+                if used + GAP + pic.w > width {
+                    break;
+                }
+                count += 1;
+                used += GAP + pic.w;
+                height = height.max(pic.h);
+            }
+            self.reserve(height);
+            self.y -= height;
+            let mut x = left + line_inset(align, width, used);
+            for pic in &images[..count] {
+                let y = self.y + (height - pic.h) / 2.;
+                self.content
+                    .save_state()
+                    .transform([pic.w, 0., 0., pic.h, x, y])
+                    .x_object(pic.image.name())
+                    .restore_state();
+                x += pic.w + GAP;
+            }
+            images = &images[count..];
+            if !images.is_empty() {
+                self.y -= GAP;
+            }
+        }
     }
 
     // 按实际折行给语言名和首行代码留位，开头的空行也占高度。
@@ -381,6 +427,9 @@ impl Layout<'_> {
                     && self.display(letter)
                 {
                     left + (width - self.advance(letter, size, width)) / 2.
+                } else if block.is_html() {
+                    let ink = row.iter().map(|ch| self.advance(ch, size, width)).sum();
+                    left + line_inset(block.align(), width, ink)
                 } else {
                     left
                 };

@@ -19,6 +19,42 @@ use crate::reader::Reader;
 use super::{Settings, address_from, fitted, load, resolve};
 
 #[test]
+fn svg_renders_the_readme_artwork_and_preserves_alpha() {
+    let logo = super::decode(include_bytes!("../../../assets/fenlune.svg")).unwrap();
+    assert_eq!(logo.size(), (1024, 1024));
+    assert_eq!(logo.rgba()[3], 0);
+    let badges = super::decode(include_bytes!("../../../docs/images/badges.svg")).unwrap();
+    assert_eq!(badges.size(), (284, 22));
+    assert!(
+        badges
+            .rgba()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[0] > 220 && p[3] > 200)
+            .count()
+            > 40
+    );
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="4"><rect width="4" height="4" fill="red" opacity=".5"/></svg>"#;
+    let image = super::decode(svg).unwrap();
+    assert_eq!(&image.rgba()[..4], &[255, 0, 0, 128]);
+}
+
+#[test]
+fn svg_never_loads_other_images_or_allocates_oversized_canvases() {
+    let nested = br#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><image href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%3E%3Crect%20width='4'%20height='4'/%3E%3C/svg%3E" width="4" height="4"/></svg>"#;
+    assert!(super::decode(nested).is_none_or(|image| image.rgba().iter().all(|v| *v == 0)));
+    for invalid in [
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="99999" height="99999"/>"#,
+        r#"<!DOCTYPE svg [<!ENTITY e "x">]><svg xmlns="http://www.w3.org/2000/svg"><text>&e;</text></svg>"#,
+        "<html><svg/></html>",
+        "<svg",
+    ] {
+        assert!(super::decode(invalid.as_bytes()).is_none());
+    }
+}
+
+#[test]
 fn remote_only_recognizes_web_images_without_credentials() {
     for link in [
         "file://a.png",

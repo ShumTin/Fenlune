@@ -290,6 +290,13 @@ pub(crate) struct Source<'a> {
 impl Block {
     // 编辑态显示围栏、引用和缩进。只把能精确对应到原文的颜色范围移过去。
     pub(crate) fn highlighted_source<'a>(&self, source: &'a str) -> Option<Source<'a>> {
+        if self.is_html() {
+            let text = source.get(self.range.clone())?;
+            return Some(Source {
+                text,
+                colors: highlight("html", text),
+            });
+        }
         let Body::Code(code) = &self.body else {
             return None;
         };

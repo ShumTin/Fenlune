@@ -1,6 +1,18 @@
 use std::ops::Range;
+use std::sync::Arc;
+
+use cpui::Align;
 
 use super::{Block, Inline, Run};
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct HtmlImage {
+    pub dark: Option<String>,
+    pub link: Option<Arc<str>>,
+    pub height: Option<u32>,
+    pub percent: Option<f32>,
+    pub align: Align,
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Picture {
@@ -8,6 +20,7 @@ pub(crate) struct Picture {
     pub alt: String,
     pub target: String,
     pub width: Option<u32>,
+    pub html: Option<Box<HtmlImage>>,
     label_end: usize,
     width_start: usize,
     implicit_id: Option<Box<str>>,
@@ -61,9 +74,42 @@ impl Picture {
                 .replace("\\\\", "\\"),
             target: target.to_owned(),
             width,
+            html: None,
             label_end: label.len() + 2,
             width_start: alt.len() + 2,
             implicit_id: matches!(&raw[end + 1..], "" | "[]").then(|| label.into()),
+        })
+    }
+
+    pub(super) fn from_html(
+        span: Range<usize>,
+        alt: String,
+        target: String,
+        width: Option<u32>,
+        html: HtmlImage,
+    ) -> Self {
+        Self {
+            span,
+            alt,
+            target,
+            width,
+            html: Some(Box::new(html)),
+            label_end: 0,
+            width_start: 0,
+            implicit_id: None,
+        }
+    }
+
+    pub(crate) fn display_width(&self, (w, h): (u32, u32), available: f32) -> Option<u32> {
+        let Some(html) = &self.html else {
+            return self.width;
+        };
+        if let Some(percent) = html.percent {
+            return Some((available * percent).round().max(1.) as u32);
+        }
+        self.width.or_else(|| {
+            html.height
+                .map(|height| (height as f32 * w as f32 / h.max(1) as f32).round().max(1.) as u32)
         })
     }
 
@@ -105,6 +151,9 @@ impl Picture {
 
     // 只替换目标部分，保留说明、宽度、标题及原有空白。引用式图片在替换时单独转为行内引用。
     pub(crate) fn destination(&self, source: &str) -> Option<Range<usize>> {
+        if self.html.is_some() {
+            return None;
+        }
         let raw = source.get(self.span.clone())?;
         let tail = raw
             .get(self.label_end..)?
@@ -149,9 +198,18 @@ pub(super) enum Part<'a> {
 }
 
 impl Block {
+    pub(crate) fn picture_row(&self) -> bool {
+        self.pictures.len() > 1
+            && self.pictures.iter().all(|p| p.html.is_some())
+            && matches!(&self.body, super::Body::Prose(_, runs) if runs.is_empty())
+    }
+
     pub(crate) fn images_only(&self, source: &str) -> bool {
         if self.pictures.is_empty() {
             return false;
+        }
+        if self.html_align.is_some() || self.pictures.iter().all(|p| p.html.is_some()) {
+            return matches!(&self.body, super::Body::Prose(_, runs) if runs.is_empty());
         }
         let mut cursor = self.content_range().start;
         for picture in &self.pictures {

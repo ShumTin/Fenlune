@@ -128,8 +128,8 @@ mod tests {
     #[test]
     fn code_size_follows_body_settings_once_in_every_view() {
         let code = "iiiiiiWWWWWW";
-        let html = "<div>原样显示</div>";
-        let raw = format!("```rs\n{code}\n```\n\n{html}\n\n后文");
+        let literal = "<script>原样显示</script>";
+        let raw = format!("```rs\n{code}\n```\n\n{literal}\n\n<div>正文段落</div>\n\n后文");
         let fonts = FontSystem::new(&style::fonts()).unwrap();
         for (body, size) in [(16, 13.6_f32), (20, 17.)] {
             let mut h = code_draft(&raw);
@@ -141,7 +141,8 @@ mod tests {
             let check = |h: &Harness<Fenlune>| {
                 let area = h.get(Role::Label, code).rect();
                 assert_eq!(area.h, (size * 1.45).round(), "{body}: {area:?}");
-                assert_eq!(h.get(Role::Label, html).rect().h, body as f32 * 1.5);
+                assert_eq!(h.get(Role::Label, literal).rect().h, body as f32 * 1.5);
+                h.get(Role::Label, "正文段落");
                 area
             };
             let area = check(&h);

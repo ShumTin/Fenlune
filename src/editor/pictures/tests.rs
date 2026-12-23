@@ -22,7 +22,213 @@ use crate::style;
 use crate::tests::{SettledInput, select_view};
 use crate::workflow::Flow;
 
-use super::{ImagePreview, View};
+use super::{Gallery, ImageCache, ImagePreview, Request, View};
+
+struct BadgeRow {
+    reader: Reader,
+    cache: ImageCache,
+    opened: Option<String>,
+}
+
+impl App for BadgeRow {
+    fn ui(&mut self, ui: &mut Ui<'_>) {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("README.md");
+        self.cache.poll();
+        let mut gallery = Gallery::new(&mut self.cache, Some(&path), View::Read);
+        let row = self.reader.blocks.iter().find(|b| b.picture_row()).unwrap();
+        ui.column().fill().children(|ui| {
+            row.show(ui, Default::default(), |ui, images| {
+                gallery.show(ui, images);
+            });
+        });
+        if let Some(Request::OpenLink(target)) = gallery.request {
+            self.opened = Some(target);
+        }
+        self.cache.finish_frame();
+    }
+}
+
+#[test]
+fn readme_badges_wrap_and_open_three_independent_links() {
+    let mut h = Harness::new(BadgeRow {
+        reader: Reader::parse(include_str!("../../../README.md")),
+        cache: ImageCache::default(),
+        opened: None,
+    });
+    h.resize(640, 260);
+    let badges = [
+        (
+            "License Apache 2.0",
+            "https://github.com/ShumTin/Fenlune/blob/main/LICENSE",
+        ),
+        (
+            "Rust 2024",
+            "https://doc.rust-lang.org/edition-guide/rust-2024/index.html",
+        ),
+        ("UI CPUI", "https://github.com/DEEIX-AI/cpui"),
+    ];
+    for (name, _) in badges {
+        picture(&mut h, name);
+    }
+    let [license, rust, cpui] = badges.map(|(name, _)| h.get(Role::Image, name).rect());
+    assert!(
+        (license.x + cpui.right() - 640.).abs() <= 2.,
+        "{license:?} {rust:?} {cpui:?}"
+    );
+    assert!(license.right() < rust.x && rust.right() < cpui.x);
+    assert_eq!(license.y, rust.y);
+    assert_eq!(rust.y, cpui.y);
+    for (name, url) in badges {
+        h.click_and_settle(Role::Image, name);
+        assert_eq!(h.app.opened.take().as_deref(), Some(url));
+    }
+    h.resize(190, 240);
+    h.settle();
+    let first = picture(&mut h, badges[0].0);
+    let last = picture(&mut h, badges[2].0);
+    assert!(last.y >= first.bottom(), "{first:?} {last:?}");
+    for (name, url) in badges {
+        let rect = picture(&mut h, name);
+        assert!(rect.x >= 0. && rect.right() <= 190.);
+        h.click_and_settle(Role::Image, name);
+        assert_eq!(h.app.opened.take().as_deref(), Some(url));
+    }
+}
+
+#[test]
+fn html_links_and_centered_pictures_navigate_at_the_drawn_position() {
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("button.png"), sample(140, 36).png()).unwrap();
+    let other = dir.path().join("下载.md");
+    fs::write(&other, "下载页").unwrap();
+    let raw = concat!(
+        "首页\n\n<h1 align='center'>海风</h1>\n\n",
+        "<p align='center'><a href='下载.md'>打开下载页</a></p>\n\n",
+        "<p align='center'><a href='下载.md'><img src='button.png' alt='下载'></a></p>",
+    );
+    for view in [View::Live, View::Read, View::Split] {
+        for item in ["文字", "按钮"] {
+            let mut h = open(dir.path(), raw);
+            match view {
+                View::Split => select_view(&mut h, "分栏模式"),
+                View::Read => select_view(&mut h, "阅读视图"),
+                _ => {}
+            }
+            let r = picture(&mut h, "下载");
+            let x = r.x + r.w / 2.;
+            let title = h.get(Role::Label, "海风").rect();
+            let shot = h.snapshot();
+            let ink = (title.y as usize..title.bottom() as usize)
+                .flat_map(|y| (title.x as usize..title.right() as usize).map(move |x| (x, y)))
+                .filter(|(x, y)| shot.pixels[y * shot.width as usize + x] & 255 < 100)
+                .map(|(x, _)| x as f32)
+                .collect::<Vec<_>>();
+            assert!(
+                !ink.is_empty() && ink.iter().all(|p| (*p - x).abs() < 55.),
+                "{view:?}"
+            );
+            let at = if item == "按钮" {
+                (x, r.y + r.h / 2.)
+            } else {
+                let text = h.get(Role::Label, "打开下载页").rect();
+                (x, text.y + text.h / 2.)
+            };
+            if view == View::Live {
+                h.hold_command(true);
+            }
+            h.move_to(at);
+            h.click_at(at);
+            h.hold_command(false);
+            h.settle();
+            assert_eq!(
+                h.app.tabs.current().document.path.as_ref(),
+                Some(&other),
+                "{view:?} {item}"
+            );
+            assert_eq!(h.app.tabs.pages[0].document.source, raw);
+        }
+    }
+}
+
+#[test]
+fn editing_a_rendered_html_block_changes_only_the_source_under_the_caret() {
+    let dir = tempdir().unwrap();
+    let raw = "前言\n\n<p align=\"center\">起风了</p>\n\n尾声";
+    let mut h = open(dir.path(), raw);
+    let area = h.get(Role::Label, "起风了").rect();
+    h.click_at_and_settle((area.x + area.w / 2., area.y + area.h / 2.));
+    let input = h.get(Role::MultilineTextInput, "当前段落");
+    assert_eq!(input.node.value(), Some("<p align=\"center\">起风了</p>"));
+    h.type_and_settle("又");
+    let updated = h.app.source().to_owned();
+    assert!(
+        updated.contains("起又风了") || updated.contains("起风又了"),
+        "{updated}"
+    );
+    assert_eq!(updated.replace('又', ""), raw);
+    h.key_and_settle(Key::Undo);
+    assert_eq!(h.app.source(), raw);
+    h.shortcut_and_settle(Shortcut::command(Key::End));
+    h.get(Role::Label, "起风了");
+    assert!(!h.app.tabs.current().document.dirty());
+}
+
+#[test]
+fn readme_download_button_navigates_to_the_markdown_section() {
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("按钮.png"), sample(100, 30).png()).unwrap();
+    let raw = "<p align='center'><a href='#开始使用'><img src='按钮.png' alt='下载'></a></p>\n\n## 开始使用\n\n正文";
+    let mut h = open(dir.path(), raw);
+    select_view(&mut h, "阅读视图");
+    picture(&mut h, "下载");
+    h.click_and_settle(Role::Image, "下载");
+    assert!(matches!(h.app.flow, Flow::Idle));
+    select_view(&mut h, "源码视图");
+    h.type_and_settle("定位");
+    assert_eq!(
+        h.app.source(),
+        raw.replace("## 开始使用", "定位## 开始使用")
+    );
+}
+
+#[test]
+fn html_picture_uses_the_theme_and_centers_without_changing_the_source() {
+    let dir = tempdir().unwrap();
+    let note = dir.path().join("图文.md");
+    let raw = concat!(
+        "<p align='center'><img width='120' src='day.png' alt='题图'></p>\n\n",
+        "<h1 align='center'>潮汐</h1>\n\n",
+        "<div align='center'><picture>\n",
+        "<source media='(prefers-color-scheme: dark)' srcset='night.png 1x, other.png 2x'>\n",
+        "<img src='day.png' alt='配图'></picture></div>\n\n结束",
+    );
+    fs::write(&note, raw).unwrap();
+    fs::write(dir.path().join("day.png"), sample(240, 120).png()).unwrap();
+    fs::write(dir.path().join("night.png"), sample(180, 60).png()).unwrap();
+    for (view, theme, width) in [
+        (View::Live, style::light(), 240.),
+        (View::Read, style::dark(), 180.),
+        (View::Split, style::light(), 240.),
+    ] {
+        let setup = Setup::new().size(1150, 820).theme(theme);
+        let mut h = Harness::with(setup, Fenlune::start(Some(note.clone())));
+        h.ctx.set_locale(style::locale());
+        match view {
+            View::Split => select_view(&mut h, "分栏模式"),
+            View::Read => select_view(&mut h, "阅读视图"),
+            _ => {}
+        }
+        let cover = picture(&mut h, "题图");
+        let image = picture(&mut h, "配图");
+        assert_eq!((cover.w, cover.h), (120., 60.));
+        assert_eq!(image.w, width);
+        assert!((cover.x + cover.w / 2. - image.x - image.w / 2.).abs() <= 1.);
+        h.click_and_settle(Role::Image, "题图");
+        assert!(h.find(Role::Button, "替换图片").is_none());
+        assert_eq!(h.app.source(), raw);
+        assert!(!h.app.tabs.current().document.dirty());
+    }
+}
 
 fn sample(w: u32, h: u32) -> ClipboardImage {
     let pixel = [24, 104, 142, 255];

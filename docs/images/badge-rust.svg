@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="81" height="22" viewBox="0 0 81 22">
+  <title>Rust 2024</title>
+  <rect width="81" height="22" rx="4" fill="#454e60"/>
+  <path fill="#aa4e27" d="M40 0h37q4 0 4 4v14q0 4-4 4H40Z"/>
+  <g fill="#fff" font-family="Verdana, Arial, sans-serif" font-size="11" text-anchor="middle">
+    <text x="20" y="15">Rust</text>
+    <text x="60.5" y="15">2024</text>
+  </g>
+</svg>
