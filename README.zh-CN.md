@@ -19,6 +19,7 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/ShumTin/Fenlune/releases/tag/v0.4.0-beta.3">0.4.0-beta.3</a> ·
   <a href="packaging/windows/使用说明.md">快速上手</a> ·
   <a href="docs/GUIDE.md">使用手册</a> ·
   <a href="CHANGELOG.md">更新记录</a>
@@ -31,12 +32,12 @@
 
 ## 开始使用
 
-当前 Windows x64 试用版为 **[0.4.0-beta.2](https://github.com/ShumTin/Fenlune/releases/tag/v0.4.0-beta.2)**。两个下载文件均未签名。试用前请备份重要文稿和图片，阅读[试用说明](packaging/windows/Beta发布说明.md)。
+当前 Windows x64 试用版为 **[0.4.0-beta.3](https://github.com/ShumTin/Fenlune/releases/tag/v0.4.0-beta.3)**。两个下载文件均未签名。试用前请备份重要文稿和图片，阅读[试用说明](packaging/windows/Beta发布说明.md)。
 
-从旧版 Beta 升级时，请先保存文稿并退出 Fenlune，再到 [GitHub Releases](https://github.com/ShumTin/Fenlune/releases/tag/v0.4.0-beta.2) 手动下载新版本。只需选择一个文件。
+从旧版 Beta 升级时，请先保存文稿并退出 Fenlune，再手动下载以下任一文件。
 
-- **安装版**　运行 `Fenlune-0.4.0-beta.2-windows-x64-setup.exe`，安装到当前 Windows 用户。安装或升级时自动创建开始菜单入口。桌面快捷方式、资源管理器右键菜单和打开方式仍可选。
-- **便携版**　直接运行 `Fenlune.exe`。设置和草稿保存在 `%LOCALAPPDATA%\Fenlune`，不会随 EXE 一起移动。
+- **[下载安装版](https://github.com/ShumTin/Fenlune/releases/download/v0.4.0-beta.3/Fenlune-0.4.0-beta.3-windows-x64-setup.exe)**　安装到当前 Windows 用户。安装或升级时自动创建开始菜单入口。桌面快捷方式、资源管理器右键菜单和打开方式仍可选。
+- **[下载便携版](https://github.com/ShumTin/Fenlune/releases/download/v0.4.0-beta.3/Fenlune.exe)**　直接运行 `Fenlune.exe`。设置和草稿保存在 `%LOCALAPPDATA%\Fenlune`，不会随 EXE 一起移动。
 
 安装版的数据保存在安装目录下的 `data` 文件夹。两版的设置、历史和恢复副本相互独立。安装会保留你已选的默认应用，详见[文件关联](docs/GUIDE.md#双击打开-markdown)。
 
@@ -55,7 +56,7 @@
 
 按 `Ctrl+E` 在即时、阅读和分栏模式之间切换。在右上角的更多菜单里还可以选择源码视图。
 
-开发版支持 [README 常用 HTML 和静态 SVG](docs/GUIDE.md#readme-中的-html)。在阅读和分栏预览里单击徽章跳转，即时模式下按住 `Ctrl` 单击。
+Fenlune 支持 [README 常用 HTML 和静态 SVG](docs/GUIDE.md#readme-中的-html)，包括本页开头的三枚徽章。在阅读和分栏预览里单击徽章跳转，即时模式下按住 `Ctrl` 单击。
 
 ![深色分栏模式，左侧编辑 Markdown，右侧预览公式和带语法高亮的 Rust 代码](docs/images/split.png)
 

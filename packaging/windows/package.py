@@ -17,6 +17,8 @@ BINS = ROOT / "target" / TARGET / "release"
 APP = "Fenlune.exe"
 ENGINE = "fenlune-setup.exe"
 SETUP = f"{NAME}-setup.exe"
+# 与 src/integration/update/release.rs 的更新附件上限保持一致。
+PACKAGE_LIMIT = 32 * 1024 * 1024
 NOTICE_DIVIDER = b"\n\n" + b"=" * 72 + b"\n\n"
 
 
@@ -34,6 +36,8 @@ def build():
 
 
 def inspect(name, content):
+    if name in (APP, SETUP) and not 1 <= len(content) <= PACKAGE_LIMIT:
+        raise ValueError(f"{name} 的大小必须在 1 字节至 {PACKAGE_LIMIT // 1024**2} MiB 之间。")
     lowered = content.lower()
     for directory in [ROOT, Path.home(), Path(tempfile.gettempdir())]:
         for spelling in [str(directory), directory.as_posix()]:
@@ -45,8 +49,6 @@ def inspect(name, content):
             raise ValueError(f"{name} 缺少版本信息。")
         if b"FENLUNE_TEST_DIR" in content:
             raise ValueError(f"{name} 含测试入口。")
-    if name == APP and len(content) > 10 * 1024 * 1024:
-        raise ValueError("主程序超过 10 MiB，请检查新增资源。")
 
 
 def installer(compiler, folder, media):
@@ -124,6 +126,8 @@ def package(compiler, output):
         inspect(SETUP, files[SETUP])
         (folder / APP).write_bytes(files[APP])
         folder.rename(output)
+        for name, data in files.items():
+            print(f"{name}  {len(data):,} 字节（{len(data) / 1024**2:.2f} MiB）")
         print(checksum(files), end="")
 
 

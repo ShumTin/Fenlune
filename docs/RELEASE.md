@@ -45,10 +45,10 @@ py -3 -B packaging/windows/package.py "C:\Program Files (x86)\NSIS\Bin\makensis.
 
 | 对外附件 | 核对项 |
 | --- | --- |
-| `Fenlune.exe` | 便携版单文件，主程序不超过 10 MiB。安装包内的主程序与它相同。 |
+| `Fenlune.exe` | 便携版单文件。安装包内的主程序与它逐字节相同。 |
 | `Fenlune-<版本>-windows-x64-setup.exe` | 将占位符替换为实际版本，不含标签前缀 `v`。安装后核对主程序、卸载程序、`LICENSE`、`NOTICE` 和数据目录。 |
 
-`fenlune-setup.exe` 是安装辅助程序，留在安装包内。自动更新不读取 ZIP、额外的更新清单或独立校验文件。每个更新附件的大小须在 1 字节至 32 MiB 之间，具体规则见[更新附件匹配](../src/integration/update/release.rs)。
+`fenlune-setup.exe` 是安装辅助程序，留在安装包内。自动更新不读取 ZIP、额外的更新清单或独立校验文件。打包脚本打印两份附件的实际大小，按[客户端更新规则](../src/integration/update/release.rs)检查每份附件是否在 1 字节至 32 MiB 之间。
 
 ## 验收与留档
 

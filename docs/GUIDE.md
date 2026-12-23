@@ -4,13 +4,13 @@
 
 Fenlune 是一款面向 Windows x64 的本地 Markdown 编辑器，使用 Rust 和 CPUI 开发。你可以在同一窗口编辑多篇 UTF-8 文稿，离线写作和导出 PDF 或 HTML，无需账号。显示网络图片和[检查更新](#自动更新)时需要联网。
 
-本手册对应 [0.4.0-beta.2](https://github.com/ShumTin/Fenlune/releases/tag/v0.4.0-beta.2)。从旧版 Beta 升级需要手动下载新版本。
+本手册对应 [0.4.0-beta.3](https://github.com/ShumTin/Fenlune/releases/tag/v0.4.0-beta.3)。从旧版 Beta 升级需要手动下载新版本。
 
 [安装与文件关联](#安装与文件关联) · [开始写作](#开始写作) · [文件管理](#侧栏文件管理) · [设置](#设置) · [快捷键](#修改快捷键) · [写作与阅读](#写作与阅读) · [链接](#插入和打开链接) · [图片](#图片) · [格式与粘贴](#正文右键菜单) · [编辑表格](#编辑表格) · [历史版本](#文稿历史版本) · [恢复草稿](#意外退出后恢复草稿) · [查找与导出](#查找与导出) · [Windows 构建](#在-windows-上构建)
 
 ## 安装与文件关联
 
-Windows x64 试用版的安装版和便携版均未签名。请先备份重要文稿和图片，再从[发布页](https://github.com/ShumTin/Fenlune/releases/tag/v0.4.0-beta.2)选择一个 EXE 文件。
+Windows x64 试用版的安装版和便携版均未签名。请先备份重要文稿和图片，再从[发布页](https://github.com/ShumTin/Fenlune/releases/tag/v0.4.0-beta.3)选择一个 EXE 文件。
 
 | 选择 | 使用方法 |
 | --- | --- |

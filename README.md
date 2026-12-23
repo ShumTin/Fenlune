@@ -19,6 +19,7 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/ShumTin/Fenlune/releases/tag/v0.4.0-beta.3">0.4.0-beta.3</a> ·
   <a href="packaging/windows/使用说明.md">Quick start (中文)</a> ·
   <a href="docs/GUIDE.md">Guide (中文)</a> ·
   <a href="CHANGELOG.md">Changelog</a>
@@ -31,12 +32,12 @@
 
 ## Getting started
 
-**[0.4.0-beta.2](https://github.com/ShumTin/Fenlune/releases/tag/v0.4.0-beta.2)** is a preview for Windows x64. Both downloads are unsigned. Back up important documents and images before trying it. The app and [release notes](packaging/windows/Beta发布说明.md) are in Simplified Chinese.
+**[0.4.0-beta.3](https://github.com/ShumTin/Fenlune/releases/tag/v0.4.0-beta.3)** is a preview for Windows x64. Both downloads are unsigned. Back up important documents and images before trying it. The app and [release notes](packaging/windows/Beta发布说明.md) are in Simplified Chinese.
 
-To upgrade from an earlier beta, save your work, exit Fenlune and download the new version manually. Choose one file from [GitHub Releases](https://github.com/ShumTin/Fenlune/releases/tag/v0.4.0-beta.2).
+To upgrade from an earlier beta, save your work, exit Fenlune and download one of the files below. Beta updates are manual.
 
-- **Installer.** Run `Fenlune-0.4.0-beta.2-windows-x64-setup.exe` to install for the current Windows user. Installing or upgrading adds Fenlune to the Start menu. The desktop shortcut, File Explorer integration and Open with registration are optional.
-- **Portable.** Run `Fenlune.exe` directly. Settings and drafts stay in `%LOCALAPPDATA%\Fenlune` when you move the executable.
+- **[Windows installer](https://github.com/ShumTin/Fenlune/releases/download/v0.4.0-beta.3/Fenlune-0.4.0-beta.3-windows-x64-setup.exe)** installs Fenlune for the current user and adds it to the Start menu. The desktop shortcut, File Explorer integration and Open with registration are optional.
+- **[Portable Fenlune.exe](https://github.com/ShumTin/Fenlune/releases/download/v0.4.0-beta.3/Fenlune.exe)** runs directly. Settings and drafts stay in `%LOCALAPPDATA%\Fenlune` when you move the executable.
 
 The installed edition keeps its data in the `data` folder under the installation directory. Each edition has its own settings, history and recovery copies. The installer preserves any default app you’ve chosen. See [file associations in Chinese](docs/GUIDE.md#双击打开-markdown).
 
@@ -55,7 +56,7 @@ Use `Ctrl+N` to start a draft, `Ctrl+O` to open a local file and `Ctrl+S` to sav
 
 Press `Ctrl+E` to cycle through live editing, reading and split views. The menu in the upper right also offers a source view.
 
-The development build renders common README HTML and static SVGs. Click a linked badge in reading or split preview, or use `Ctrl+click` in live editing.
+Fenlune renders common README HTML and static SVGs, including the badges above. Click a linked badge in reading or split preview, or use `Ctrl+click` in live editing.
 
 ![Dark split view showing Markdown on the left and rendered math and highlighted Rust code on the right](docs/images/split.png)
 
